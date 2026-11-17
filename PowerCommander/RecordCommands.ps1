@@ -231,7 +231,7 @@ function script:Test-KeeperRestrictedRecordType {
     if (-not $raw) { return $false }
     try { $policy = $raw | ConvertFrom-Json -ErrorAction Stop } catch {
         Write-Warning "Unable to parse restrict_record_types enterprise policy."
-        return $true
+        return $false
     }
     if ($type.Scope -eq [KeeperSecurity.Vault.RecordTypeScope]::Standard) {
         $ids = $policy.std
@@ -1623,6 +1623,7 @@ function Add-KeeperRecord {
         [Parameter()] [string] $Title,
         [Parameter()] [string] $Notes,
         [Parameter()] [string] $SelfDestruct,
+        [Parameter()] [switch] $Force,
         [Parameter()] [ValidateSet('table', 'json')] [string] $Format = 'table',
         [Parameter(ValueFromRemainingArguments = $true)] $Extra
     )
@@ -1701,6 +1702,10 @@ function Add-KeeperRecord {
                 return
             }
             $Title = $Title.Trim()
+            if (Test-KeeperRestrictedRecordType -Vault $vault -RecordType $RecordType) {
+                Write-Error -Message "Record type '$RecordType' is restricted by your enterprise role policy and cannot be created." -ErrorAction Stop
+                return
+            }
             if (-not $RecordType -or $RecordType -eq 'legacy') {
                 $record = New-Object KeeperSecurity.Vault.PasswordRecord
             }
@@ -1729,8 +1734,8 @@ function Add-KeeperRecord {
         }
 
         if ($GeneratePassword.IsPresent) {
-            # Keep the legacy cmdlet's password generation rules; NSF passes its policy explicitly.
-            $generatedPassword = New-KeeperGeneratedPassword -Policy $null -PasswordRules $PasswordRules -SpecialChars $SpecialChars
+            $policy = Get-KeeperGeneratedPasswordPolicy -Vault $vault
+            $generatedPassword = New-KeeperGeneratedPassword -Policy $policy -PasswordRules $PasswordRules -SpecialChars $SpecialChars
             if (-not $generatedPassword) { return }
             $fields['password'] = $generatedPassword
         }
@@ -1854,6 +1859,27 @@ function Add-KeeperRecord {
                     else {
                         $typedField.DeleteValueAt(0)
                     }
+                }
+            }
+        }
+
+        $passwordPolicy = Get-KeeperGeneratedPasswordPolicy -Vault $vault
+        $passwordValues = @(
+            foreach ($fieldKey in $fields.Keys) {
+                if ($fieldKey -match '^\$?password(?:\.|$)' -and $fields[$fieldKey]) {
+                    [string]$fields[$fieldKey]
+                }
+            }
+        )
+        if ($passwordPolicy -and $passwordValues.Count -gt 0) {
+            $violations = @($passwordValues | ForEach-Object {
+                Test-KeeperPasswordPolicy -Password $_ -Policy $passwordPolicy
+            })
+            if ($violations.Count -gt 0) {
+                $violations | ForEach-Object { Write-Warning $_ }
+                if (-not $Force.IsPresent) {
+                    Write-Error -Message 'Password policy validation failed. Use -Force to continue.' -ErrorAction Stop
+                    return
                 }
             }
         }
