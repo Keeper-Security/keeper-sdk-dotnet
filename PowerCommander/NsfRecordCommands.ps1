@@ -943,10 +943,23 @@ function Edit-KeeperNSFRecord {
             }
         }
         if ($GeneratePassword.IsPresent) {
-            $fieldDict['password'] = [KeeperSecurity.Utils.CryptoUtils]::GeneratePassword($null)
+            $passwordPolicy = Get-KeeperGeneratedPasswordPolicy -Vault $vault
+            $fieldDict['password'] = [KeeperSecurity.Utils.CryptoUtils]::GeneratePassword((New-KeeperPolicyPasswordOptions -Policy $passwordPolicy))
         }
         elseif ($generatePassphrase) {
             if (-not (Set-KeeperPassphraseField -FieldDict $fieldDict -PassphraseRuleValues $PassphraseRuleValues)) {
+                return
+            }
+        }
+    }
+
+    $passwordPolicy = Get-KeeperGeneratedPasswordPolicy -Vault $vault
+    if ($passwordPolicy -and -not $generatePassphrase -and $fieldDict -and $fieldDict.ContainsKey('password')) {
+        $violations = @(Test-KeeperPasswordPolicy -Password ([string]$fieldDict['password']) -Policy $passwordPolicy)
+        if ($violations.Count -gt 0) {
+            $violations | ForEach-Object { Write-Host "$(if ($Force.IsPresent) { 'Warning' } else { 'Error' }): $_" -ForegroundColor $(if ($Force.IsPresent) { 'Yellow' } else { 'Red' }) }
+            if (-not $Force.IsPresent) {
+                Write-Host 'Password policy validation failed. Use -Force to override the enterprise password policy.' -ForegroundColor Red
                 return
             }
         }
