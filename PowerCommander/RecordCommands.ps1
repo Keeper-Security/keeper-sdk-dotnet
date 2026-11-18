@@ -100,6 +100,20 @@ function script:Get-KeeperPolicyProperty {
     return $null
 }
 
+function script:Get-KeeperPasswordFieldValues {
+    param($Fields)
+
+    if (-not $Fields) { return @() }
+    return @(
+        foreach ($fieldKey in $Fields.Keys) {
+            $fieldType = ([string]$fieldKey).Trim().TrimStart('$').Split('.')[0]
+            if ($fieldType -ieq 'password' -and $Fields[$fieldKey]) {
+                [string]$Fields[$fieldKey]
+            }
+        }
+    )
+}
+
 function script:New-KeeperPolicyPasswordOptions {
     param($Policy)
 
