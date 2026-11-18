@@ -1863,26 +1863,6 @@ function Add-KeeperRecord {
             }
         }
 
-        $passwordPolicy = Get-KeeperGeneratedPasswordPolicy -Vault $vault
-        $passwordValues = @(
-            foreach ($fieldKey in $fields.Keys) {
-                if ($fieldKey -match '^\$?password(?:\.|$)' -and $fields[$fieldKey]) {
-                    [string]$fields[$fieldKey]
-                }
-            }
-        )
-        if ($passwordPolicy -and $passwordValues.Count -gt 0) {
-            $violations = @($passwordValues | ForEach-Object {
-                Test-KeeperPasswordPolicy -Password $_ -Policy $passwordPolicy
-            })
-            if ($violations.Count -gt 0) {
-                $violations | ForEach-Object { Write-Warning $_ }
-                if (-not $Force.IsPresent) {
-                    Write-Error -Message 'Password policy validation failed. Use -Force to continue.' -ErrorAction Stop
-                    return
-                }
-            }
-        }
         $saveRecord = $true
     }
     End {
