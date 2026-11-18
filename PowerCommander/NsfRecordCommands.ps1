@@ -853,6 +853,9 @@ function Edit-KeeperNSFRecord {
         [switch] $GeneratePassword,
 
         [Parameter()]
+        [switch] $Force,
+
+        [Parameter()]
         [Alias('PassphraseRules')]
         [switch] $GeneratePassphrase,
 
@@ -896,6 +899,10 @@ function Edit-KeeperNSFRecord {
         [KeeperSecurity.Vault.RecordType]$recordTypeInfo = $null
         if (-not $vault.TryGetRecordTypeByName($RecordType, [ref]$recordTypeInfo)) {
             Write-Host "Error: Record type '$RecordType' not found." -ForegroundColor Red
+            return
+        }
+        if (Test-KeeperRestrictedRecordType -Vault $vault -RecordType $RecordType) {
+            Write-Host "Error: Record type '$RecordType' is restricted by your enterprise role policy and cannot be used." -ForegroundColor Red
             return
         }
     }
