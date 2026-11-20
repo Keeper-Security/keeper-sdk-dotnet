@@ -100,18 +100,14 @@ function script:Get-KeeperPolicyProperty {
     return $null
 }
 
-function script:Get-KeeperPasswordFieldValues {
+function script:Remove-KeeperPasswordFields {
     param($Fields)
 
-    if (-not $Fields) { return @() }
-    return @(
-        foreach ($fieldKey in $Fields.Keys) {
-            $fieldType = ([string]$fieldKey).Trim().TrimStart('$').Split('.')[0]
-            if ($fieldType -ieq 'password' -and $Fields[$fieldKey]) {
-                [string]$Fields[$fieldKey]
-            }
-        }
-    )
+    if (-not $Fields) { return }
+    foreach ($key in @($Fields.Keys)) {
+        $fieldType = ([string]$key).Trim().TrimStart('$').Split('.')[0]
+        if ($fieldType -ieq 'password') { [void]$Fields.Remove($key) }
+    }
 }
 
 function script:New-KeeperPolicyPasswordOptions {
@@ -234,6 +230,50 @@ function script:Test-KeeperGeneratedPasswordPolicy {
     return $true
 }
 
+
+function script:Test-KeeperPassphrasePolicy {
+    param([string] $Passphrase, $Policy)
+
+    if (-not $Passphrase -or -not $Policy) { return @() }
+    if ((Get-KeeperPolicyProperty $Policy 'passphrase-allow') -eq $false) {
+        return @('Passphrase generation is disabled by enterprise policy.')
+    }
+    $configured = Get-KeeperPolicyProperty $Policy 'passphrase-separator'
+    if ($configured) { $configured = ([string]$configured).Replace([char]0x2423, ' ') }
+    $supported = '-._?! '
+    $separators = if ($configured) {
+        -join @($supported.ToCharArray() | Where-Object { $configured.IndexOf($_) -ge 0 })
+    } else { $supported }
+    if (-not $separators) { return @('Passphrase policy has no supported separator.') }
+    $separator = $separators.ToCharArray() | Where-Object { $Passphrase.IndexOf($_) -ge 0 } | Select-Object -First 1
+    if (-not $separator) { return @('Passphrase must contain an allowed separator character.') }
+    $words = $Passphrase.Split([char]$separator)
+    if (@($words | Where-Object { -not $_ }).Count -gt 0) { return @('Passphrase contains an empty word.') }
+    $minimumWords = Get-KeeperPolicyProperty $Policy 'passphrase-length'
+    if (-not $minimumWords) { $minimumWords = 5 }
+    if ($words.Count -lt [int]$minimumWords) {
+        return @("Passphrase must contain at least $minimumWords words (got $($words.Count)).")
+    }
+    if ($words.Count -gt 9) { return @('Passphrase must contain at most 9 words.') }
+    $capitalize = Get-KeeperPolicyProperty $Policy 'passphrase-capitalize'
+    if ($null -eq $capitalize) { $capitalize = $true }
+    $number = Get-KeeperPolicyProperty $Policy 'passphrase-number'
+    if ($null -eq $number) { $number = $true }
+    for ($i = 0; $i -lt $words.Count; $i++) {
+        $word = $words[$i].Normalize([Text.NormalizationForm]::FormC)
+        $hasNumber = $word -match '[0-9]$'
+        if ($i -eq 0 -and $number -and -not $hasNumber) {
+            return @('First passphrase word must end with a digit (0-9).')
+        }
+        if ($i -eq 0 -and $hasNumber) { $word = $word.Substring(0, $word.Length - 1) }
+        if ($word.Length -lt 3 -or @($word.ToCharArray() | Where-Object { -not [char]::IsLetter($_) }).Count -gt 0 -or
+            ($capitalize -and (-not [char]::IsUpper($word[0]) -or @($word.Substring(1).ToCharArray() | Where-Object { -not [char]::IsLower($_) }).Count -gt 0))) {
+            if ($capitalize) { return @('Each passphrase word must start with a capital letter and contain at least 3 letters.') }
+            return @('Each passphrase word must contain at least 3 letters.')
+        }
+    }
+    return @()
+}
 
 function script:Test-KeeperRestrictedRecordType {
     param([KeeperSecurity.Vault.VaultOnline] $Vault, [string] $RecordType)
@@ -1747,14 +1787,16 @@ function Add-KeeperRecord {
             $record.Notes = $Notes
         }
 
+        $passwordPolicy = Get-KeeperGeneratedPasswordPolicy -Vault $vault
         if ($GeneratePassword.IsPresent) {
-            $policy = Get-KeeperGeneratedPasswordPolicy -Vault $vault
-            $generatedPassword = New-KeeperGeneratedPassword -Policy $policy -PasswordRules $PasswordRules -SpecialChars $SpecialChars
+            Remove-KeeperPasswordFields -Fields $fields
+            $generatedPassword = New-KeeperGeneratedPassword -Policy $passwordPolicy -PasswordRules $PasswordRules -SpecialChars $SpecialChars
             if (-not $generatedPassword) { return }
             $fields['password'] = $generatedPassword
         }
         elseif ($generatePassphrase) {
-            if (-not (Set-KeeperPassphraseField -FieldDict $fields -PassphraseRuleValues $PassphraseRuleValues)) {
+            Remove-KeeperPasswordFields -Fields $fields
+            if (-not (Set-KeeperPassphraseField -FieldDict $fields -PassphraseRuleValues $PassphraseRuleValues -Policy $passwordPolicy)) {
                 return
             }
         }

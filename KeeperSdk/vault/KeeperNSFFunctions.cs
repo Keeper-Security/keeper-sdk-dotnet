@@ -3935,13 +3935,11 @@ namespace KeeperSecurity.Vault
             var publicKeysByEmail = await ResolveKeeperNSFPublicKeysAsync(vault, uniqueEmails).ConfigureAwait(false);
 
             RecordDetailsProto.RecordAccessResponse accessDetails = null;
-            var accessLookupSucceeded = false;
             try
             {
                 accessDetails = await KeeperNSFAccessHelpers
                     .FetchRecordAccessDetailsAsync(vault, uniqueRecordUids)
                     .ConfigureAwait(false);
-                accessLookupSucceeded = true;
             }
             catch (Exception ex)
             {
