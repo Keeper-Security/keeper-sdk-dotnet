@@ -142,7 +142,7 @@ function script:Remove-KeeperPasswordFields {
 
     if (-not $Fields) { return }
     foreach ($key in @($Fields.Keys)) {
-        $fieldType = ([string]$key).Trim().TrimStart('$').Split('.')[0]
+        $fieldType = ([string]$key).Trim().TrimStart('$').Split('.')[0].Split(':')[0]
         if ($fieldType -ieq 'password') { [void]$Fields.Remove($key) }
     }
 }
