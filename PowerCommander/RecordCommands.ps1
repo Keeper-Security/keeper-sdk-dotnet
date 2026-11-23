@@ -25,11 +25,11 @@ function script:Get-KeeperGeneratedPasswordPolicy {
     param([KeeperSecurity.Vault.VaultOnline] $Vault, [string] $Url)
 
     $raw = Get-KeeperRecordPolicyValue -Vault $Vault -Name 'generated_password_complexity'
-    return ConvertFrom-KeeperGeneratedPasswordPolicy -Json $raw -AccountEmail $Vault.Auth.Username
+    return ConvertFrom-KeeperGeneratedPasswordPolicy -Json $raw -AccountEmail $Vault.Auth.Username -Url $Url
 }
 
 function script:ConvertFrom-KeeperGeneratedPasswordPolicy {
-    param([AllowNull()][string] $Json, [string] $AccountEmail)
+    param([AllowNull()][string] $Json, [string] $AccountEmail, [string] $Url)
 
     if ([string]::IsNullOrWhiteSpace($Json)) { return $null }
     try {
@@ -74,17 +74,41 @@ function script:ConvertFrom-KeeperGeneratedPasswordPolicy {
         Write-Warning 'Invalid generated_password_complexity policy shape; using generator defaults.'
         return $null
     }
+    $default = $policies | Where-Object {
+        -not $_.PSObject.Properties['domains'] -or $null -eq $_.domains -or
+        @($_.domains) -contains '_default_'
+    } | Select-Object -First 1
+    $policyHost = Get-KeeperPolicyHost -Value $Url
+    $selected = $null
+    $longest = -1
+    if ($policyHost) {
+        foreach ($entry in $policies) {
+            foreach ($domain in @(Get-KeeperPolicyProperty -Policy $entry -Name 'domains')) {
+                $candidate = Get-KeeperPolicyHost -Value ([string]$domain)
+                if ($candidate -and $candidate.Length -gt $longest -and
+                    ($policyHost -eq $candidate -or $policyHost.EndsWith(".$candidate", [StringComparison]::Ordinal))) {
+                    $selected = $entry
+                    $longest = $candidate.Length
+                }
+            }
+        }
+    }
     $accountDomain = if ($AccountEmail -and $AccountEmail.Contains('@')) {
         $AccountEmail.Substring($AccountEmail.LastIndexOf('@') + 1).Trim().ToLowerInvariant()
     } else { $null }
-    if ($accountDomain) {
-        $matching = $policies | Where-Object {
+    if (-not $selected -and $accountDomain) {
+        $selected = $policies | Where-Object {
             @((Get-KeeperPolicyProperty -Policy $_ -Name 'domains')) |
                 Where-Object { $_ -and $_.ToString().Trim().ToLowerInvariant() -eq $accountDomain }
         } | Select-Object -First 1
-        if ($matching) { return $matching }
     }
-    $default = $policies | Where-Object { @(Get-KeeperPolicyProperty -Policy $_ -Name 'domains') -contains '_default_' } | Select-Object -First 1
+    if ($selected) {
+        if (-not $default -or $selected -eq $default) { return $selected }
+        $merged = @{}
+        foreach ($property in $default.PSObject.Properties) { $merged[$property.Name] = $property.Value }
+        foreach ($property in $selected.PSObject.Properties) { $merged[$property.Name] = $property.Value }
+        return [pscustomobject]$merged
+    }
     if ($default) { return $default }
     if ($policies.Count -eq 1 -and -not (Get-KeeperPolicyProperty -Policy $policies[0] -Name 'domains')) {
         return $policies[0]

@@ -3935,16 +3935,18 @@ namespace KeeperSecurity.Vault
             var publicKeysByEmail = await ResolveKeeperNSFPublicKeysAsync(vault, uniqueEmails).ConfigureAwait(false);
 
             RecordDetailsProto.RecordAccessResponse accessDetails = null;
+            var accessLookupSucceeded = false;
             try
             {
                 accessDetails = await KeeperNSFAccessHelpers
                     .FetchRecordAccessDetailsAsync(vault, uniqueRecordUids)
                     .ConfigureAwait(false);
+                accessLookupSucceeded = true;
             }
             catch (Exception ex)
             {
                 Trace.TraceWarning(
-                    $"KeeperNSF: Could not batch-fetch record access for unshare: {ex.Message}");
+                    $"KeeperNSF: Could not batch-fetch record access for unshare; will revoke and deny: {ex.Message}");
             }
 
             var accessFlags = BuildRecordUserAccessFlags(accessDetails);
@@ -4102,7 +4104,7 @@ namespace KeeperSecurity.Vault
                     }
                 }
 
-                if (hasDirect)
+                if (hasDirect || (!hasDirect && !hasInherited))
                 {
                     needRevoke[i] = true;
                     pendingRevoke.Add((i, BuildRecordRevokePermissions(recordUid, pkRs.AccountUid)));
@@ -4347,7 +4349,7 @@ namespace KeeperSecurity.Vault
                 var data = ra?.Data;
                 if (data == null) continue;
                 if (data.AccessType != FolderProto.AccessType.AtUser) continue;
-                if (data.Owner || data.DeniedAccess) continue;
+                if (data.Owner) continue;
                 if (data.RecordUid == null || data.RecordUid.IsEmpty) continue;
                 if (data.AccessTypeUid == null || data.AccessTypeUid.IsEmpty) continue;
 
