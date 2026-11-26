@@ -1191,7 +1191,7 @@ namespace Commander
         [Option('g', "generate", Required = false, HelpText = "generate random password")]
         public bool GeneratePassword { get; set; }
 
-        [Value(0, Required = false, HelpText = "Field values as key=value (password=$GEN generates a password)")]
+        [Value(0, Required = false, HelpText = "Field values as key=value; use c.type.Label=value for custom fields (password=$GEN generates a password)")]
         public IEnumerable<string> Fields { get; set; }
     }
 
@@ -1212,7 +1212,7 @@ namespace Commander
         [Option('g', "generate", Required = false, HelpText = "Generate random password")]
         public bool GeneratePassword { get; set; }
 
-        [Value(1, Required = false, HelpText = "Field values as key=value (password=$GEN generates a password)")]
+        [Value(1, Required = false, HelpText = "Field values as key=value; use c.type.Label=value for custom fields (password=$GEN generates a password)")]
         public IEnumerable<string> Fields { get; set; }
     }
 
