@@ -1680,9 +1680,13 @@ function Add-KeeperRecord {
                     $record = $typedRecord
                 }
                 else {
-                    $objs = Get-KeeperChildItem -ObjectType Record | Where-Object Name -eq $Uid
-                    if ($objs.Length -gt 1) {
-                        $vault.TryGetKeeperRecord($objs[0].Uid, [ref]$record)
+                    $objs = @(Get-KeeperChildItem -ObjectType Record | Where-Object Name -eq $Uid)
+                    if ($objs.Count -gt 1) {
+                        Write-Error -Message "Multiple records match `"$Uid`". Use the record UID." -ErrorAction Stop
+                        return
+                    }
+                    if ($objs.Count -eq 1) {
+                        $vault.TryGetKeeperRecord($objs[0].Uid, [ref]$record) | Out-Null
                     }
                 }
             }
@@ -1748,8 +1752,8 @@ function Add-KeeperRecord {
                 }
             }
             if ($record -is [KeeperSecurity.Vault.TypedRecord] -and
-                ($rawFieldName.StartsWith('c.', [System.StringComparison]::OrdinalIgnoreCase) -or
-                 $rawFieldName.StartsWith('f.', [System.StringComparison]::OrdinalIgnoreCase))) {
+                ([KeeperSecurity.Vault.KeeperNSFFieldKey]::IsCustom($rawFieldName) -or
+                 [KeeperSecurity.Vault.KeeperNSFFieldKey]::IsStandard($rawFieldName))) {
                 $customSection = $fieldName -ieq 'c'
                 if ([string]::IsNullOrEmpty($fieldLabel) -or $fieldLabel[0] -eq '.' -or $fieldLabel[0] -eq ':') {
                     throw [System.ArgumentException]::new('Missing field type or label.')

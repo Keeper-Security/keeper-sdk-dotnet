@@ -38,8 +38,7 @@ namespace Commander
                 if (equals >= 0)
                 {
                     var key = field.Substring(0, equals);
-                    if ((key.StartsWith("c.", StringComparison.OrdinalIgnoreCase)
-                        || key.StartsWith("f.", StringComparison.OrdinalIgnoreCase))
+                    if ((KeeperNSFFieldKey.IsCustom(key) || KeeperNSFFieldKey.IsStandard(key))
                         && (key.Length == 2 || key[2] == '.' || key[2] == ':'))
                     {
                         throw new ArgumentException("Missing field type or label.");
@@ -52,7 +51,8 @@ namespace Commander
                 }
 
                 crf.FieldName = match.Groups[1].Value.Trim();
-                crf.FieldLabel = match.Groups[2].Value.Trim('.').Trim();
+                var labelPart = match.Groups[2].Value;
+                crf.FieldLabel = labelPart.Length > 0 ? labelPart.Substring(1).Trim() : string.Empty;
                 crf.FieldIndex = match.Groups[3].Value.Trim('[', ']').Trim();
                 crf.Value = match.Groups[4].Value.Trim();
                 if (crf.Value.Length >= 2 && crf.Value.StartsWith("\"") && crf.Value.EndsWith("\""))
@@ -60,8 +60,8 @@ namespace Commander
                     crf.Value = crf.Value.Trim('"').Replace("\\\"", "\"");
                 }
 
-                if (equals >= 0 && (field.StartsWith("c.", StringComparison.OrdinalIgnoreCase)
-                    || field.StartsWith("f.", StringComparison.OrdinalIgnoreCase)))
+                if (equals >= 0 && (KeeperNSFFieldKey.IsCustom(field)
+                    || KeeperNSFFieldKey.IsStandard(field)))
                 {
                     crf.CustomSection = string.Equals(crf.FieldName, "c", StringComparison.OrdinalIgnoreCase);
                     var name = crf.FieldLabel;

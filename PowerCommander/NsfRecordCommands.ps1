@@ -242,23 +242,13 @@ function Script:Resolve-KeeperNSFFieldValue {
 function Script:Get-KeeperNSFFieldType {
     Param([Parameter(Mandatory = $true)][string] $FieldKey)
 
-    if ($FieldKey.StartsWith('c.', [System.StringComparison]::OrdinalIgnoreCase) -or
-        $FieldKey.StartsWith('f.', [System.StringComparison]::OrdinalIgnoreCase)) {
-        $FieldKey = $FieldKey.Substring(2)
-    }
-    $separator = Get-KeeperNSFFieldSeparator -FieldKey $FieldKey
-    if ($separator -ge 0) { return $FieldKey.Substring(0, $separator) }
-    return $FieldKey
+    return [KeeperSecurity.Vault.KeeperNSFFieldKey]::GetFieldType($FieldKey)
 }
 
 function Script:Get-KeeperNSFFieldSeparator {
     Param([Parameter(Mandatory = $true)][string] $FieldKey)
 
-    $dot = $FieldKey.IndexOf('.')
-    $colon = $FieldKey.IndexOf(':')
-    if ($dot -lt 0) { return $colon }
-    if ($colon -lt 0) { return $dot }
-    return [Math]::Min($dot, $colon)
+    return [KeeperSecurity.Vault.KeeperNSFFieldKey]::FindSeparator($FieldKey)
 }
 
 function Script:Parse-KeeperNSFFieldSpecs {
@@ -270,7 +260,7 @@ function Script:Parse-KeeperNSFFieldSpecs {
 
     $fieldDict = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase)
     $skipped = New-Object 'System.Collections.Generic.List[string]'
-    $hasGenerateToken = $false
+    $generateTokenKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
     foreach ($f in $FieldSpecs) {
         if ([string]::IsNullOrWhiteSpace($f)) { continue }
@@ -308,13 +298,17 @@ function Script:Parse-KeeperNSFFieldSpecs {
             throw "Password value cannot be empty. Use -GeneratePassword or '$($script:KdNsfGenerateFieldValueToken)' in single quotes."
         }
         if ($fieldType -ieq 'password' -and $val -ceq $script:KdNsfGenerateFieldValueToken) {
-            $hasGenerateToken = $true
+            [void]$generateTokenKeys.Add($key)
+        }
+        else {
+            [void]$generateTokenKeys.Remove($key)
         }
 
         $resolved = Resolve-KeeperNSFFieldValue -FieldKey $key -RawValue $val
         if ($resolved -is [System.Management.Automation.PSObject] -and $null -ne $resolved.PSObject.BaseObject) {
             $resolved = $resolved.PSObject.BaseObject
         }
+        # Field keys are case-insensitive; the last spelling/value wins for duplicates.
         $fieldDict[$key] = $resolved
     }
 
@@ -322,7 +316,7 @@ function Script:Parse-KeeperNSFFieldSpecs {
         Dictionary = $fieldDict
         Skipped    = $skipped
         ParsedCount = $fieldDict.Count
-        HasGenerateToken = $hasGenerateToken
+        HasGenerateToken = $generateTokenKeys.Count -gt 0
     }
 }
 

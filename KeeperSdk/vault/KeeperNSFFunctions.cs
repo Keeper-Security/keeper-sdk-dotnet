@@ -105,57 +105,6 @@ namespace KeeperSecurity.Vault
             };
         }
 
-        private static void SplitNsfFieldKey(string fieldKey, out string fieldType, out string fieldLabel,
-            out bool isCustom, out bool isStandard)
-        {
-            fieldType = fieldKey ?? string.Empty;
-            fieldLabel = null;
-            isCustom = false;
-            isStandard = false;
-            if (string.IsNullOrEmpty(fieldKey))
-            {
-                return;
-            }
-
-            isCustom = fieldKey.StartsWith("c.", StringComparison.OrdinalIgnoreCase);
-            isStandard = fieldKey.StartsWith("f.", StringComparison.OrdinalIgnoreCase);
-            if (isCustom || isStandard)
-            {
-                fieldKey = fieldKey.Substring(2);
-                fieldType = fieldKey;
-                if (string.IsNullOrEmpty(fieldKey) || fieldKey[0] == '.' || fieldKey[0] == ':')
-                {
-                    throw new ArgumentException("Missing field type or label.");
-                }
-            }
-
-            var separator = isCustom || isStandard
-                ? FindNsfFieldSeparator(fieldKey) : fieldKey.IndexOf(':');
-            if (separator <= 0)
-            {
-                if (isCustom && !RecordTypesConstants.TryGetRecordField(fieldKey, out _))
-                {
-                    fieldType = "text";
-                    fieldLabel = fieldKey;
-                }
-                return;
-            }
-
-            fieldType = fieldKey.Substring(0, separator);
-            fieldLabel = fieldKey.Substring(separator + 1);
-            if ((isCustom || isStandard) && string.IsNullOrEmpty(fieldLabel))
-            {
-                throw new ArgumentException("Missing field type or label.");
-            }
-        }
-
-        private static int FindNsfFieldSeparator(string fieldKey)
-        {
-            var dot = fieldKey.IndexOf('.');
-            var colon = fieldKey.IndexOf(':');
-            return dot < 0 ? colon : colon < 0 ? dot : Math.Min(dot, colon);
-        }
-
         private static NsfRecordFieldData FindNsfField(
             IList<NsfRecordFieldData> fields,
             string fieldType,
@@ -197,7 +146,7 @@ namespace KeeperSecurity.Vault
                     continue;
                 }
 
-                SplitNsfFieldKey(kvp.Key, out var fieldType, out var fieldLabel, out var isCustom, out var isStandard);
+                KeeperNSFFieldKey.Split(kvp.Key, out var fieldType, out var fieldLabel, out var isCustom, out var isStandard);
                 if (string.IsNullOrEmpty(fieldType))
                 {
                     continue;
@@ -229,6 +178,7 @@ namespace KeeperSecurity.Vault
                     existing = FindNsfField(dataObj.Custom, fieldType, fieldLabel);
                 }
 
+                // Standard fields must already be present, even when the supplied value is empty.
                 if (isStandard && existing == null)
                 {
                     throw new ArgumentException($"Field type {fieldType} not found for record type {dataObj.Type}.");
@@ -242,6 +192,7 @@ namespace KeeperSecurity.Vault
                         existing.Label = fieldLabel;
                     }
                 }
+                // Empty custom values clear a matching field but do not create an empty field.
                 else if (!isEmpty)
                 {
                     targetFields.Add(new NsfRecordFieldData

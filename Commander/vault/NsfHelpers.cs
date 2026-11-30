@@ -414,22 +414,12 @@ namespace Commander
 
         private static string GetNsfFieldType(string fieldKey)
         {
-            if (fieldKey == null) return null;
-            if (fieldKey.StartsWith("c.", StringComparison.OrdinalIgnoreCase)
-                || fieldKey.StartsWith("f.", StringComparison.OrdinalIgnoreCase))
-            {
-                fieldKey = fieldKey.Substring(2);
-            }
-
-            var separator = FindNsfFieldSeparator(fieldKey);
-            return separator >= 0 ? fieldKey.Substring(0, separator) : fieldKey;
+            return KeeperNSFFieldKey.GetFieldType(fieldKey);
         }
 
         internal static int FindNsfFieldSeparator(string fieldKey)
         {
-            var dot = fieldKey.IndexOf('.');
-            var colon = fieldKey.IndexOf(':');
-            return dot < 0 ? colon : colon < 0 ? dot : Math.Min(dot, colon);
+            return KeeperNSFFieldKey.FindSeparator(fieldKey);
         }
 
         internal static void WriteRemoveImpact(RemoveResponse response, string itemLabel = "Record")

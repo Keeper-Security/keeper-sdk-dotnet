@@ -138,6 +138,8 @@ Official documentation (**Keeper Docs / GitBook**): **[Keeper NSF Commands](docs
 
 NSF release note: `Set-KeeperNSFRecordAccess` now requires `-Role` for grants instead of defaulting to `viewer`; add `-Role viewer` to existing scripts where appropriate. `Add-KeeperNSFRecord` keeps its positional title and default `login` type, so its syntax remains compatible. `-Folder` accepts UID, unique name or path (`-FolderUid` remains an alias); `-PasswordRules` and `-SpecialChars` customize generated passwords. Sharing supports `-ContactsOnly`, `-Recursive`, `-DryRun`, and future `-ExpireAt` or `-ExpireIn` with `-RotateOnExpiration` for eligible PAM user records.
 
+For NSF field updates, the first dot or colon after `c.` or `f.` separates the field type from its label. Use `c.text.Environment.Name=value` for a custom text field labeled `Environment.Name`. The shorthand `c.Environment=value` creates a custom text field, but shorthand labels cannot contain dots or colons. There is no escape syntax for the separator; use an explicit field type when the label contains one. PowerCommander treats field keys without regard to case, so if the same key appears more than once (for example, `Password` and `password`), the last value wins.
+
 ### Biometric Cmdlets
 | Cmdlet name                                             | Alias            | Description
 |---------------------------------------------------------|------------------|----------------------------
