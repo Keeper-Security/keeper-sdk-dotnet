@@ -5520,7 +5520,7 @@ namespace Commander
             if (auth.AuthContext.IsEnterpriseAdmin)
             {
                 DeviceApproval = new DeviceApprovalData();
-                RoleManagement = new RoleData();
+                RoleManagement = new RoleData { AuthorizationData = EnterpriseData };
                 EnterpriseData = new EnterpriseData();
                 QueuedTeamManagement = new QueuedTeamDataManagement();
                 UserAliasData = new UserAliasData();
@@ -5601,7 +5601,7 @@ namespace Commander
             if (_auth.AuthContext.IsEnterpriseAdmin)
             {
                 EnterpriseData = new EnterpriseData();
-                RoleManagement = new RoleData();
+                RoleManagement = new RoleData { AuthorizationData = EnterpriseData };
                 DeviceApproval = new DeviceApprovalData();
                 _managedCompanies = new ManagedCompanyData();
                 QueuedTeamManagement = new QueuedTeamDataManagement();

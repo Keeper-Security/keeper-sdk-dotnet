@@ -30,6 +30,31 @@ namespace KeeperSecurity.Plugins.PAM
       return response?.Controllers?.ToList() ?? new List<PamProto.PAMController>();
     }
 
+    private const string AllowPamGatewayEnforcement = "allow_pam_gateway";
+
+    /// <summary>
+    /// Throws when the user's role enforcement "Can create, deploy, and manage Keeper Gateways"
+    /// (<c>allow_pam_gateway</c>) is not granted. Mirrors the Web Vault check, which would otherwise
+    /// be the only place this restriction is applied.
+    /// Users without any boolean enforcements (non-enterprise) are allowed; the server remains authoritative.
+    /// </summary>
+    public static void EnsureGatewayManagementAllowed(IAuthentication auth)
+    {
+      var enforcements = auth?.AuthContext?.Enforcements;
+      if (enforcements == null || !enforcements.Values.Any(x => x is bool))
+      {
+        return;
+      }
+
+      if (!(enforcements.TryGetValue(AllowPamGatewayEnforcement, out var value) && value is bool allowed && allowed))
+      {
+        throw new KeeperApiException(
+          "access_denied",
+          "Gateway management is not allowed by your enterprise enforcement (allow_pam_gateway).");
+      }
+
+    }
+
     public static async Task<string> CreateGatewayAsync(
       VaultOnline vault,
       string gatewayName,
@@ -51,6 +76,8 @@ namespace KeeperSecurity.Plugins.PAM
       {
         throw new ArgumentException("KSM application UID is required", nameof(ksmAppUid));
       }
+
+      EnsureGatewayManagementAllowed(vault.Auth);
 
       var result = await vault.AddSecretManagerClient(
         ksmAppUid,
@@ -98,6 +125,8 @@ namespace KeeperSecurity.Plugins.PAM
 
     public static async Task RemoveGatewayAsync(IAuthentication auth, string gatewayUid)
     {
+      EnsureGatewayManagementAllowed(auth);
+
       var uidBytes = DecodeGatewayUid(gatewayUid);
       var request = new PamProto.PAMGenericUidRequest
       {
