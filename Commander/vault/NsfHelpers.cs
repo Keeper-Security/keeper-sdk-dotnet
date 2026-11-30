@@ -327,7 +327,7 @@ namespace Commander
                     var eqIdx = spec.IndexOf('=');
                     if (eqIdx <= 0)
                     {
-                        Console.WriteLine($"Warning: Skipping invalid field '{spec}'. Expected format: key=value");
+                        Console.WriteLine("Warning: Skipping invalid field. Expected format: key=value");
                         continue;
                     }
 
@@ -338,8 +338,7 @@ namespace Commander
                         continue;
                     }
 
-                    var fieldTypeEnd = key.IndexOf(':');
-                    var fieldType = fieldTypeEnd > 0 ? key.Substring(0, fieldTypeEnd) : key;
+                    var fieldType = GetNsfFieldType(key);
                     if (string.Equals(fieldType, "password", StringComparison.OrdinalIgnoreCase)
                         && string.IsNullOrEmpty(val))
                     {
@@ -370,8 +369,7 @@ namespace Commander
                 return rawValue;
             }
 
-            var fieldTypeEnd = fieldKey?.IndexOf(':') ?? -1;
-            var fieldType = fieldTypeEnd > 0 ? fieldKey.Substring(0, fieldTypeEnd) : fieldKey;
+            var fieldType = GetNsfFieldType(fieldKey);
             if (string.Equals(fieldType, "password", StringComparison.OrdinalIgnoreCase)
                 && rawValue.StartsWith(GenerateFieldValueToken, StringComparison.Ordinal))
             {
@@ -409,10 +407,19 @@ namespace Commander
 
         private static bool IsPasswordGenerationToken(string fieldKey, string rawValue)
         {
-            var fieldTypeEnd = fieldKey?.IndexOf(':') ?? -1;
-            var fieldType = fieldTypeEnd > 0 ? fieldKey.Substring(0, fieldTypeEnd) : fieldKey;
+            var fieldType = GetNsfFieldType(fieldKey);
             return string.Equals(fieldType, "password", StringComparison.OrdinalIgnoreCase)
                 && string.Equals(rawValue, GenerateFieldValueToken, StringComparison.Ordinal);
+        }
+
+        private static string GetNsfFieldType(string fieldKey)
+        {
+            return KeeperNSFFieldKey.GetFieldType(fieldKey);
+        }
+
+        internal static int FindNsfFieldSeparator(string fieldKey)
+        {
+            return KeeperNSFFieldKey.FindSeparator(fieldKey);
         }
 
         internal static void WriteRemoveImpact(RemoveResponse response, string itemLabel = "Record")
