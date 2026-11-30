@@ -441,6 +441,15 @@ namespace KeeperSecurity.Configuration
             var probe = JsonUtils.ParseJson<FlatJsonConfiguration>(data);
             if (probe != null && probe.IsFlat)
             {
+                // Ambiguous: flat markers mixed with standard-format keys. Reject instead of guessing,
+                // because treating it as flat would drop users / devices / servers on the next Put.
+                var standard = JsonUtils.ParseJson<JsonConfiguration>(data);
+                if (standard != null && standard.HasStandardKeys)
+                {
+                    throw new InvalidDataException(
+                        "Ambiguous JSON configuration: contains both flat-format and standard-format keys.");
+                }
+
                 flat = probe;
                 return probe.ToConfiguration();
             }
@@ -782,7 +791,11 @@ namespace KeeperSecurity.Configuration
         public ExtensionDataObject ExtensionData { get; set; }
 
         // The standard format never has these keys at the top level.
-        public bool IsFlat => configStorage != null || deviceToken != null;
+        // The flat format has no explicit type discriminator, so a lone "device_token" is not enough:
+        // "config_storage" is a definitive marker; otherwise "device_token" must come with at least one
+        // other flat-only field.
+        public bool IsFlat => configStorage != null ||
+                              (deviceToken != null && (privateKey != null || user != null || server != null || cloneCode != null));
 
         public JsonConfiguration ToConfiguration()
         {
@@ -881,6 +894,10 @@ namespace KeeperSecurity.Configuration
 
         [DataMember(Name = "security", EmitDefaultValue = false)]
         public string security;
+
+        // True when any top-level key exclusive to the standard format is present.
+        internal bool HasStandardKeys =>
+            users != null || servers != null || devices != null || LastLogin != null || LastServer != null;
 
         public IConfigCollection<IUserConfiguration> Users
         {
