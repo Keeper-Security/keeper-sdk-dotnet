@@ -393,6 +393,9 @@ namespace KeeperSecurity.Configuration
                     catch (Exception e)
                     {
                         Debug.WriteLine($"Load JSON configuration error: {e.Message}");
+                        // Do not replace an existing file that could not be loaded. In particular, an
+                        // ambiguous flat/standard file must be left untouched until the caller resolves it.
+                        throw;
                     }
                 }
 

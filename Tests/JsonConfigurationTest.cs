@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Text;
@@ -314,6 +315,17 @@ public class JsonConfigurationTest
     // The file on disk is not touched by a load.
     Assert.Contains("config_storage", Out(loader));
     Assert.Contains("last_login", Out(loader));
+  }
+
+  [Fact]
+  public void TestPutDoesNotOverwriteAmbiguousConfiguration()
+  {
+    var json = ConfigJson.Replace("\"security\": false,", "\"security\": false, \"config_storage\": \"file\",");
+    var (storage, loader) = Open(json);
+    var cfg = storage.Get();
+
+    Assert.Throws<InvalidDataException>(() => storage.Put(cfg));
+    Assert.Equal(json, Out(loader));
   }
 
   // ---- Security algorithm handling for flat files ----
