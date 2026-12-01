@@ -216,6 +216,8 @@ For JSON search results, use `search --format json database` or `list --format j
 
 NSF CLI compatibility: `nsf-record-add` now requires `--title` and `-t/--type` instead of a positional title and an implicit `login` type. `nsf-share-record` requires `-r/--role` for grants instead of defaulting to `viewer`; existing scripts should add `-r viewer` where appropriate. Sharing also accepts `--contacts-only` and `--rotate-on-expiration`.
 
+For NSF field updates, the first dot or colon after `c.` or `f.` separates the field type from its label. Use `c.text.Environment.Name=value` for a custom text field labeled `Environment.Name`. The shorthand `c.Environment=value` creates a custom text field, but shorthand labels cannot contain dots or colons. There is no escape syntax for the separator; use an explicit field type when the label contains one.
+
 Use `get --format json <record-uid>` for a classic record object, or `get --format json --folder <folder-uid>` for a classic folder object. These use consistent field names and slash-delimited folder paths. Hidden record values are masked unless `--unmask` is supplied.
 Classic shared-folder JSON uses the same parent folder location shape (`uid: null`, `path: "/"` at the vault root). Unsupported record types return a clear error when JSON is requested.
 

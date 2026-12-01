@@ -105,25 +105,6 @@ namespace KeeperSecurity.Vault
             };
         }
 
-        private static void SplitNsfFieldKey(string fieldKey, out string fieldType, out string fieldLabel)
-        {
-            fieldType = fieldKey ?? string.Empty;
-            fieldLabel = null;
-            if (string.IsNullOrEmpty(fieldKey))
-            {
-                return;
-            }
-
-            var separator = fieldKey.IndexOf(':');
-            if (separator <= 0)
-            {
-                return;
-            }
-
-            fieldType = fieldKey.Substring(0, separator);
-            fieldLabel = fieldKey.Substring(separator + 1);
-        }
-
         private static NsfRecordFieldData FindNsfField(
             IList<NsfRecordFieldData> fields,
             string fieldType,
@@ -165,29 +146,56 @@ namespace KeeperSecurity.Vault
                     continue;
                 }
 
-                SplitNsfFieldKey(kvp.Key, out var fieldType, out var fieldLabel);
+                KeeperNSFFieldKey.Split(kvp.Key, out var fieldType, out var fieldLabel, out var isCustom, out var isStandard);
                 if (string.IsNullOrEmpty(fieldType))
                 {
                     continue;
                 }
 
-                var existing = FindNsfField(dataObj.Fields, fieldType, fieldLabel);
-                if (existing == null)
+                var isEmpty = kvp.Value is string text && text.Length == 0;
+                if (RecordTypesConstants.TryGetRecordField(fieldType, out var recordField))
+                {
+                    fieldType = recordField.Name;
+                }
+                else if (!isEmpty
+                    && kvp.Value is not System.Collections.IDictionary
+                    && kvp.Value is not object[]
+                    && (kvp.Value is not string stringValue
+                        || !stringValue.StartsWith("$JSON", StringComparison.Ordinal)))
+                {
+                    throw new ArgumentException($"Field type {fieldType} is not supported.");
+                }
+
+                if (isCustom && dataObj.Custom == null)
+                {
+                    dataObj.Custom = new List<NsfRecordFieldData>();
+                }
+
+                var targetFields = isCustom ? dataObj.Custom : dataObj.Fields;
+                var existing = FindNsfField(targetFields, fieldType, fieldLabel);
+                if (existing == null && !isCustom && !isStandard)
                 {
                     existing = FindNsfField(dataObj.Custom, fieldType, fieldLabel);
                 }
 
+                // Standard fields must already be present, even when the supplied value is empty.
+                if (isStandard && existing == null)
+                {
+                    throw new ArgumentException($"Field type {fieldType} not found for record type {dataObj.Type}.");
+                }
+
                 if (existing != null)
                 {
-                    existing.Value = ToNsfFieldValues(fieldType, kvp.Value);
+                    existing.Value = isEmpty ? Array.Empty<object>() : ToNsfFieldValues(fieldType, kvp.Value);
                     if (!string.IsNullOrEmpty(fieldLabel))
                     {
                         existing.Label = fieldLabel;
                     }
                 }
-                else
+                // Empty custom values clear a matching field but do not create an empty field.
+                else if (!isEmpty)
                 {
-                    dataObj.Fields.Add(new NsfRecordFieldData
+                    targetFields.Add(new NsfRecordFieldData
                     {
                         Type = fieldType,
                         Label = string.IsNullOrEmpty(fieldLabel) ? null : fieldLabel,
@@ -3127,7 +3135,22 @@ namespace KeeperSecurity.Vault
             if (request.Title != null) dataObj.Title = request.Title;
             if (request.RecordType != null) dataObj.Type = request.RecordType;
             if (request.Notes != null) dataObj.Notes = request.Notes;
-            ApplyNsfFieldUpdates(dataObj, request.Fields);
+            try
+            {
+                ApplyNsfFieldUpdates(dataObj, request.Fields);
+            }
+            catch (ArgumentException ex)
+            {
+                failure = new KeeperNSFRecordUpdateResult
+                {
+                    RecordUid = recordUid,
+                    Title = request.Title ?? record.Title,
+                    Status = "invalid_field",
+                    Message = ex.Message,
+                    Success = false,
+                };
+                return false;
+            }
 
             titleForResult = dataObj.Title ?? request.Title;
 
