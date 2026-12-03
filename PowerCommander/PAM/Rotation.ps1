@@ -788,11 +788,11 @@ function Get-KeeperPamRotationList {
 
     $plugin = ensurePamPlugin
     if (-not $plugin) {
-        Write-Error -Message 'PAM plugin is not available. Enterprise admin access is required.' -ErrorAction Stop
+        Write-Error -Message 'PAM plugin is not available.' -ErrorAction Stop
     }
 
     $vault = getVault
-    $auth = getPamEnterpriseAuth
+    $auth = getPamAuth
     $rows = @(getPamRotationScheduleRows -Plugin $plugin -Vault $vault -Auth $auth -VerboseOutput $VerboseOutput.IsPresent)
 
     if ($rows.Count -eq 0) {
@@ -855,7 +855,7 @@ function Get-KeeperPamRotationInfo {
     }
 
     $plugin = ensurePamPlugin -SyncIfNeeded $false
-    $auth = getPamEnterpriseAuth
+    $auth = getPamAuth
     try {
         $resolved = resolvePamRotationRecord -Vault $vault -Identifier $recordId -AllowedTypes ([KeeperSecurity.Plugins.PAM.PamRecordTypes]::Rotation)
     }
@@ -1041,11 +1041,14 @@ function Set-KeeperPamRotation {
 
     $plugin = ensurePamPlugin
     if (-not $plugin) {
-        Write-Error -Message 'PAM plugin is not available. Enterprise admin access is required.' -ErrorAction Stop
+        Write-Error -Message 'PAM plugin is not available.' -ErrorAction Stop
     }
 
+    assertPamEnforcementAllowed -Auth (getPamAuth) -EnforcementKey 'allow_configure_rotation_settings' `
+        -Message 'Configuring rotation settings is not allowed'
+
     $vault = getVault
-    $auth = getPamEnterpriseAuth
+    $auth = getPamAuth
 
     invokeKeeperPamRotationEdit -Auth $auth -Vault $vault -Options @{
         Record          = $Record
@@ -1169,6 +1172,9 @@ function Add-KeeperPamRotationScript {
         Write-Output '--script is required'
         return
     }
+
+    assertPamEnforcementAllowed -Auth (getPamAuth) -EnforcementKey 'allow_configure_rotation_settings' `
+        -Message 'Configuring rotation settings is not allowed'
 
     $vault = getVault
     if (-not $vault) {
@@ -1307,6 +1313,9 @@ function Set-KeeperPamRotationScript {
         return
     }
 
+    assertPamEnforcementAllowed -Auth (getPamAuth) -EnforcementKey 'allow_configure_rotation_settings' `
+        -Message 'Configuring rotation settings is not allowed'
+
     $vault = getVault
     if (-not $vault) {
         Write-Error -Message 'Vault is not available.' -ErrorAction Stop
@@ -1421,6 +1430,9 @@ function Remove-KeeperPamRotationScript {
         Write-Output '--script is required'
         return
     }
+
+    assertPamEnforcementAllowed -Auth (getPamAuth) -EnforcementKey 'allow_configure_rotation_settings' `
+        -Message 'Configuring rotation settings is not allowed'
 
     $vault = getVault
     if (-not $vault) {

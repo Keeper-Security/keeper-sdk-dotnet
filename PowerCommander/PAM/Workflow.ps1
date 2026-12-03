@@ -176,7 +176,7 @@ function Get-KeeperPamWorkflowPending {
     Param ()
 
     $vault = getPamVault
-    $auth = getPamEnterpriseAuth
+    $auth = getPamAuth
 
     $response = invokePamSdkCall {
         [KeeperSecurity.Plugins.PAM.WorkflowUtils]::GetApprovalRequestsAsync($auth).GetAwaiter().GetResult()
@@ -285,7 +285,7 @@ function Approve-KeeperPamWorkflowAccess {
         [string] $FlowUid
     )
 
-    $auth = getPamEnterpriseAuth
+    $auth = getPamAuth
     $trimmedFlowUid = $FlowUid.Trim()
     $flowUidBytes = decodePamWorkflowUidBytes -Uid $trimmedFlowUid -ErrorMessage "Invalid flow UID: `"$trimmedFlowUid`""
 
@@ -326,7 +326,7 @@ function Deny-KeeperPamWorkflowAccess {
         [string] $Reason
     )
 
-    $auth = getPamEnterpriseAuth
+    $auth = getPamAuth
     $trimmedFlowUid = $FlowUid.Trim()
     $flowUidBytes = decodePamWorkflowUidBytes -Uid $trimmedFlowUid -ErrorMessage "Invalid flow UID: `"$trimmedFlowUid`""
 
@@ -579,7 +579,7 @@ function Stop-KeeperPamWorkflow {
     )
 
     $vault = getPamVault
-    $auth = getPamEnterpriseAuth
+    $auth = getPamAuth
     $trimmedUid = $Uid.Trim()
     $resource = resolvePamWorkflowRecord -Vault $vault -Identifier $trimmedUid -AllowMissing $true
 

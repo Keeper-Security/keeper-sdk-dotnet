@@ -454,31 +454,10 @@ namespace KeeperSecurity.Plugins.PAM
       return PamVaultHelpers.IsNoopFieldValue(field.GetValueAt(0)?.ToString());
     }
 
-    // Block only when allow_rotate_credentials is explicitly false.
-    // If the key is missing, allow it because .NET handles these settings differently.
+    // Mirrors Web Vault getAllowRotation: enterprise users need allow_rotate_credentials.
     private static void EnsureRotationAllowed(IAuthContext authContext)
     {
-      if (authContext?.Enforcements == null || authContext.Enforcements.Count == 0)
-      {
-        return;
-      }
-
-      if (!authContext.Enforcements.TryGetValue("allow_rotate_credentials", out var value) || value == null)
-      {
-        return;
-      }
-
-      if (value is bool allowed)
-      {
-        if (!allowed)
-        {
-          throw new PamRotationNotAllowedException();
-        }
-
-        return;
-      }
-
-      if (value is string s && bool.TryParse(s, out var parsed) && !parsed)
+      if (!PamEnforcement.IsAllowed(authContext, PamEnforcement.AllowRotateCredentials))
       {
         throw new PamRotationNotAllowedException();
       }

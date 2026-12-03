@@ -46,6 +46,7 @@ namespace Commander
             lock (Commands)
             {
                 _vaultContext.AppendVaultCommands(this);
+                this.AppendPamCommands(this);
                 Commands.Add("devices",
                     new ParseableCommand<OtherDevicesOptions>
                     {

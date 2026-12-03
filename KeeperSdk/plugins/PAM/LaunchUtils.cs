@@ -65,6 +65,15 @@ namespace KeeperSecurity.Plugins.PAM
       var record = ResolveLaunchRecord(vault, options.Record.Trim());
       DebugLog(debug, $"record resolved: uid={record.Uid} type={record.TypeName} title={record.Title}");
 
+      var launchKey = string.Equals(record.TypeName, "pamRemoteBrowser", StringComparison.Ordinal)
+        ? PamEnforcement.AllowLaunchRbi
+        : PamEnforcement.AllowLaunchPamOnCloudConnection;
+      if (!PamEnforcement.IsAllowed(auth, launchKey))
+      {
+        throw new PamLaunchException(
+          $"This launch is not allowed by your enterprise enforcement ({launchKey}).");
+      }
+
       var protocol = ResolveProtocol(record);
       DebugLog(debug, $"protocol: {(string.IsNullOrEmpty(protocol) ? "(unset)" : protocol)}");
       ValidateProtocol(protocol);

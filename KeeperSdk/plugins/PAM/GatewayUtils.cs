@@ -30,30 +30,12 @@ namespace KeeperSecurity.Plugins.PAM
       return response?.Controllers?.ToList() ?? new List<PamProto.PAMController>();
     }
 
-    private const string AllowPamGatewayEnforcement = "allow_pam_gateway";
-
     /// <summary>
-    /// Throws when the user's role enforcement "Can create, deploy, and manage Keeper Gateways"
-    /// (<c>allow_pam_gateway</c>) is not granted. Mirrors the Web Vault check, which would otherwise
-    /// be the only place this restriction is applied.
-    /// Users without any boolean enforcements (non-enterprise) are allowed; the server remains authoritative.
+    /// Throws when the role enforcement "Can create, deploy, and manage Keeper Gateways"
+    /// (<c>allow_pam_gateway</c>) is not granted.
     /// </summary>
     public static void EnsureGatewayManagementAllowed(IAuthentication auth)
-    {
-      var enforcements = auth?.AuthContext?.Enforcements;
-      if (enforcements == null || !enforcements.Values.Any(x => x is bool))
-      {
-        return;
-      }
-
-      if (!(enforcements.TryGetValue(AllowPamGatewayEnforcement, out var value) && value is bool allowed && allowed))
-      {
-        throw new KeeperApiException(
-          "access_denied",
-          "Gateway management is not allowed by your enterprise enforcement (allow_pam_gateway).");
-      }
-
-    }
+      => PamEnforcement.EnsureAllowed(auth, PamEnforcement.AllowPamGateway, "Gateway management is not allowed");
 
     public static async Task<string> CreateGatewayAsync(
       VaultOnline vault,
@@ -153,6 +135,8 @@ namespace KeeperSecurity.Plugins.PAM
         throw new ArgumentOutOfRangeException(nameof(maxInstanceCount), "Max instances must be at least 1");
       }
 
+      EnsureGatewayManagementAllowed(auth);
+
       var request = new PamProto.PAMSetMaxInstanceCountRequest
       {
         ControllerUid = ByteString.CopyFrom(DecodeGatewayUid(gatewayUid)),
@@ -172,6 +156,8 @@ namespace KeeperSecurity.Plugins.PAM
       {
         throw new ArgumentException("Gateway name is required", nameof(gatewayName));
       }
+
+      EnsureGatewayManagementAllowed(auth);
 
       var request = new PamProto.PAMController
       {

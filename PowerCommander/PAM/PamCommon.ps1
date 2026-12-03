@@ -1022,13 +1022,30 @@ function script:tryBuildPamUserRotationRequest {
 
 # --- PAM config helpers ---
 
-function script:getPamEnterpriseAuth {
-    $enterprise = getEnterprise
-    if (-not $enterprise -or -not $enterprise.loader -or -not $enterprise.loader.Auth) {
-        Write-Error -Message 'Enterprise authentication is not available.' -ErrorAction Stop
+function script:getPamAuth {
+    # Available to enterprise admins and non-admin users (no enterprise data required).
+    $auth = $Script:Context.Auth
+    if (-not $auth -or -not $auth.AuthContext) {
+        Write-Error -Message 'Not Connected' -ErrorAction Stop
     }
 
-    return $enterprise.loader.Auth
+    return $auth
+}
+
+function script:assertPamEnforcementAllowed {
+    <#
+        .Synopsis
+        Fails with a clean error when a PAM role enforcement is not granted (mirrors PamEnforcement.EnsureAllowed).
+    #>
+    Param (
+        [Parameter(Mandatory = $true)] $Auth,
+        [Parameter(Mandatory = $true)][string] $EnforcementKey,
+        [Parameter(Mandatory = $true)][string] $Message
+    )
+
+    invokePamSdkCall {
+        [KeeperSecurity.Plugins.PAM.PamEnforcement]::EnsureAllowed($Auth, $EnforcementKey, $Message)
+    } | Out-Null
 }
 
 function script:getPamVault {

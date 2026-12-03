@@ -13,7 +13,7 @@ namespace Commander.PAM
     /// </summary>
     internal class PamActionCommand : PamCommandBase
     {
-        public PamActionCommand(IEnterpriseContext context) : base(context)
+        public PamActionCommand(IPamContext context) : base(context)
         {
         }
 
@@ -47,7 +47,7 @@ namespace Commander.PAM
 
         private async Task RotateAsync(PamActionOptions options)
         {
-            var vault = Context.GetVault();
+            var vault = Context.Vault;
             if (vault == null)
             {
                 throw new VaultException("Vault is not available.");
@@ -95,7 +95,7 @@ namespace Commander.PAM
 
         private async Task JobInfoAsync(PamActionOptions options)
         {
-            var vault = Context.GetVault();
+            var vault = Context.Vault;
             if (vault?.Auth == null)
             {
                 throw new VaultException("Vault is not available.");
