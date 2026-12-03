@@ -711,12 +711,12 @@ namespace Sample
                 // );
 
                 // List PAM Gateways Example
-                await PAMExamples.GatewayExamples.ListGatewaysExample.ListGateways(
-                    vault,
-                    onlineOnly: false,
-                    ignoreRouterDown: true,
-                    verbose: false
-                );
+                // await PAMExamples.GatewayExamples.ListGatewaysExample.ListGateways(
+                //     vault,
+                //     onlineOnly: false,
+                //     ignoreRouterDown: true,
+                //     verbose: false
+                // );
 
                 // // Create PAM Gateway Example
                 // await PAMExamples.GatewayExamples.CreateGatewayExample.CreateGateway(
@@ -1205,6 +1205,12 @@ namespace Sample
                 // await AuditReportExamples.AuditReportExample.RunAuditReport(vault,
                 //     limit: 1
                 // );
+
+                // // Audit Report with compliance data and record titles
+                await AuditReportExamples.AuditReportWithComplianceExample.RunAuditReportWithCompliance(vault,
+                    limit: 100,
+                    days: 7
+                );
 
                 // // Clipboard Copy Example
                 // await RecordsExamples.ClipboardCopyExample.CopyToClipboard(vault, "<recordUid_here>", "<secret_key_here>");
