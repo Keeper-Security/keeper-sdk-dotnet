@@ -65,7 +65,7 @@ namespace KeeperSecurity.Enterprise.ReportingPlugin
 
                 Dictionary<string, ComplianceContextInfo> soxData = null;
 
-                if (config.IncludeComplianceContext)
+                if (config.IncludeComplianceContext && config.MaxRecordDetails)
                 {
                     if (_enterpriseEcPrivateKey == null)
                     {
@@ -116,15 +116,24 @@ namespace KeeperSecurity.Enterprise.ReportingPlugin
                     Trace.TraceInformation($"Extracted aging data for {agingData?.Count ?? 0} records");
                 }
 
-                if (soxData != null)
+                if (config.MaxRecordDetails)
                 {
                     foreach (var auditEvent in auditEvents ?? Enumerable.Empty<AuditReportEntry>())
                     {
-                        if (string.IsNullOrWhiteSpace(auditEvent.RecordUid) ||
-                            !soxData.TryGetValue(auditEvent.RecordUid, out var complianceRecord))
-                            continue;
+                        if (string.IsNullOrWhiteSpace(auditEvent.RecordUid)) continue;
+                        var uid = auditEvent.RecordUid.Trim();
 
-                        auditEvent.RecordTitle = complianceRecord.Title ?? auditEvent.RecordTitle;
+                        // Vault first (always current), then compliance data.
+                        if (config.Vault != null &&
+                            config.Vault.TryGetKeeperRecord(uid, out var vaultRecord) &&
+                            !string.IsNullOrEmpty(vaultRecord?.Title))
+                        {
+                            auditEvent.RecordTitle = vaultRecord.Title;
+                            continue;
+                        }
+
+                        if (soxData != null && soxData.TryGetValue(uid, out var complianceRecord))
+                            auditEvent.RecordTitle = complianceRecord.Title ?? auditEvent.RecordTitle;
                     }
                 }
 
