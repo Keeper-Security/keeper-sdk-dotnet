@@ -103,6 +103,20 @@ namespace KeeperSecurity.Enterprise.ReportingPlugin
         public bool IncludeComplianceContext { get; set; }
 
         /// <summary>
+        /// Resolve <see cref="AuditReportEntry.RecordTitle"/> (the audit API only returns the record UID).
+        /// When <c>true</c> the title is taken from <see cref="Vault"/> first (if set); records that are not in the vault
+        /// are looked up in the enterprise compliance data, which is fetched only when
+        /// <see cref="IncludeComplianceContext"/> is also <c>true</c> (needs the compliance-report add-on, the
+        /// "run_compliance_reports" privilege and the enterprise EC key). When <c>false</c> no title is resolved.
+        /// </summary>
+        public bool MaxRecordDetails { get; set; }
+
+        /// <summary>
+        /// Vault used to resolve record titles first when <see cref="MaxRecordDetails"/> is <c>true</c>. Optional.
+        /// </summary>
+        public KeeperSecurity.Vault.IVaultData Vault { get; set; }
+
+        /// <summary>
         /// Output format: table, csv, json
         /// </summary>
         public string Format { get; set; } = "table";
