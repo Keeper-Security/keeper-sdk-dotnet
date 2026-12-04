@@ -81,10 +81,10 @@ function script:invokePamGatewayMutation {
         & $Action
     }
     catch [KeeperSecurity.Plugins.PAM.PamException] {
-        throw
+        Write-Error -Message (getPamErrorMessage -ErrorRecord $_) -ErrorAction Stop
     }
     catch {
-        throw (New-Object KeeperSecurity.Plugins.PAM.PamGatewayException("$FailureMessage $($_.Exception.Message)", $_.Exception))
+        Write-Error -Message "$FailureMessage $(getPamErrorMessage -ErrorRecord $_)" -ErrorAction Stop
     }
 
     [void](syncPamPlugin -Plugin $Plugin -Reload $false -ThrowOnError $false)
@@ -523,7 +523,7 @@ function New-KeeperPamGateway {
         ).GetAwaiter().GetResult()
     }
     catch [KeeperSecurity.Plugins.PAM.PamException] {
-        Write-Error -Message "Failed to create gateway: $($_.Exception.Message)" -ErrorAction Stop
+        Write-Error -Message "Failed to create gateway: $(getPamErrorMessage -ErrorRecord $_)" -ErrorAction Stop
     }
 
     [void](syncPamPlugin -Plugin $plugin -Reload $false -ThrowOnError $false)
