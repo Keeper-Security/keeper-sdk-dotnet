@@ -102,12 +102,28 @@ namespace KeeperSecurity.Plugins.PAM
   }
 
   /// <summary>
+  /// Thrown when a PAM operation is blocked by a role enforcement (access denied).
+  /// </summary>
+  public class PamAccessDeniedException : PamException
+  {
+    public PamAccessDeniedException(string enforcementKey, string message) : base(message)
+    {
+      EnforcementKey = enforcementKey;
+    }
+
+    /// <summary>Role enforcement key that denied the operation (e.g. <c>allow_pam_gateway</c>).</summary>
+    public string EnforcementKey { get; }
+  }
+
+  /// <summary>
   /// Rotation is blocked by enterprise enforcement.
   /// </summary>
-  public class PamRotationNotAllowedException : PamActionException
+  public class PamRotationNotAllowedException : PamAccessDeniedException
   {
     public PamRotationNotAllowedException()
-      : base("Rotation is not allowed for this account by enterprise enforcement (allow_rotate_credentials).")
+      : base(
+        PamEnforcement.AllowRotateCredentials,
+        "Rotation is not allowed for this account by enterprise enforcement (allow_rotate_credentials).")
     {
     }
   }

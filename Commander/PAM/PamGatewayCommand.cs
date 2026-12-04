@@ -449,7 +449,7 @@ namespace Commander.PAM
             long nodeId = controller.NodeId;
             if (!string.IsNullOrWhiteSpace(options.NodeId))
             {
-                if (Context.EnterpriseData == null)
+                if (Context.Auth?.AuthContext?.IsEnterpriseAdmin != true)
                 {
                     throw new PamGatewayException("--node-id requires enterprise admin access.");
                 }

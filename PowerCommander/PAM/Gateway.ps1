@@ -525,9 +525,6 @@ function New-KeeperPamGateway {
     catch [KeeperSecurity.Plugins.PAM.PamException] {
         Write-Error -Message "Failed to create gateway: $($_.Exception.Message)" -ErrorAction Stop
     }
-    catch [KeeperSecurity.Authentication.KeeperApiException] {
-        Write-Error -Message "Failed to create gateway: $($_.Exception.Message)" -ErrorAction Stop
-    }
 
     [void](syncPamPlugin -Plugin $plugin -Reload $false -ThrowOnError $false)
 

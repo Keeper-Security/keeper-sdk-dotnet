@@ -1044,9 +1044,6 @@ function Set-KeeperPamRotation {
         Write-Error -Message 'PAM plugin is not available.' -ErrorAction Stop
     }
 
-    assertPamEnforcementAllowed -Auth (getPamAuth) -EnforcementKey 'allow_configure_rotation_settings' `
-        -Message 'Configuring rotation settings is not allowed'
-
     $vault = getVault
     $auth = getPamAuth
 

@@ -14,7 +14,6 @@ namespace KeeperSecurity.Plugins.PAM
     public const string AllowPamGateway = "allow_pam_gateway";
     public const string AllowRotateCredentials = "allow_rotate_credentials";
     public const string AllowLaunchPamOnCloudConnection = "allow_launch_pam_on_cloud_connection";
-    public const string AllowLaunchPamTunnels = "allow_launch_pam_tunnels";
     public const string AllowConfigureRotationSettings = "allow_configure_rotation_settings";
     public const string AllowConfigurePamCloudConnectionSettings = "allow_configure_pam_cloud_connection_settings";
     public const string AllowConfigurePamTunnelingSettings = "allow_configure_pam_tunneling_settings";
@@ -50,7 +49,7 @@ namespace KeeperSecurity.Plugins.PAM
     {
       if (!IsAllowed(auth, enforcementKey))
       {
-        throw new KeeperApiException("access_denied", $"{message} by your enterprise enforcement ({enforcementKey}).");
+        throw new PamAccessDeniedException(enforcementKey, $"{message} by your enterprise enforcement ({enforcementKey}).");
       }
     }
   }

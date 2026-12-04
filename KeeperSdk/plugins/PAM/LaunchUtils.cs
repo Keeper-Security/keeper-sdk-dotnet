@@ -68,11 +68,7 @@ namespace KeeperSecurity.Plugins.PAM
       var launchKey = string.Equals(record.TypeName, "pamRemoteBrowser", StringComparison.Ordinal)
         ? PamEnforcement.AllowLaunchRbi
         : PamEnforcement.AllowLaunchPamOnCloudConnection;
-      if (!PamEnforcement.IsAllowed(auth, launchKey))
-      {
-        throw new PamLaunchException(
-          $"This launch is not allowed by your enterprise enforcement ({launchKey}).");
-      }
+      PamEnforcement.EnsureAllowed(auth, launchKey, "This launch is not allowed");
 
       var protocol = ResolveProtocol(record);
       DebugLog(debug, $"protocol: {(string.IsNullOrEmpty(protocol) ? "(unset)" : protocol)}");

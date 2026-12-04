@@ -353,9 +353,6 @@ namespace Commander.PAM
 
         private async Task EditRotationAsync(PamRotationOptions options)
         {
-            PamEnforcement.EnsureAllowed(Context.Auth, PamEnforcement.AllowConfigureRotationSettings,
-                "Configuring rotation settings is not allowed");
-
             if (!await EnsurePluginAsync())
             {
                 return;

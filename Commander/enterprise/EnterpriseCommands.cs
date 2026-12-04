@@ -183,6 +183,11 @@ namespace Commander
     {
         internal static void AppendPamCommands(this IPamContext context, CliCommands cli)
         {
+            if (cli.Commands.ContainsKey("pam-sync-down"))
+            {
+                return; // already registered; avoid duplicate-key crash
+            }
+
             var pamSyncDown = new PamSyncDownCommand(context);
             cli.Commands.Add("pam-sync-down",
                 new ParseableCommand<PamSyncDownOptions>
@@ -5557,8 +5562,8 @@ namespace Commander
             if (auth.AuthContext.IsEnterpriseAdmin)
             {
                 DeviceApproval = new DeviceApprovalData();
-                RoleManagement = new RoleData { AuthorizationData = EnterpriseData };
                 EnterpriseData = new EnterpriseData();
+                RoleManagement = new RoleData { AuthorizationData = EnterpriseData };
                 QueuedTeamManagement = new QueuedTeamDataManagement();
                 UserAliasData = new UserAliasData();
 
