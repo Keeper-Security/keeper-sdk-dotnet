@@ -25,7 +25,7 @@ namespace KeeperSecurity.Plugins.PAM
   }
 
   /// <summary>
-  /// Stores PAM gateways and record rotations for enterprise admins.
+  /// stores pam gateway and record rotation for users with access
   /// Loads controllers from PAM and rotations from vault sync.
   /// Uses SQLite when offline storage is enabled; otherwise uses memory storage.
   /// </summary>
@@ -40,29 +40,29 @@ namespace KeeperSecurity.Plugins.PAM
     {
       if (auth?.AuthContext == null)
       {
-        throw new ArgumentNullException(nameof(auth), "Enterprise admin access is required");
+        throw new ArgumentNullException(nameof(auth), "Authentication context is required");
       }
 
-      if (!auth.AuthContext.IsEnterpriseAdmin)
-      {
-        throw new InvalidOperationException("Enterprise admin access is required");
-      }
-
+      // Available to enterprise admins and non-admin users. Users without an enterprise
+      // (EnterpriseId == 0) use in-memory storage only.
       _auth = auth;
       _enterpriseId = auth.AuthContext.License?.EnterpriseId ?? 0;
-      if (_enterpriseId == 0)
+      if (_enterpriseId != 0)
       {
-        throw new InvalidOperationException("Enterprise ID is required for PAM plugin");
+        var enterpriseIdBytes = BitConverter.GetBytes(_enterpriseId);
+        if (BitConverter.IsLittleEndian)
+        {
+          Array.Reverse(enterpriseIdBytes);
+        }
+
+        EnterpriseUid = enterpriseIdBytes.Base64UrlEncode();
+      }
+      else
+      {
+        EnterpriseUid = string.Empty;
       }
 
-      var enterpriseIdBytes = BitConverter.GetBytes(_enterpriseId);
-      if (BitConverter.IsLittleEndian)
-      {
-        Array.Reverse(enterpriseIdBytes);
-      }
-
-      EnterpriseUid = enterpriseIdBytes.Base64UrlEncode();
-      Storage = getConnection != null
+      Storage = getConnection != null && _enterpriseId != 0
         ? new SqlitePamStorage(getConnection, _enterpriseId)
         : new MemoryPamStorage();
       LoadFromStorage();

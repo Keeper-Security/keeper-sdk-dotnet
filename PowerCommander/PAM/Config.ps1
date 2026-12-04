@@ -954,7 +954,7 @@ function Get-KeeperPamConfig {
 
     $plugin = ensurePamPlugin -SyncIfNeeded $false
     if (-not $plugin) {
-        Write-Error -Message 'PAM plugin is not available. Enterprise admin access is required.' -ErrorAction Stop
+        Write-Error -Message 'PAM plugin is not available.' -ErrorAction Stop
     }
 
     $vault = getPamVault
@@ -1215,11 +1215,11 @@ function New-KeeperPamConfig {
 
     $plugin = ensurePamPlugin
     if (-not $plugin) {
-        Write-Error -Message 'PAM plugin is not available. Enterprise admin access is required.' -ErrorAction Stop
+        Write-Error -Message 'PAM plugin is not available.' -ErrorAction Stop
     }
 
     $vault = getPamVault
-    $auth = getPamEnterpriseAuth
+    $auth = getPamAuth
 
     if (writePamComingSoonMessage -Environment $Environment) {
         return
@@ -1412,11 +1412,11 @@ function Set-KeeperPamConfig {
 
     $plugin = ensurePamPlugin -SyncIfNeeded $false
     if (-not $plugin) {
-        Write-Error -Message 'PAM plugin is not available. Enterprise admin access is required.' -ErrorAction Stop
+        Write-Error -Message 'PAM plugin is not available.' -ErrorAction Stop
     }
 
     $vault = getPamVault
-    $auth = getPamEnterpriseAuth
+    $auth = getPamAuth
 
     if ($PSBoundParameters.ContainsKey('Environment') -and (writePamComingSoonMessage -Environment $Environment)) {
         return

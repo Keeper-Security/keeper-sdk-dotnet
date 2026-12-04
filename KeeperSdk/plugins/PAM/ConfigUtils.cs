@@ -353,6 +353,35 @@ namespace KeeperSecurity.Plugins.PAM
         return;
       }
 
+      // Recording and AI options are part of PAM cloud connection configuration.
+      // They are sent through the same network-configuration update as `connections`,
+      // so guard them with the same enforcement rather than leaving an alternate path
+      // to modify these settings.
+      if (connections != null || sessionRecording != null || typescriptRecording != null
+          || aiThreatDetection != null || aiTerminateSessionOnDetection != null)
+      {
+        PamEnforcement.EnsureAllowed(auth, PamEnforcement.AllowConfigurePamCloudConnectionSettings,
+          "Configuring connection settings is not allowed");
+      }
+
+      if (tunneling != null)
+      {
+        PamEnforcement.EnsureAllowed(auth, PamEnforcement.AllowConfigurePamTunnelingSettings,
+          "Configuring tunnel settings is not allowed");
+      }
+
+      if (rotation != null)
+      {
+        PamEnforcement.EnsureAllowed(auth, PamEnforcement.AllowConfigureRotationSettings,
+          "Configuring rotation settings is not allowed");
+      }
+
+      if (remoteBrowserIsolation != null)
+      {
+        PamEnforcement.EnsureAllowed(auth, PamEnforcement.AllowConfigureRbi,
+          "Configuring remote browser isolation is not allowed");
+      }
+
       var allowedSettings = existingAllowedSettings != null
         ? new Dictionary<string, object>(existingAllowedSettings)
         : new Dictionary<string, object>();

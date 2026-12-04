@@ -390,6 +390,22 @@ namespace KeeperSecurity.Vault
                 allFolderRecordUids.Add(fr.RecordUid);
             }
 
+            // Linked records (file attachments) are not placed in a folder; they live under their parent record.
+            // Repeat so that chains of links (attachment of an attachment) are kept as well.
+            var recordLinks = storage.KdRecordLinks.GetAllLinks().ToList();
+            bool added;
+            do
+            {
+                added = false;
+                foreach (var rl in recordLinks)
+                {
+                    if (allFolderRecordUids.Contains(rl.ParentRecordUid) && allFolderRecordUids.Add(rl.ChildRecordUid))
+                    {
+                        added = true;
+                    }
+                }
+            } while (added);
+
             var orphanedUids = vault.KeeperNSFRecords.Keys
                 .Where(uid => !allFolderRecordUids.Contains(uid))
                 .ToList();
@@ -794,7 +810,52 @@ namespace KeeperSecurity.Vault
                 }
             }
 
+            ResolveLinkedRecordKeys(storage, decryptedKeys, context);
+
             return decryptedKeys;
+        }
+
+        /// <summary>
+        /// Linked records (e.g. file attachments uploaded by another user) are keyed by their parent record
+        /// rather than by a folder or user key. Repeats until no more keys resolve so chains of links work.
+        /// </summary>
+        internal static void ResolveLinkedRecordKeys(IKeeperStorage storage, Dictionary<string, byte[]> decryptedKeys, IAuthContext context)
+        {
+            var links = storage.KdRecordLinks.GetAllLinks()
+                .Where(x => !string.IsNullOrEmpty(x.ParentRecordUid) && !string.IsNullOrEmpty(x.RecordKey))
+                .ToList();
+
+            bool changed;
+            do
+            {
+                changed = false;
+                foreach (var link in links)
+                {
+                    if (decryptedKeys.ContainsKey(link.ChildRecordUid)) continue;
+                    decryptedKeys.TryGetValue(link.ParentRecordUid, out var parentKey);
+
+                    try
+                    {
+                        var encryptedKey = link.RecordKey.Base64UrlDecode();
+                        // Parent record key first, then the user's data key.
+                        var childKey = parentKey != null ? TryDecryptSymmetric(encryptedKey, parentKey) : null;
+                        if (childKey == null && context?.DataKey != null)
+                        {
+                            childKey = TryDecryptSymmetric(encryptedKey, context.DataKey);
+                        }
+
+                        if (childKey != null)
+                        {
+                            decryptedKeys[link.ChildRecordUid] = childKey;
+                            changed = true;
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        Trace.TraceError($"KeeperNSF: Failed to decrypt linked record key: {link.ChildRecordUid}. {e.Message}");
+                    }
+                }
+            } while (changed);
         }
 
         private static void RebuildFolderTree(

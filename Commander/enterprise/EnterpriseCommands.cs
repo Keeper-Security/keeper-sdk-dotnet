@@ -53,10 +53,21 @@ namespace Commander
         IDictionary<string, AuditEventType> AuditEvents { get; set; }
     }
 
+    /// <summary>
+    /// Minimal context required by PAM commands. Available to all authenticated users
+    /// (enterprise admins and non-admins); EnterpriseData is null for non-admins.
+    /// </summary>
+    internal interface IPamContext
+    {
+        IAuthentication Auth { get; }
+        EnterpriseData EnterpriseData { get; }
+        KeeperSecurity.Vault.VaultOnline Vault { get; }
+    }
+
     internal static class IEnterpriseContextExtensions
     {
         private static readonly Dictionary<IEnterpriseContext, IEpmAdmin> _epmPlugins = new Dictionary<IEnterpriseContext, IEpmAdmin>();
-        private static readonly Dictionary<IEnterpriseContext, IPamPlugin> _pamPlugins = new Dictionary<IEnterpriseContext, IPamPlugin>();
+        private static readonly Dictionary<object, IPamPlugin> _pamPlugins = new Dictionary<object, IPamPlugin>();
 
         internal static KeeperSecurity.Vault.VaultOnline GetVault(this IEnterpriseContext context)
         {
@@ -92,29 +103,32 @@ namespace Commander
             }
         }
 
-        internal static IPamPlugin GetPamPlugin(this IEnterpriseContext context)
+        internal static IPamPlugin GetPamPlugin(this IPamContext context)
         {
-            if (!context.Enterprise?.Auth?.AuthContext?.IsEnterpriseAdmin ?? true)
+            if (context?.Auth?.AuthContext == null)
             {
                 return null;
             }
 
-            if (_pamPlugins.TryGetValue(context, out var plugin))
+            lock (_pamPlugins)
             {
-                return plugin;
-            }
+                if (_pamPlugins.TryGetValue(context, out var plugin))
+                {
+                    return plugin;
+                }
 
-            try
-            {
-                var getConnection = Program.CommanderStorage.GetPamConnectionFactory();
-                var pamPlugin = new PamPlugin(context.Enterprise, getConnection);
-                _pamPlugins[context] = pamPlugin;
-                return pamPlugin;
-            }
-            catch(Exception ex)
-            {
-                Console.WriteLine($"Failed to initialize PAM plugin: {ex.Message}");
-                return null;
+                try
+                {
+                    var getConnection = Program.CommanderStorage.GetPamConnectionFactory();
+                    var pamPlugin = new PamPlugin(context.Auth, getConnection);
+                    _pamPlugins[context] = pamPlugin;
+                    return pamPlugin;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Failed to initialize PAM plugin: {ex.Message}");
+                    return null;
+                }
             }
         }
 
@@ -125,13 +139,19 @@ namespace Commander
         /// </summary>
         internal static void RefreshRecordRotations(this IEnterpriseContext context)
         {
-            var vault = context.GetVault();
+            var pamContext = context as IPamContext;
+            if (pamContext == null)
+            {
+                return;
+            }
+
+            var vault = pamContext.Vault;
             if (vault == null)
             {
                 return;
             }
 
-            var plugin = context.GetPamPlugin();
+            var plugin = pamContext.GetPamPlugin();
             if (plugin == null)
             {
                 return;
@@ -151,8 +171,112 @@ namespace Commander
                 return;
             }
 
-            _pamPlugins.Remove(context);
+            lock (_pamPlugins)
+            {
+                _pamPlugins.Remove(context);
+            }
             _epmPlugins.Remove(context);
+        }
+    }
+
+    internal static class PamCommandRegistration
+    {
+        internal static void AppendPamCommands(this IPamContext context, CliCommands cli)
+        {
+            if (cli.Commands.ContainsKey("pam-sync-down"))
+            {
+                return; // already registered; avoid duplicate-key crash
+            }
+
+            var pamSyncDown = new PamSyncDownCommand(context);
+            cli.Commands.Add("pam-sync-down",
+                new ParseableCommand<PamSyncDownOptions>
+                {
+                    Order = 86,
+                    Description = "Sync PAM data from server",
+                    Action = async options => { await pamSyncDown.ExecuteAsync(options); },
+                });
+            cli.Aliases["pam-sync"] = "pam-sync-down";
+
+            var pamGateway = new PamGatewayCommand(context);
+            cli.Commands.Add("pam-gateway",
+                new ParseableCommand<PamGatewayOptions>
+                {
+                    Order = 87,
+                    Description = "Manage PAM gateways",
+                    Action = async options => { await pamGateway.ExecuteAsync(options); },
+                });
+            cli.Aliases["pam-gw"] = "pam-gateway";
+
+            var pamRotation = new PamRotationCommand(context);
+            cli.Commands.Add("pam-rotation",
+                new ParseableCommand<PamRotationOptions>
+                {
+                    Order = 88,
+                    Description = "Manage PAM record rotation schedules",
+                    Action = async options => { await pamRotation.ExecuteAsync(options); },
+                });
+            cli.Aliases["pam-rot"] = "pam-rotation";
+
+            var pamConfig = new PamConfigCommand(context);
+            cli.Commands.Add("pam-config",
+                new ParseableCommand<PamConfigOptions>
+                {
+                    Order = 89,
+                    Description = "Manage PAM configurations",
+                    Action = async options => { await pamConfig.ExecuteAsync(options); },
+                });
+            cli.Aliases["pam-cfg"] = "pam-config";
+
+            var pamAction = new PamActionCommand(context);
+            cli.Commands.Add("pam-action",
+                new ParseableCommand<PamActionOptions>
+                {
+                    Order = 90,
+                    Description = "Execute PAM gateway actions (rotate, job-info)",
+                    Action = async options => { await pamAction.ExecuteAsync(options); },
+                });
+            cli.Aliases["pam-act"] = "pam-action";
+
+            var pamConnection = new PamConnectionCommand(context);
+            cli.Commands.Add("pam-connection",
+                new ParseableCommand<PamConnectionOptions>
+                {
+                    Order = 91,
+                    Description = "Configure PAM connections on resources",
+                    Action = async options => { await pamConnection.ExecuteAsync(options); },
+                });
+            cli.Aliases["pam-conn"] = "pam-connection";
+
+            var pamLaunch = new PamLaunchCommand(context);
+            cli.Commands.Add("pam-launch",
+                new ParseableCommand<PamLaunchCliOptions>
+                {
+                    Order = 92,
+                    Description = "Validate a PAM launch (preflight)",
+                    Action = async options => { await pamLaunch.ExecuteAsync(options); },
+                });
+            cli.Aliases["pam-l"] = "pam-launch";
+
+            var pamRbi = new PamRbiCommand(context);
+            cli.Commands.Add("pam-rbi",
+                new ParseableCommand<PamRbiOptions>
+                {
+                    Order = 93,
+                    Description = "Configure PAM Remote Browser Isolation settings",
+                    Action = async options => { await pamRbi.ExecuteAsync(options); },
+                });
+            cli.Aliases["pam-remote-browser"] = "pam-rbi";
+
+            var pamWorkflow = new PamWorkflowCommand(context);
+            cli.Commands.Add("pam-workflow",
+                new PamWorkflowParseableCommand
+                {
+                    Order = 94,
+                    Description = "Manage PAM workflow configurations",
+                    Action = async options => { await pamWorkflow.ExecuteAsync(options); },
+                });
+            cli.Aliases["pam-wf"] = "pam-workflow";
         }
     }
 
@@ -328,95 +452,10 @@ namespace Commander
                     Action = async options => { await epmApproval.ExecuteAsync(options); },
                 });
 
-            var pamSyncDown = new PamSyncDownCommand(context);
-            cli.Commands.Add("pam-sync-down",
-                new ParseableCommand<PamSyncDownOptions>
-                {
-                    Order = 86,
-                    Description = "Sync PAM data from server",
-                    Action = async options => { await pamSyncDown.ExecuteAsync(options); },
-                });
-            cli.Aliases["pam-sync"] = "pam-sync-down";
-
-            var pamGateway = new PamGatewayCommand(context);
-            cli.Commands.Add("pam-gateway",
-                new ParseableCommand<PamGatewayOptions>
-                {
-                    Order = 87,
-                    Description = "Manage PAM gateways",
-                    Action = async options => { await pamGateway.ExecuteAsync(options); },
-                });
-            cli.Aliases["pam-gw"] = "pam-gateway";
-
-            var pamRotation = new PamRotationCommand(context);
-            cli.Commands.Add("pam-rotation",
-                new ParseableCommand<PamRotationOptions>
-                {
-                    Order = 88,
-                    Description = "Manage PAM record rotation schedules",
-                    Action = async options => { await pamRotation.ExecuteAsync(options); },
-                });
-            cli.Aliases["pam-rot"] = "pam-rotation";
-
-            var pamConfig = new PamConfigCommand(context);
-            cli.Commands.Add("pam-config",
-                new ParseableCommand<PamConfigOptions>
-                {
-                    Order = 89,
-                    Description = "Manage PAM configurations",
-                    Action = async options => { await pamConfig.ExecuteAsync(options); },
-                });
-            cli.Aliases["pam-cfg"] = "pam-config";
-
-            var pamAction = new PamActionCommand(context);
-            cli.Commands.Add("pam-action",
-                new ParseableCommand<PamActionOptions>
-                {
-                    Order = 90,
-                    Description = "Execute PAM gateway actions (rotate, job-info)",
-                    Action = async options => { await pamAction.ExecuteAsync(options); },
-                });
-            cli.Aliases["pam-act"] = "pam-action";
-
-            var pamConnection = new PamConnectionCommand(context);
-            cli.Commands.Add("pam-connection",
-                new ParseableCommand<PamConnectionOptions>
-                {
-                    Order = 91,
-                    Description = "Configure PAM connections on resources",
-                    Action = async options => { await pamConnection.ExecuteAsync(options); },
-                });
-            cli.Aliases["pam-conn"] = "pam-connection";
-
-            var pamLaunch = new PamLaunchCommand(context);
-            cli.Commands.Add("pam-launch",
-                new ParseableCommand<PamLaunchCliOptions>
-                {
-                    Order = 92,
-                    Description = "Validate a PAM launch (preflight)",
-                    Action = async options => { await pamLaunch.ExecuteAsync(options); },
-                });
-            cli.Aliases["pam-l"] = "pam-launch";
-
-            var pamRbi = new PamRbiCommand(context);
-            cli.Commands.Add("pam-rbi",
-                new ParseableCommand<PamRbiOptions>
-                {
-                    Order = 93,
-                    Description = "Configure PAM Remote Browser Isolation settings",
-                    Action = async options => { await pamRbi.ExecuteAsync(options); },
-                });
-            cli.Aliases["pam-remote-browser"] = "pam-rbi";
-
-            var pamWorkflow = new PamWorkflowCommand(context);
-            cli.Commands.Add("pam-workflow",
-                new PamWorkflowParseableCommand
-                {
-                    Order = 94,
-                    Description = "Manage PAM workflow configurations",
-                    Action = async options => { await pamWorkflow.ExecuteAsync(options); },
-                });
-            cli.Aliases["pam-wf"] = "pam-workflow";
+            if (context is McEnterpriseContext mcContext)
+            {
+                mcContext.AppendPamCommands(cli);
+            }
 
             cli.Commands.Add("security-audit-report",
                 new ParseableCommand<Enterprise.SecurityAuditReportOptions>
@@ -5506,8 +5545,11 @@ namespace Commander
         };
     }
 
-    internal class McEnterpriseContext : StateCommands, IEnterpriseContext
+    internal class McEnterpriseContext : StateCommands, IEnterpriseContext, IPamContext
     {
+        IAuthentication IPamContext.Auth => Enterprise?.Auth;
+        KeeperSecurity.Vault.VaultOnline IPamContext.Vault => null;
+
         public EnterpriseLoader Enterprise { get; }
         public EnterpriseData EnterpriseData { get; }
         public DeviceApprovalData DeviceApproval { get; }
@@ -5520,8 +5562,8 @@ namespace Commander
             if (auth.AuthContext.IsEnterpriseAdmin)
             {
                 DeviceApproval = new DeviceApprovalData();
-                RoleManagement = new RoleData();
                 EnterpriseData = new EnterpriseData();
+                RoleManagement = new RoleData { AuthorizationData = EnterpriseData };
                 QueuedTeamManagement = new QueuedTeamDataManagement();
                 UserAliasData = new UserAliasData();
 
@@ -5578,8 +5620,11 @@ namespace Commander
         }
     }
 
-    public partial class ConnectedContext : IEnterpriseContext
+    public partial class ConnectedContext : IEnterpriseContext, IPamContext
     {
+        IAuthentication IPamContext.Auth => _auth;
+        KeeperSecurity.Vault.VaultOnline IPamContext.Vault => _vaultContext?.Vault;
+
         public EnterpriseLoader Enterprise { get; private set; }
         public EnterpriseData EnterpriseData { get; private set; }
         public RoleData RoleManagement { get; private set; }
@@ -5601,7 +5646,7 @@ namespace Commander
             if (_auth.AuthContext.IsEnterpriseAdmin)
             {
                 EnterpriseData = new EnterpriseData();
-                RoleManagement = new RoleData();
+                RoleManagement = new RoleData { AuthorizationData = EnterpriseData };
                 DeviceApproval = new DeviceApprovalData();
                 _managedCompanies = new ManagedCompanyData();
                 QueuedTeamManagement = new QueuedTeamDataManagement();

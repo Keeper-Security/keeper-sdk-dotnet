@@ -19,7 +19,7 @@ namespace Commander.PAM
         private const int DefaultTokenExpirationMin = 60;
         private const int MaxTokenExpirationMin = 1440;
 
-        public PamGatewayCommand(IEnterpriseContext context) : base(context)
+        public PamGatewayCommand(IPamContext context) : base(context)
         {
         }
 
@@ -67,7 +67,7 @@ namespace Commander.PAM
                 return;
             }
 
-            var vault = Context.GetVault();
+            var vault = Context.Vault;
             if (vault == null)
             {
                 throw new VaultException("Vault is not available. Gateway listing requires a connected vault session.");
@@ -78,7 +78,7 @@ namespace Commander.PAM
 
             try
             {
-                onlineControllers = await RouterUtils.GetConnectedGatewaysAsync(Context.Enterprise.Auth);
+                onlineControllers = await RouterUtils.GetConnectedGatewaysAsync(Context.Auth);
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or KeeperApiException)
             {
@@ -349,7 +349,7 @@ namespace Commander.PAM
                 return;
             }
 
-            var vault = Context.GetVault();
+            var vault = Context.Vault;
             if (vault == null)
             {
                 throw new VaultException("Vault is not available. Gateway creation requires a connected vault session.");
@@ -449,6 +449,11 @@ namespace Commander.PAM
             long nodeId = controller.NodeId;
             if (!string.IsNullOrWhiteSpace(options.NodeId))
             {
+                if (Context.Auth?.AuthContext?.IsEnterpriseAdmin != true)
+                {
+                    throw new PamGatewayException("--node-id requires enterprise admin access.");
+                }
+
                 try
                 {
                     var node = Context.EnterpriseData.ResolveNodeName(options.NodeId.Trim());
@@ -463,7 +468,7 @@ namespace Commander.PAM
             var gatewayName = string.IsNullOrWhiteSpace(options.Name) ? controller.ControllerName : options.Name.Trim();
             try
             {
-                await GatewayUtils.EditGatewayAsync(Context.Enterprise.Auth, controller.ControllerUid, gatewayName, nodeId);
+                await GatewayUtils.EditGatewayAsync(Context.Auth, controller.ControllerUid, gatewayName, nodeId);
             }
             catch (PamException)
             {
@@ -498,7 +503,7 @@ namespace Commander.PAM
 
             try
             {
-                await GatewayUtils.RemoveGatewayAsync(Context.Enterprise.Auth, controller.ControllerUid);
+                await GatewayUtils.RemoveGatewayAsync(Context.Auth, controller.ControllerUid);
             }
             catch (PamException)
             {
@@ -539,7 +544,7 @@ namespace Commander.PAM
             try
             {
                 await GatewayUtils.SetGatewayMaxInstancesAsync(
-                    Context.Enterprise.Auth,
+                    Context.Auth,
                     controller.ControllerUid,
                     options.MaxInstances);
             }
@@ -598,7 +603,7 @@ namespace Commander.PAM
                 return routerUrl.TrimEnd('/');
             }
 
-            var server = Context.Enterprise?.Auth?.Endpoint?.Server;
+            var server = Context.Auth?.Endpoint?.Server;
             if (string.IsNullOrWhiteSpace(server))
             {
                 return null;

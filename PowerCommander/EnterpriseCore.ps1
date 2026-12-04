@@ -17,6 +17,7 @@ function getEnterprise {
 
         $enterprise.enterpriseData = New-Object KeeperSecurity.Enterprise.EnterpriseData
         $enterprise.roleData = New-Object KeeperSecurity.Enterprise.RoleData
+        $enterprise.roleData.AuthorizationData = $enterprise.enterpriseData
         $enterprise.queuedTeamData = New-Object KeeperSecurity.Enterprise.QueuedTeamData
         $enterprise.mspData = New-Object KeeperSecurity.Enterprise.ManagedCompanyData
         $enterprise.deviceApproval = New-Object KeeperSecurity.Enterprise.DeviceApprovalData
@@ -52,6 +53,7 @@ function getEnterprise {
         $enterpriseMc = New-Object Enterprise
         $enterpriseMc.enterpriseData = New-Object KeeperSecurity.Enterprise.EnterpriseData
         $enterpriseMc.roleData = New-Object KeeperSecurity.Enterprise.RoleData
+        $enterpriseMc.roleData.AuthorizationData = $enterpriseMc.enterpriseData
         $enterpriseMc.queuedTeamData = New-Object KeeperSecurity.Enterprise.QueuedTeamData
         $enterpriseMc.deviceApproval = New-Object KeeperSecurity.Enterprise.DeviceApprovalData
         $enterpriseMc.userAliasData = New-Object KeeperSecurity.Enterprise.UserAliasData

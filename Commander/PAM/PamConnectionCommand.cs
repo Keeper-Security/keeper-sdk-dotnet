@@ -13,7 +13,7 @@ namespace Commander.PAM
     /// </summary>
     internal class PamConnectionCommand : PamCommandBase
     {
-        public PamConnectionCommand(IEnterpriseContext context) : base(context)
+        public PamConnectionCommand(IPamContext context) : base(context)
         {
         }
 
@@ -53,7 +53,7 @@ namespace Commander.PAM
 
         private async Task EditAsync(PamConnectionOptions options)
         {
-            var vault = Context.GetVault();
+            var vault = Context.Vault;
             if (vault == null)
             {
                 throw new VaultException("Vault is not available.");

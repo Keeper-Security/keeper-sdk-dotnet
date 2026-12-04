@@ -14,7 +14,7 @@ namespace Commander.PAM
 {
   internal class PamConfigCommand : PamCommandBase
   {
-    public PamConfigCommand(IEnterpriseContext context) : base(context)
+    public PamConfigCommand(IPamContext context) : base(context)
     {
     }
 
@@ -256,7 +256,7 @@ namespace Commander.PAM
 
       var isNsfFolder = PamVaultHelpers.IsKeeperNSFFolder(vault, moveDestinationUid);
       await ConfigUtils.AddConfigurationRecordAsync(vault, record, isNsfFolder ? moveDestinationUid : null);
-      await ConfigUtils.EnsureConfigurationNetworkGraphAsync(Context.Enterprise.Auth, record.Uid);
+      await ConfigUtils.EnsureConfigurationNetworkGraphAsync(Context.Auth, record.Uid);
       await ConfigureTunnelingIfNeededAsync(record.Uid, options);
 
       await vault.SyncDown();
@@ -267,7 +267,7 @@ namespace Commander.PAM
 
       if (!string.IsNullOrEmpty(facade.ControllerUid))
       {
-        await ConfigUtils.SetConfigurationGatewayAsync(Context.Enterprise.Auth, record.Uid, facade.ControllerUid);
+        await ConfigUtils.SetConfigurationGatewayAsync(Context.Auth, record.Uid, facade.ControllerUid);
       }
 
       await vault.SyncDown();
@@ -337,7 +337,7 @@ namespace Commander.PAM
           && !string.IsNullOrEmpty(afterEdit.ControllerUid))
       {
         await ConfigUtils.SetConfigurationGatewayAsync(
-          Context.Enterprise.Auth, configuration.Uid, afterEdit.ControllerUid);
+          Context.Auth, configuration.Uid, afterEdit.ControllerUid);
       }
 
       if (!string.Equals(afterEdit.FolderUid, origSharedFolderUid, StringComparison.Ordinal)
@@ -382,7 +382,7 @@ namespace Commander.PAM
 
     private VaultOnline RequireVault()
     {
-      var vault = Context.GetVault();
+      var vault = Context.Vault;
       if (vault == null)
       {
         throw new VaultException("Vault is not initialized. Login to initialize the vault.");
@@ -417,7 +417,7 @@ namespace Commander.PAM
 
     private FolderNode TryResolveFolderNode(string path)
     {
-      var vault = Context.GetVault();
+      var vault = Context.Vault;
       if (vault != null && PamVaultHelpers.TryResolveFolder(vault, path, out var folder)
           && PamVaultHelpers.IsPamConfigurationFolderDestination(vault, folder))
       {
@@ -453,7 +453,7 @@ namespace Commander.PAM
       }
 
       await ConfigUtils.ConfigureTunnelingAsync(
-        Context.Enterprise.Auth,
+        Context.Auth,
         configUid,
         ConfigUtils.ParseTriState(options.Connections),
         ConfigUtils.ParseTriState(options.Tunneling),
@@ -525,7 +525,7 @@ namespace Commander.PAM
       if (verbose)
       {
         row["allowed_settings"] = await PamConfigTunnelingHelper
-          .GetAllowedSettingsJsonAsync(Context.Enterprise.Auth, config.Uid)
+          .GetAllowedSettingsJsonAsync(Context.Auth, config.Uid)
           .ConfigureAwait(false);
       }
 

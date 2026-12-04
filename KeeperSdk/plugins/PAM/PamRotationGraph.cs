@@ -1596,6 +1596,9 @@ namespace KeeperSecurity.Plugins.PAM
       bool enable,
       bool disable)
     {
+      PamEnforcement.EnsureAllowed(auth, PamEnforcement.AllowConfigureRotationSettings,
+        "Configuring rotation settings is not allowed");
+
       if (string.IsNullOrEmpty(configUid))
       {
         throw new InvalidOperationException("Specify a configuration UID parameter [--config].");
@@ -1646,6 +1649,9 @@ namespace KeeperSecurity.Plugins.PAM
       bool noopRotation,
       bool scheduleOnly)
     {
+      PamEnforcement.EnsureAllowed(auth, PamEnforcement.AllowConfigureRotationSettings,
+        "Configuring rotation settings is not allowed");
+
       if (scheduleOnly || noopRotation || string.IsNullOrEmpty(configUid))
       {
         System.Diagnostics.Trace.WriteLine(
