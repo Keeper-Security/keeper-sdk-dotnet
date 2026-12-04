@@ -454,7 +454,6 @@ namespace KeeperSecurity.Plugins.PAM
       return PamVaultHelpers.IsNoopFieldValue(field.GetValueAt(0)?.ToString());
     }
 
-    // Mirrors Web Vault getAllowRotation: enterprise users need allow_rotate_credentials.
     private static void EnsureRotationAllowed(IAuthContext authContext)
     {
       if (!PamEnforcement.IsAllowed(authContext, PamEnforcement.AllowRotateCredentials))

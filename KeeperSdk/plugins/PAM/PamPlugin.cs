@@ -25,7 +25,7 @@ namespace KeeperSecurity.Plugins.PAM
   }
 
   /// <summary>
-  /// Stores PAM gateways and record rotations for enterprise admins and non-admin users.
+  /// stores pam gateway and record rotation for users with access
   /// Loads controllers from PAM and rotations from vault sync.
   /// Uses SQLite when offline storage is enabled; otherwise uses memory storage.
   /// </summary>

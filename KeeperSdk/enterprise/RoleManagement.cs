@@ -244,7 +244,7 @@ namespace KeeperSecurity.Enterprise
 
             // Only enterprise root administrators may point the account-transfer policy at a role.
             // a root admin has a role that manages the root node with cascade.
-            // An unresolvable current user is treated as the main admin (Python fails open here).
+            // An unresolvable current user is treated as the main admin.
             var rootNode = data.RootNode;
             var isRootAdmin = rootNode != null &&
                 (!TryGetCurrentUserId(data, out var userId) ||
