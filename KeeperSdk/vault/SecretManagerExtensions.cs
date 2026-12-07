@@ -3,6 +3,7 @@ using KeeperSecurity.Authentication;
 using KeeperSecurity.Utils;
 using Records;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Net.Http;
@@ -46,18 +47,47 @@ namespace KeeperSecurity.Vault
                 return ksma;
             }
 
-            var applicationUid = r.Uid.Base64UrlDecode();
-            var rq = new AuthProto.GetAppInfoRequest();
-            rq.AppRecordUid.Add(ByteString.CopyFrom(applicationUid));
+            var applications = await GetSecretManagerApplicationsBatch(new[] { ar }).ConfigureAwait(false);
+            return applications.TryGetValue(recordUid, out var application) ? application : null;
+        }
 
-            var rs = await Auth.ExecuteAuthRest<AuthProto.GetAppInfoRequest, AuthProto.GetAppInfoResponse>("vault/get_app_info", rq);
-            var appInfo = rs.AppInfo.FirstOrDefault(x => x.AppRecordUid.SequenceEqual(applicationUid));
-            if (appInfo == null)
+        internal async Task<IReadOnlyDictionary<string, SecretsManagerApplication>> GetSecretManagerApplicationsBatch(
+            IReadOnlyList<ApplicationRecord> records)
+        {
+            var applications = new Dictionary<string, SecretsManagerApplication>(StringComparer.Ordinal);
+            for (var offset = 0; offset < records.Count; offset += 100)
             {
-                return null;
-            }
-            var application = new SecretsManagerApplication
-            {
+                var batch = records.Skip(offset).Take(100).ToArray();
+                var byUid = batch.ToDictionary(x => x.Uid, StringComparer.Ordinal);
+                var request = new AuthProto.GetAppInfoRequest();
+                foreach (var record in batch)
+                    request.AppRecordUid.Add(ByteString.CopyFrom(record.Uid.Base64UrlDecode()));
+                AuthProto.GetAppInfoResponse response;
+                try
+                {
+                    response = await Auth.ExecuteAuthRest<AuthProto.GetAppInfoRequest, AuthProto.GetAppInfoResponse>(
+                        "vault/get_app_info", request).ConfigureAwait(false);
+                }
+                catch (KeeperApiException) when (batch.Length > 1)
+                {
+                    // Isolate an inaccessible application without hiding the other
+                    // applications returned by a successful request.
+                    foreach (var record in batch)
+                        foreach (var item in await GetSecretManagerApplicationsBatch(new[] { record }).ConfigureAwait(false))
+                            applications[item.Key] = item.Value;
+                    continue;
+                }
+                catch (KeeperApiException ex)
+                {
+                    Trace.TraceWarning($"KSM application {batch[0].Uid} could not be inspected: {ex.Message}");
+                    continue;
+                }
+                foreach (var appInfo in response.AppInfo)
+                {
+                    var uid = appInfo.AppRecordUid.ToByteArray().Base64UrlEncode();
+                    if (!byUid.TryGetValue(uid, out var ar)) continue;
+                    var application = new SecretsManagerApplication
+                    {
                 Uid = ar.Uid,
                 Revision = ar.Revision,
                 ClientModified = ar.ClientModified,
@@ -89,11 +119,14 @@ namespace KeeperSecurity.Vault
                     Editable = x.Editable,
                     CreatedOn = DateTimeOffsetExtensions.FromUnixTimeMilliseconds(x.CreatedOn)
                 }).ToArray()
-            };
-
-            _keeperRecords.TryAdd(application.Uid, application);
-
-            return application;
+                    };
+                    applications[uid] = application;
+                    _keeperRecords.TryAdd(application.Uid, application);
+                }
+                foreach (var missing in batch.Where(x => !applications.ContainsKey(x.Uid)))
+                    Trace.TraceWarning($"KSM application {missing.Uid} returned no details and could not be inspected.");
+            }
+            return applications;
         }
 
         /// <inheritdoc/>

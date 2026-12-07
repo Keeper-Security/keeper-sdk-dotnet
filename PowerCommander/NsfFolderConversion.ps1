@@ -2,54 +2,39 @@
 
 function script:Format-KeeperConversionLabel {
     param([AllowNull()][string]$Text)
-    if ($null -eq $Text) { return '' }
-    $builder = New-Object System.Text.StringBuilder
-    foreach ($character in $Text.ToCharArray()) {
-        $value = [int]$character
-        if ($value -lt 32 -or ($value -ge 127 -and $value -le 159)) {
-            [void]$builder.Append(('{0}u{1:X4}' -f '\', $value))
-        }
-        else { [void]$builder.Append($character) }
-    }
-    return $builder.ToString()
+    return [KeeperSecurity.Vault.KeeperNSFFolderConversionHelpers]::SanitizeForDisplay($Text)
 }
 
 function script:Get-KeeperNSFConversionPath {
     param([KeeperSecurity.Vault.VaultOnline]$Vault, [KeeperSecurity.Vault.FolderNode]$Folder)
-    $names = New-Object 'System.Collections.Generic.List[string]'
-    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
-    $current = $Folder
-    while ($current -and $seen.Add($current.FolderUid)) {
-        $names.Insert(0, (Format-KeeperConversionLabel $current.Name))
-        [KeeperSecurity.Vault.FolderNode]$parent = $null
-        if (-not $current.ParentUid -or -not $Vault.TryGetKeeperNSFFolder($current.ParentUid, [ref]$parent)) { break }
-        $current = $parent
-    }
-    return '/' + ($names -join '/')
+    return [KeeperSecurity.Vault.KeeperNSFFolderConversionHelpers]::SanitizeForDisplay(
+        [KeeperSecurity.Vault.KeeperNSFFolderConversionHelpers]::GetKeeperNSFFolderPath($Vault, $Folder.FolderUid))
 }
 
 function script:Resolve-KeeperNSFConversionDestination {
-    param([KeeperSecurity.Vault.VaultOnline]$Vault, [string]$Identifier, [bool]$Force)
+    param([KeeperSecurity.Vault.VaultOnline]$Vault, [string]$Identifier, [bool]$Force, [ref]$Cancelled)
+    $Cancelled.Value = $false
     if ([string]::IsNullOrWhiteSpace($Identifier) -or $Identifier -eq '/' -or $Identifier -ieq 'root') { return $null }
     [KeeperSecurity.Vault.FolderNode]$folder = $null
     if ($Vault.TryResolveKeeperNSFFolderReference($Identifier, [ref]$folder)) { return $folder.FolderUid }
     if ($Identifier.Contains('/') -or $Identifier.Contains('\')) {
         throw "NSF destination '$Identifier' was not found. Specify a valid UID or full path."
     }
-    $matches = @($Vault.KeeperNSFFolderNodes | Where-Object { $_.Name -ieq $Identifier } | Sort-Object FolderUid)
-    if ($matches.Count -eq 0) { throw "NSF destination '$Identifier' was not found." }
+    $nameMatches = @($Vault.KeeperNSFFolderNodes | Where-Object { $_.Name -ieq $Identifier } | Sort-Object FolderUid)
+    if ($nameMatches.Count -eq 0) { throw "NSF destination '$Identifier' was not found." }
+    if ($nameMatches.Count -eq 1) { return $nameMatches[0].FolderUid }
     if ($Force) { throw "NSF destination '$Identifier' is ambiguous. Specify a UID or full path." }
     Write-Host "Select NSF destination '$Identifier':"
-    for ($index = 0; $index -lt $matches.Count; $index++) {
-        Write-Host ('  {0}. {1} ({2})' -f ($index + 1), (Get-KeeperNSFConversionPath $Vault $matches[$index]), $matches[$index].FolderUid)
+    for ($index = 0; $index -lt $nameMatches.Count; $index++) {
+        Write-Host ('  {0}. {1} ({2})' -f ($index + 1), (Get-KeeperNSFConversionPath $Vault $nameMatches[$index]), $nameMatches[$index].FolderUid)
     }
     $choice = Read-Host 'Enter number or q to cancel'
-    if ($choice -eq 'q') { return '__CANCEL__' }
+    if ($choice -eq 'q') { $Cancelled.Value = $true; return $null }
     [int]$selected = 0
-    if (-not [int]::TryParse($choice, [ref]$selected) -or $selected -lt 1 -or $selected -gt $matches.Count) {
+    if (-not [int]::TryParse($choice, [ref]$selected) -or $selected -lt 1 -or $selected -gt $nameMatches.Count) {
         throw 'Invalid destination selection; conversion cancelled.'
     }
-    return $matches[$selected - 1].FolderUid
+    return $nameMatches[$selected - 1].FolderUid
 }
 
 function ConvertTo-KeeperNSFFolder {
@@ -71,22 +56,13 @@ function ConvertTo-KeeperNSFFolder {
     try {
         if ($Retry -and $Force) { throw '-Retry cannot be combined with -Force.' }
         [KeeperSecurity.Vault.VaultOnline]$vault = getVault
-        [KeeperSecurity.Vault.FolderNode]$sourceFolder = $null
-        if (-not $vault.TryGetFolder($Source, [ref]$sourceFolder)) {
-            if ($Source.Contains('/') -or $Source.Contains('\')) {
-                $sourceFolder = tryResolveKeeperFolder -Identifier $Source -Vault $vault -SupportPaths
-            }
-            else {
-                $matches = @($vault.Folders | Where-Object { $_.Name -ieq $Source } | Select-Object -First 2)
-                if ($matches.Count -gt 1) { throw "Classic source '$Source' is ambiguous. Specify its UID or full path." }
-                if ($matches.Count -eq 1) { $sourceFolder = $matches[0] }
-            }
-        }
-        if (-not $sourceFolder -or -not $sourceFolder.FolderUid) { throw "Classic source '$Source' was not found or is ambiguous." }
+        $sourceFolder = [KeeperSecurity.Vault.KeeperNSFFolderConversionHelpers]::ResolveClassicFolderReference(
+            $vault, $Source, $Script:Context.CurrentFolder)
         $destinationUid = $null
         if ($PSBoundParameters.ContainsKey('FolderUid')) {
-            $destinationUid = Resolve-KeeperNSFConversionDestination -Vault $vault -Identifier $FolderUid -Force $Force.IsPresent
-            if ($destinationUid -eq '__CANCEL__') { return }
+            $cancelled = $false
+            $destinationUid = Resolve-KeeperNSFConversionDestination -Vault $vault -Identifier $FolderUid -Force $Force.IsPresent -Cancelled ([ref]$cancelled)
+            if ($cancelled) { return }
         }
         Write-Host '[1/6] Planning and checking the Classic source...'
         $plan = $vault.PlanClassicFolderToKeeperNSFForPowerCommander($sourceFolder.FolderUid, $destinationUid, $Retry.IsPresent)
@@ -124,9 +100,9 @@ function ConvertTo-KeeperNSFFolder {
                     $recordMatches = @($entry.RecordUids | Where-Object { $candidate.Records.Contains($_) }).Count
                     Write-Host ('  {0}. {1} ({2}), {3} matching record(s)' -f ($index + 1), (Get-KeeperNSFConversionPath $vault $candidate), $candidates[$index], $recordMatches)
                 }
-                $choice = Read-Host 'Enter candidate number, n to create new, or q to cancel'
+                $choice = Read-Host 'Enter number, 0 to create new, or q to cancel'
                 if ($choice -eq 'q') { return }
-                if ($choice -eq 'n') { continue }
+                if ($choice -eq '0') { continue }
                 [int]$number = 0
                 if (-not [int]::TryParse($choice, [ref]$number) -or $number -lt 1 -or $number -gt $candidates.Count) {
                     throw 'Invalid retry selection; conversion cancelled.'
@@ -136,8 +112,8 @@ function ConvertTo-KeeperNSFFolder {
                 $selected++
             }
             if ($selected -gt 0) {
-                $reuse = Read-Host "Reuse $selected selected NSF folder(s)? [y/N]"
-                if ($reuse -ne 'y') { foreach ($entry in $plan.Folders) { $entry.ReuseFolderUid = $null } }
+                $reuse = Read-Host "Reuse $selected selected NSF folder(s)? (yes/No)"
+                if ($reuse -ne 'yes') { foreach ($entry in $plan.Folders) { $entry.ReuseFolderUid = $null } }
             }
         }
         $oldPreference = $ConfirmPreference
@@ -167,10 +143,10 @@ function ConvertTo-KeeperNSFFolder {
         if (-not $result.Complete) {
             Write-Warning 'Conversion is partial. The Classic source was retained. Review the issues and retry.'
             if ($result.StatusVerified) {
-                Write-Host ('Records confirmed in NSF: {0}; records still placed in Classic: {1}; folders created: {2}; folders reused: {3}.' -f $result.ConfirmedRecords, $result.RecordsStillInClassic, ($result.Folders.Count - $result.ReusedFolders), $result.ReusedFolders)
+                Write-Host ('Records confirmed in NSF: {0}; unconverted records in Classic: {1}; folders created: {2}; folders reused: {3}.' -f $result.ConfirmedRecords, $result.RecordsStillInClassic, ($result.Folders.Count - $result.ReusedFolders), $result.ReusedFolders)
             }
             foreach ($issue in $result.Issues) { Write-Warning (Format-KeeperConversionLabel $issue) }
-            Write-Host ('Retry: nsf-convert-folder {0} -Retry{1}' -f $result.SourceUid, $(if ($result.DestinationUid) { ' -FolderUid ' + $result.DestinationUid } else { '' }))
+            Write-Host ('Retry: ConvertTo-KeeperNSFFolder {0} -Retry{1}' -f $result.SourceUid, $(if ($result.DestinationUid) { ' -FolderUid ' + $result.DestinationUid } else { '' }))
             return $result
         }
         Write-Host ('Converted {0} record(s); created {1} folder(s); reused {2} folder(s).' -f $result.ConvertedRecords, ($result.Folders.Count - $result.ReusedFolders), $result.ReusedFolders)
@@ -179,7 +155,7 @@ function ConvertTo-KeeperNSFFolder {
             return $result
         }
         $delete = $Force.IsPresent
-        if (-not $delete) { $delete = (Read-Host 'Conversion succeeded. Delete the Classic source tree? [y/N]') -eq 'y' }
+        if (-not $delete) { $delete = (Read-Host 'Conversion succeeded. Delete the Classic source tree? (yes/No)') -eq 'yes' }
         if ($delete) {
             Write-Host '[6/6] Deleting the Classic source after final verification...'
             $result = $vault.DeleteClassicFolderAfterKeeperNSFConversionForPowerCommander($plan)
