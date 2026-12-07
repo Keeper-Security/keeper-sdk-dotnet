@@ -827,14 +827,11 @@ namespace KeeperSecurity.Vault
             var existingAccess = classification.Access;
 
             var rq = new FolderProto.FolderAccessRequest();
-            var isUpdate = classification.Disposition == KeeperNSFRevokeDisposition.Explicit
-                || classification.Disposition == KeeperNSFRevokeDisposition.Inherited;
+            var isUpdate = classification.Disposition == KeeperNSFRevokeDisposition.Explicit;
 
-            if (classification.Disposition == KeeperNSFRevokeDisposition.Explicit
-                || classification.Disposition == KeeperNSFRevokeDisposition.Inherited)
+            if (classification.Disposition == KeeperNSFRevokeDisposition.Explicit)
             {
-                if (classification.Disposition == KeeperNSFRevokeDisposition.Explicit
-                    && existingAccess.AccessRoleType == accessRole && tlaProperties == null)
+                if (existingAccess.AccessRoleType == accessRole && tlaProperties == null)
                 {
                     return;
                 }
@@ -846,11 +843,6 @@ namespace KeeperSecurity.Vault
                     AccessType = FolderProto.AccessType.AtUser,
                     AccessRoleType = accessRole,
                 };
-                if (classification.Disposition == KeeperNSFRevokeDisposition.Inherited)
-                {
-                    updateData.FolderKey = EncryptFolderKeyForUser(
-                        folderKey, pkRs, vault.Auth.AuthContext.ForbidKeyType2);
-                }
                 if (tlaProperties != null)
                     updateData.TlaProperties = tlaProperties;
                 rq.FolderAccessUpdates.Add(updateData);
@@ -904,14 +896,11 @@ namespace KeeperSecurity.Vault
             var existingAccess = classification.Access;
 
             var rq = new FolderProto.FolderAccessRequest();
-            var isUpdate = classification.Disposition == KeeperNSFRevokeDisposition.Explicit
-                || classification.Disposition == KeeperNSFRevokeDisposition.Inherited;
+            var isUpdate = classification.Disposition == KeeperNSFRevokeDisposition.Explicit;
 
-            if (classification.Disposition == KeeperNSFRevokeDisposition.Explicit
-                || classification.Disposition == KeeperNSFRevokeDisposition.Inherited)
+            if (classification.Disposition == KeeperNSFRevokeDisposition.Explicit)
             {
-                if (classification.Disposition == KeeperNSFRevokeDisposition.Explicit
-                    && existingAccess.AccessRoleType == accessRole && tlaProperties == null)
+                if (existingAccess.AccessRoleType == accessRole && tlaProperties == null)
                 {
                     return;
                 }
@@ -923,17 +912,6 @@ namespace KeeperSecurity.Vault
                     AccessType = FolderProto.AccessType.AtTeam,
                     AccessRoleType = accessRole,
                 };
-                if (classification.Disposition == KeeperNSFRevokeDisposition.Inherited)
-                {
-                    var teamKeys = await vault.Auth.GetTeamKeysForSharingAsync(teamUid).ConfigureAwait(false);
-                    var (encryptedKey, keyType) = NsfShareRecipientHelper.EncryptFolderKeyForTeam(
-                        folderKey, teamKeys, vault.Auth.AuthContext.ForbidKeyType2);
-                    updateData.FolderKey = new FolderProto.EncryptedDataKey
-                    {
-                        EncryptedKey = ByteString.CopyFrom(encryptedKey),
-                        EncryptedKeyType = keyType,
-                    };
-                }
                 if (tlaProperties != null)
                     updateData.TlaProperties = tlaProperties;
                 rq.FolderAccessUpdates.Add(updateData);
@@ -1104,7 +1082,6 @@ namespace KeeperSecurity.Vault
                 grants.Select(g => (g.FolderUid, g.Accessor, g.AsTeam)).ToList()).ConfigureAwait(false);
 
             var prepared = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
-            var inheritedUpdates = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
             var deniedReaddRemoves = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
             var deniedReaddAdds = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
             var seenResolved = new HashSet<string>(StringComparer.Ordinal);
@@ -1284,10 +1261,6 @@ namespace KeeperSecurity.Vault
                         deniedReaddRemoves.Add((i, removeData, folder.FolderUid, accessUidB64));
                         deniedReaddAdds.Add(preparedAdd);
                     }
-                    else if (existingAccess?.Inherited == true)
-                    {
-                        inheritedUpdates.Add(preparedAdd);
-                    }
                     else
                     {
                         prepared.Add(preparedAdd);
@@ -1299,12 +1272,6 @@ namespace KeeperSecurity.Vault
                     results[i].Message = ex.Message;
                 }
             }
-
-            await SendFolderAccessBatchesAsync(
-                vault,
-                inheritedUpdates,
-                results,
-                (rq, data) => rq.FolderAccessUpdates.Add(data)).ConfigureAwait(false);
 
             await SendFolderAccessBatchesAsync(
                 vault,
@@ -1357,6 +1324,7 @@ namespace KeeperSecurity.Vault
                 updates.Select(u => (u.FolderUid, u.Accessor, u.AsTeam)).ToList()).ConfigureAwait(false);
 
             var prepared = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
+            var inheritedAdds = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
             var deniedReaddRemoves = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
             var deniedReaddAdds = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
             var seenResolved = new HashSet<string>(StringComparer.Ordinal);
@@ -1538,6 +1506,10 @@ namespace KeeperSecurity.Vault
                         }, folder.FolderUid, accessUidB64));
                         deniedReaddAdds.Add((i, updateData, folder.FolderUid, accessUidB64));
                     }
+                    else if (existingAccess.Inherited)
+                    {
+                        inheritedAdds.Add((i, updateData, folder.FolderUid, accessUidB64));
+                    }
                     else
                     {
                         prepared.Add((i, updateData, folder.FolderUid, accessUidB64));
@@ -1555,6 +1527,12 @@ namespace KeeperSecurity.Vault
                 prepared,
                 results,
                 (rq, data) => rq.FolderAccessUpdates.Add(data)).ConfigureAwait(false);
+
+            await SendFolderAccessBatchesAsync(
+                vault,
+                inheritedAdds,
+                results,
+                (rq, data) => rq.FolderAccessAdds.Add(data)).ConfigureAwait(false);
 
             await SendFolderAccessBatchesAsync(
                 vault,
