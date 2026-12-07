@@ -69,11 +69,8 @@ function ConvertTo-KeeperNSFRecord {
         }
         $destinationFolderUid = $null
         if ($PSBoundParameters.ContainsKey('FolderUid')) {
-            [KeeperSecurity.Vault.FolderNode]$destinationFolder = $null
-            if (-not $vault.TryResolveKeeperNSFFolderReference($FolderUid, [ref]$destinationFolder)) {
-                throw "Keeper NSF folder '$FolderUid' was not found or is ambiguous. Specify its UID or full path."
-            }
-            $destinationFolderUid = $destinationFolder.FolderUid
+            $destinationFolderUid = Resolve-KeeperNSFConversionDestination -Vault $vault -Identifier $FolderUid -Force $Force.IsPresent
+            if ($destinationFolderUid -eq '__CANCEL__') { return }
         }
 
         [string[]]$recordUids = @($classicRecords | ForEach-Object { $_.Uid })
@@ -111,7 +108,7 @@ function ConvertTo-KeeperNSFRecord {
     }
 }
 
-New-Alias -Name nsf-convert -Value ConvertTo-KeeperNSFRecord
+New-Alias -Name nsf-convert-record -Value ConvertTo-KeeperNSFRecord
 
 function script:Resolve-ClassicRecordForNSFConversion {
     Param(

@@ -26,12 +26,18 @@ namespace Commander
             string folderUid = null;
             if (!string.IsNullOrWhiteSpace(options.Folder))
             {
-                if (!vault.TryResolveKeeperNSFFolderReference(options.Folder, out var folder))
+                try
                 {
-                    Console.WriteLine($"Keeper NSF folder '{options.Folder}' was not found or is ambiguous. Specify its UID or full path.");
+                    var destination = await NsfFolderConversionCommands.ResolveDestinationAsync(vault, options.Folder, options.Force)
+                        .ConfigureAwait(false);
+                    if (destination.Cancelled) return;
+                    folderUid = destination.Uid;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine(ex.Message);
                     return;
                 }
-                folderUid = folder.FolderUid;
             }
 
             if (records.Count == 0)
