@@ -648,6 +648,7 @@ namespace KeeperSecurity.Enterprise
         {
             if (role == null) throw new ArgumentNullException(nameof(role));
             if (enforcements == null) throw new ArgumentNullException(nameof(enforcements));
+            EnsureCallerMayModifyEnforcements(enforcements); 
 
             var commands = new List<KeeperApiCommand>();
             foreach (var enforcement in enforcements)

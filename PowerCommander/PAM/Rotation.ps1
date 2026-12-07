@@ -1170,7 +1170,7 @@ function Add-KeeperPamRotationScript {
         return
     }
 
-    assertPamEnforcementAllowed -Auth (getPamAuth) -EnforcementKey 'allow_configure_rotation_settings' `
+    assertPamEnforcementAllowed -Auth (getPamAuth) -EnforcementKey ([KeeperSecurity.Plugins.PAM.PamEnforcement]::AllowConfigureRotationSettings) `
         -Message 'Configuring rotation settings is not allowed'
 
     $vault = getVault
@@ -1310,7 +1310,7 @@ function Set-KeeperPamRotationScript {
         return
     }
 
-    assertPamEnforcementAllowed -Auth (getPamAuth) -EnforcementKey 'allow_configure_rotation_settings' `
+    assertPamEnforcementAllowed -Auth (getPamAuth) -EnforcementKey ([KeeperSecurity.Plugins.PAM.PamEnforcement]::AllowConfigureRotationSettings) `
         -Message 'Configuring rotation settings is not allowed'
 
     $vault = getVault
@@ -1428,7 +1428,7 @@ function Remove-KeeperPamRotationScript {
         return
     }
 
-    assertPamEnforcementAllowed -Auth (getPamAuth) -EnforcementKey 'allow_configure_rotation_settings' `
+    assertPamEnforcementAllowed -Auth (getPamAuth) -EnforcementKey ([KeeperSecurity.Plugins.PAM.PamEnforcement]::AllowConfigureRotationSettings) `
         -Message 'Configuring rotation settings is not allowed'
 
     $vault = getVault
