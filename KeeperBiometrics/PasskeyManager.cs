@@ -68,7 +68,7 @@ namespace KeeperBiometrics
                 
                 var request = new PasskeyRegistrationRequest
                 {
-                    AuthenticatorAttachment = AuthenticatorAttachment.Platform
+                    AuthenticatorAttachment = AuthenticatorAttachment.AllSupported
                 };
                 
                 var response = await auth.ExecuteAuthRest<PasskeyRegistrationRequest, PasskeyRegistrationResponse>(
@@ -128,7 +128,8 @@ namespace KeeperBiometrics
                     RpName = creationOptions.rp.name,
                     UserId = FromBase64Url(creationOptions.user.id),
                     UserName = username,
-                    UserDisplayName = friendlyName ?? creationOptions.user.displayName ?? username
+                    UserDisplayName = friendlyName ?? creationOptions.user.displayName ?? username,
+                    AuthenticatorAttachment = "any"
                 };
                 
                 var credResult = await WindowsHelloApi.CreateCredentialAsync(regOptions, excludeCredentials);
@@ -244,7 +245,7 @@ namespace KeeperBiometrics
                 
                 var request = new PasskeyAuthenticationRequest
                 {
-                    AuthenticatorAttachment = AuthenticatorAttachment.Platform,
+                    AuthenticatorAttachment = AuthenticatorAttachment.AllSupported,
                     ClientVersion = auth.Endpoint.ClientVersion,
                     Username = username,
                     PasskeyPurpose = purpose == Purpose.Vault ? PasskeyPurpose.PkReauth : PasskeyPurpose.PkLogin

@@ -731,7 +731,8 @@ namespace KeeperSecurity.Authentication.Sync
         /// <returns>Task representing the async operation</returns>
         public async Task ResumeLoginWithToken(ByteString encryptedLoginToken)
         {
-            Step = await this.ResumeLogin(_loginContext, StartLoginSync, encryptedLoginToken);
+            Step = await this.ResumeLogin(_loginContext, StartLoginSync, encryptedLoginToken,
+                LoginMethod.ExistingAccount, LoginType.PasskeyBio);
         }
 
         /// <summary>
@@ -773,7 +774,8 @@ namespace KeeperSecurity.Authentication.Sync
         public async Task<bool> TryLoginWithBiometricsAsync()
         {
             var result = await TryBiometricLoginAsync();
-            return result.Success;
+            var connected = Step is ConnectedStep || Step is RestrictedConnectionStep;
+            return result.Success && connected && this.IsAuthenticated();
         }
     }
 }
