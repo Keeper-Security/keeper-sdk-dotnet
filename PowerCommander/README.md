@@ -113,6 +113,7 @@ Official documentation (**Keeper Docs / GitBook**): **[Keeper NSF Commands](docs
 | Edit-KeeperNSFRecord                                    | nsf-record-update | Update an existing Keeper NSF record
 | Edit-KeeperNSFRecords                                   | nsf-records-update | Batch update NSF records from JSON (`-DownloadSampleRecords`)
 | ConvertTo-KeeperNSFRecord                               | nsf-convert-record | Permanently convert owned classic records by UID/title/path in batches of up to 100 per API request; optional `-FolderUid` or `-Folder` accepts an NSF folder UID/unique name/path (omitted = Vault root)
+| ConvertTo-KeeperNSFRecord                               | nsf-convert       | Deprecated alias for `nsf-convert-record`
 | ConvertTo-KeeperNSFFolder                               | nsf-convert-folder | Preview and convert a Classic folder tree with `-DryRun`, `-Retry`, and `-Force`; verifies placements before optional source deletion
 | Remove-KeeperNSFRecord                                  | nsf-rm           | Remove Keeper NSF record(s) by UID/title
 | Remove-KeeperNSFRecords                                 | nsf-records-rm   | Batch remove NSF records from JSON (`-DownloadSampleRemovals`; preview then confirm)

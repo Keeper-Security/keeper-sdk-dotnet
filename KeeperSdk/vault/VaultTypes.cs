@@ -584,18 +584,6 @@ namespace KeeperSecurity.Vault
         Task<IReadOnlyList<KeeperNSFRecordConversionResult>> ConvertClassicRecordsToKeeperNSF(
             IReadOnlyList<string> recordUids, string folderUid = null);
 
-        /// <summary>Previews a Classic folder tree conversion without changing vault objects.</summary>
-        Task<KeeperNSFFolderConversionPlan> PlanClassicFolderToKeeperNSF(
-            string sourceUid, string destinationUid = null, bool retry = false);
-
-        /// <summary>Converts a previously reviewed Classic folder tree plan to NSF.</summary>
-        Task<KeeperNSFFolderConversionPlan> ConvertClassicFolderToKeeperNSF(
-            KeeperNSFFolderConversionPlan plan, bool deleteSource = false);
-
-        /// <summary>Deletes the Classic source after a completed, verified conversion.</summary>
-        Task<KeeperNSFFolderConversionPlan> DeleteClassicFolderAfterKeeperNSFConversion(
-            KeeperNSFFolderConversionPlan plan);
-
         /// <summary>
         /// Creates multiple Keeper NSF records from an import file payload (same JSON record shape as Export/Import-KeeperVault).
         /// </summary>
@@ -3484,6 +3472,9 @@ namespace KeeperSecurity.Vault
         /// </summary>
         public string Name { get; internal set; }
 
+        /// <summary>Classic folder color, when one is stored.</summary>
+        public string Color { get; internal set; }
+
         /// <summary>
         /// A UID list of subfolders
         /// </summary>
@@ -3572,5 +3563,6 @@ namespace KeeperSecurity.Vault
     public class FolderData
     {
         [DataMember(Name = "name")] public string name;
+        [DataMember(Name = "color", EmitDefaultValue = false)] public string color;
     }
 }

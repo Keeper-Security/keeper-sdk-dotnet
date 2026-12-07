@@ -33,7 +33,7 @@ namespace Commander
                     if (destination.Cancelled) return;
                     folderUid = destination.Uid;
                 }
-                catch (Exception ex)
+                catch (ArgumentException ex)
                 {
                     Console.WriteLine(ex.Message);
                     return;

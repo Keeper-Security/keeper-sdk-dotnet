@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 using System.Threading.Tasks;
 using CommandLine;
 using KeeperSecurity.Vault;
@@ -12,7 +11,7 @@ namespace Commander
     {
         internal static async Task NsfConvertFolderCommand(this VaultContext context, NsfConvertFolderOptions options)
         {
-            var conversionStarted = false;
+            KeeperNSFFolderConversionPlan plan = null;
             var deletionStarted = false;
             try
             {
@@ -21,12 +20,13 @@ namespace Commander
 
                 var vault = context.Vault;
                 await vault.SyncDown().ConfigureAwait(false);
-                var source = ResolveClassicSource(context, options.Source);
+                var source = KeeperNSFFolderConversionHelpers.ResolveClassicFolderReference(
+                    vault, options.Source, context.CurrentFolder);
                 var destination = await ResolveDestinationAsync(vault, options.Folder, options.Force).ConfigureAwait(false);
                 if (destination.Cancelled) return;
 
                 Console.WriteLine("[1/6] Planning and checking the Classic source...");
-                var plan = await vault.PlanClassicFolderToKeeperNSF(source.FolderUid, destination.Uid, options.Retry)
+                plan = await vault.PlanClassicFolderToKeeperNSF(source.FolderUid, destination.Uid, options.Retry)
                     .ConfigureAwait(false);
                 PrintPreview(vault, source, plan);
                 if (options.DryRun) return;
@@ -40,7 +40,6 @@ namespace Commander
                     return;
                 }
 
-                conversionStarted = true;
                 var conversion = vault.ConvertClassicFolderToKeeperNSF(plan);
                 var lastStage = 1;
                 while (!conversion.IsCompleted)
@@ -56,7 +55,7 @@ namespace Commander
                     Console.WriteLine("WARNING: Conversion is partial. The Classic source was retained.");
                     if (plan.StatusVerified)
                         Console.WriteLine($"  Records confirmed in NSF: {plan.ConfirmedRecords}; " +
-                            $"still placed in Classic: {plan.RecordsStillInClassic}.");
+                            $"unconverted records in Classic: {plan.RecordsStillInClassic}.");
                     foreach (var issue in plan.Issues) Console.WriteLine($"  - {Escape(issue)}");
                     Console.WriteLine($"Retry: nsf-convert-folder {plan.SourceUid} --retry" +
                         (string.IsNullOrEmpty(plan.DestinationUid) ? "" : $" --folder {plan.DestinationUid}"));
@@ -93,7 +92,7 @@ namespace Commander
                 Console.WriteLine($"Error converting folder: {Escape(ex.Message)}");
                 if (deletionStarted)
                     Console.WriteLine("Source deletion could not be confirmed. Run sync-down and inspect both trees before retrying.");
-                else if (conversionStarted)
+                else if (plan?.Stage >= 2)
                     Console.WriteLine("The Classic source was retained. Review any NSF folders created before retrying.");
                 else
                     Console.WriteLine("Conversion was not started; no NSF changes were made.");
@@ -115,6 +114,7 @@ namespace Commander
                 .OrderBy(x => x.FolderUid, StringComparer.Ordinal).ToArray();
             if (matches.Length == 0)
                 throw new ArgumentException($"NSF destination '{Escape(reference)}' was not found.");
+            if (matches.Length == 1) return (matches[0].FolderUid, false);
             if (force)
                 throw new ArgumentException($"NSF destination '{Escape(reference)}' is ambiguous. Specify its UID or full path.");
             Console.WriteLine($"Select NSF destination '{Escape(reference)}':");
@@ -126,28 +126,6 @@ namespace Commander
             if (!int.TryParse(answer, out var selected) || selected < 1 || selected > matches.Length)
                 throw new ArgumentException("Invalid destination selection; conversion cancelled.");
             return (matches[selected - 1].FolderUid, false);
-        }
-
-        private static FolderNode ResolveClassicSource(VaultContext context, string reference)
-        {
-            if (string.IsNullOrWhiteSpace(reference))
-                throw new ArgumentException("A Classic source folder is required.");
-            if (context.Vault.TryGetFolder(reference, out var folder) && !string.IsNullOrEmpty(folder.FolderUid))
-                return folder;
-            if (reference.IndexOfAny(new[] { '/', '\\' }) >= 0)
-            {
-                if (context.ResolvePath(reference, out folder) && !string.IsNullOrEmpty(folder?.FolderUid))
-                    return folder;
-                throw new ArgumentException($"Classic folder '{Escape(reference)}' was not found. Specify a UID or full path.");
-            }
-            var matches = context.Vault.Folders.Where(x =>
-                    string.Equals(x.Name, reference, StringComparison.OrdinalIgnoreCase))
-                .Take(2).ToArray();
-            if (matches.Length > 1)
-                throw new ArgumentException($"Classic folder '{Escape(reference)}' is ambiguous. Specify its UID or full path.");
-            if (matches.Length == 0)
-                throw new ArgumentException($"Classic folder '{Escape(reference)}' was not found.");
-            return matches[0];
         }
 
         private static void PrintPreview(VaultOnline vault, FolderNode source, KeeperNSFFolderConversionPlan plan)
@@ -212,29 +190,19 @@ namespace Commander
 
         private static void PrintStages(int current, ref int last)
         {
-            var messages = new[]
+            var messages = new Dictionary<int, string>
             {
-                "", "", "Creating NSF folder structure...",
-                "Migrating folder permissions and application shares...",
-                "Converting records and preserving placements and record shares...",
-                "Verifying conversion results..."
+                [2] = "Creating NSF folder structure...",
+                [3] = "Migrating folder permissions and application shares...",
+                [4] = "Converting records and preserving placements and record shares...",
+                [5] = "Verifying conversion results..."
             };
             for (var stage = last + 1; stage <= Math.Min(current, 5); stage++)
                 Console.WriteLine($"[{stage}/6] {messages[stage]}");
             last = Math.Max(last, Math.Min(current, 5));
         }
 
-        private static string Escape(string text)
-        {
-            if (text == null) return "";
-            var result = new StringBuilder(text.Length);
-            foreach (var character in text)
-            {
-                if (char.IsControl(character)) result.Append("\\u").Append(((int)character).ToString("X4"));
-                else result.Append(character);
-            }
-            return result.ToString();
-        }
+        private static string Escape(string text) => KeeperNSFFolderConversionHelpers.SanitizeForDisplay(text);
     }
 
     internal class NsfConvertFolderOptions

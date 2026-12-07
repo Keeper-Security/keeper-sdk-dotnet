@@ -125,10 +125,22 @@ namespace Commander
                     Action = context.NsfConvertCommand
                 });
 
+            cli.Commands.Add("nsf-convert",
+                new ParseableCommand<NsfConvertOptions>
+                {
+                    Order = 47,
+                    Description = "Deprecated alias for nsf-convert-record.",
+                    Action = async options =>
+                    {
+                        Console.WriteLine("WARNING: nsf-convert is deprecated; use nsf-convert-record.");
+                        await context.NsfConvertCommand(options).ConfigureAwait(false);
+                    }
+                });
+
             cli.Commands.Add("nsf-convert-folder",
                 new ParseableCommand<NsfConvertFolderOptions>
                 {
-                    Order = 47,
+                    Order = 48,
                     Description = "Convert a Classic folder tree to Keeper NSF with preview and optional source deletion.",
                     Action = context.NsfConvertFolderCommand
                 });

@@ -740,7 +740,7 @@ namespace KeeperSecurity.Vault
             await ExecuteSingleKeeperNSFFolderAccessUpdateAsync(vault, request, "deny inherited").ConfigureAwait(false);
         }
 
-        public static async Task GrantKeeperNSFFolderAccessInternal(this VaultOnline vault, string folderUid, string accessor, string role, SharedFolderUserOptions options = null, bool? asTeam = null)
+        public static async Task GrantKeeperNSFFolderAccessInternal(this VaultOnline vault, string folderUid, string accessor, string role, SharedFolderUserOptions options = null, bool? asTeam = null, bool materializeInherited = false)
         {
             if (string.IsNullOrEmpty(folderUid))
                 throw new VaultException("Folder UID cannot be empty");
@@ -781,17 +781,17 @@ namespace KeeperSecurity.Vault
 
             if (recipient.Kind == NsfShareRecipientKind.Team)
             {
-                await GrantKeeperNSFFolderAccessToTeam(vault, folderUid, recipient.Identifier, role, options)
+                await GrantKeeperNSFFolderAccessToTeam(vault, folderUid, recipient.Identifier, role, options, materializeInherited)
                     .ConfigureAwait(false);
             }
             else
             {
-                await GrantKeeperNSFFolderAccessToUser(vault, folderUid, recipient.Identifier, role, options)
+                await GrantKeeperNSFFolderAccessToUser(vault, folderUid, recipient.Identifier, role, options, materializeInherited)
                     .ConfigureAwait(false);
             }
         }
 
-        private static async Task GrantKeeperNSFFolderAccessToUser(this VaultOnline vault, string folderUid, string userEmail, string role, SharedFolderUserOptions options = null)
+        private static async Task GrantKeeperNSFFolderAccessToUser(this VaultOnline vault, string folderUid, string userEmail, string role, SharedFolderUserOptions options = null, bool materializeInherited = false)
         {
             if (string.IsNullOrEmpty(folderUid))
                 throw new VaultException("Folder UID cannot be empty");
@@ -827,11 +827,13 @@ namespace KeeperSecurity.Vault
             var existingAccess = classification.Access;
 
             var rq = new FolderProto.FolderAccessRequest();
-            var isUpdate = classification.Disposition == KeeperNSFRevokeDisposition.Explicit;
+            var isUpdate = classification.Disposition == KeeperNSFRevokeDisposition.Explicit ||
+                (classification.Disposition == KeeperNSFRevokeDisposition.Inherited && !materializeInherited);
 
-            if (classification.Disposition == KeeperNSFRevokeDisposition.Explicit)
+            if (isUpdate)
             {
-                if (existingAccess.AccessRoleType == accessRole && tlaProperties == null)
+                if (classification.Disposition == KeeperNSFRevokeDisposition.Explicit &&
+                    existingAccess.AccessRoleType == accessRole && tlaProperties == null)
                 {
                     return;
                 }
@@ -843,6 +845,9 @@ namespace KeeperSecurity.Vault
                     AccessType = FolderProto.AccessType.AtUser,
                     AccessRoleType = accessRole,
                 };
+                if (classification.Disposition == KeeperNSFRevokeDisposition.Inherited)
+                    updateData.FolderKey = EncryptFolderKeyForUser(
+                        folderKey, pkRs, vault.Auth.AuthContext.ForbidKeyType2);
                 if (tlaProperties != null)
                     updateData.TlaProperties = tlaProperties;
                 rq.FolderAccessUpdates.Add(updateData);
@@ -873,7 +878,7 @@ namespace KeeperSecurity.Vault
                 vault, rq, isUpdate ? "update" : "grant").ConfigureAwait(false);
         }
 
-        private static async Task GrantKeeperNSFFolderAccessToTeam(this VaultOnline vault, string folderUid, string teamNameOrUid, string role, SharedFolderUserOptions options = null)
+        private static async Task GrantKeeperNSFFolderAccessToTeam(this VaultOnline vault, string folderUid, string teamNameOrUid, string role, SharedFolderUserOptions options = null, bool materializeInherited = false)
         {
             if (!vault.TryGetKeeperNSFFolder(folderUid, out var folder))
                 throw new VaultException($"Keeper NSF folder '{folderUid}' not found");
@@ -896,11 +901,13 @@ namespace KeeperSecurity.Vault
             var existingAccess = classification.Access;
 
             var rq = new FolderProto.FolderAccessRequest();
-            var isUpdate = classification.Disposition == KeeperNSFRevokeDisposition.Explicit;
+            var isUpdate = classification.Disposition == KeeperNSFRevokeDisposition.Explicit ||
+                (classification.Disposition == KeeperNSFRevokeDisposition.Inherited && !materializeInherited);
 
-            if (classification.Disposition == KeeperNSFRevokeDisposition.Explicit)
+            if (isUpdate)
             {
-                if (existingAccess.AccessRoleType == accessRole && tlaProperties == null)
+                if (classification.Disposition == KeeperNSFRevokeDisposition.Explicit &&
+                    existingAccess.AccessRoleType == accessRole && tlaProperties == null)
                 {
                     return;
                 }
@@ -912,6 +919,17 @@ namespace KeeperSecurity.Vault
                     AccessType = FolderProto.AccessType.AtTeam,
                     AccessRoleType = accessRole,
                 };
+                if (classification.Disposition == KeeperNSFRevokeDisposition.Inherited)
+                {
+                    var teamKeys = await vault.Auth.GetTeamKeysForSharingAsync(teamUid).ConfigureAwait(false);
+                    var (encryptedKey, keyType) = NsfShareRecipientHelper.EncryptFolderKeyForTeam(
+                        folderKey, teamKeys, vault.Auth.AuthContext.ForbidKeyType2);
+                    updateData.FolderKey = new FolderProto.EncryptedDataKey
+                    {
+                        EncryptedKey = ByteString.CopyFrom(encryptedKey),
+                        EncryptedKeyType = keyType,
+                    };
+                }
                 if (tlaProperties != null)
                     updateData.TlaProperties = tlaProperties;
                 rq.FolderAccessUpdates.Add(updateData);
@@ -1051,6 +1069,17 @@ namespace KeeperSecurity.Vault
                 AccessType = accessType,
             });
             await ExecuteSingleKeeperNSFFolderAccessUpdateAsync(vault, request, "revoke").ConfigureAwait(false);
+            // A direct grant may have overridden inherited access. Remove that
+            // inherited access as well when it becomes visible again.
+            if (classification.Disposition == KeeperNSFRevokeDisposition.Explicit)
+            {
+                var remaining = ClassifyKeeperNSFAccessorRows(
+                    await FetchSingleFolderAccessRowsAsync(vault, folderUid).ConfigureAwait(false),
+                    accessType, accessTypeUid);
+                if (remaining.Disposition == KeeperNSFRevokeDisposition.Inherited)
+                    await DenyInheritedKeeperNSFFolderAccessAsync(vault, folderUid, accessTypeUid,
+                        accessType, remaining.Access.AccessRoleType).ConfigureAwait(false);
+            }
         }
 
         // max grant/update/revoke entries per access_update request
@@ -1082,6 +1111,7 @@ namespace KeeperSecurity.Vault
                 grants.Select(g => (g.FolderUid, g.Accessor, g.AsTeam)).ToList()).ConfigureAwait(false);
 
             var prepared = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
+            var inheritedUpdates = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
             var deniedReaddRemoves = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
             var deniedReaddAdds = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
             var seenResolved = new HashSet<string>(StringComparer.Ordinal);
@@ -1261,6 +1291,10 @@ namespace KeeperSecurity.Vault
                         deniedReaddRemoves.Add((i, removeData, folder.FolderUid, accessUidB64));
                         deniedReaddAdds.Add(preparedAdd);
                     }
+                    else if (existingAccess?.Inherited == true)
+                    {
+                        inheritedUpdates.Add(preparedAdd);
+                    }
                     else
                     {
                         prepared.Add(preparedAdd);
@@ -1272,6 +1306,12 @@ namespace KeeperSecurity.Vault
                     results[i].Message = ex.Message;
                 }
             }
+
+            await SendFolderAccessBatchesAsync(
+                vault,
+                inheritedUpdates,
+                results,
+                (rq, data) => rq.FolderAccessUpdates.Add(data)).ConfigureAwait(false);
 
             await SendFolderAccessBatchesAsync(
                 vault,
@@ -1324,7 +1364,6 @@ namespace KeeperSecurity.Vault
                 updates.Select(u => (u.FolderUid, u.Accessor, u.AsTeam)).ToList()).ConfigureAwait(false);
 
             var prepared = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
-            var inheritedAdds = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
             var deniedReaddRemoves = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
             var deniedReaddAdds = new List<(int Index, FolderProto.FolderAccessData Data, string FolderUid, string AccessUidB64)>();
             var seenResolved = new HashSet<string>(StringComparer.Ordinal);
@@ -1506,10 +1545,6 @@ namespace KeeperSecurity.Vault
                         }, folder.FolderUid, accessUidB64));
                         deniedReaddAdds.Add((i, updateData, folder.FolderUid, accessUidB64));
                     }
-                    else if (existingAccess.Inherited)
-                    {
-                        inheritedAdds.Add((i, updateData, folder.FolderUid, accessUidB64));
-                    }
                     else
                     {
                         prepared.Add((i, updateData, folder.FolderUid, accessUidB64));
@@ -1527,12 +1562,6 @@ namespace KeeperSecurity.Vault
                 prepared,
                 results,
                 (rq, data) => rq.FolderAccessUpdates.Add(data)).ConfigureAwait(false);
-
-            await SendFolderAccessBatchesAsync(
-                vault,
-                inheritedAdds,
-                results,
-                (rq, data) => rq.FolderAccessAdds.Add(data)).ConfigureAwait(false);
 
             await SendFolderAccessBatchesAsync(
                 vault,
@@ -2278,14 +2307,136 @@ namespace KeeperSecurity.Vault
         public static async Task GrantKeeperNSFRecordToApplicationInternal(
             this VaultOnline vault, string recordUid, string applicationUid, bool editable)
         {
-            if (!vault.TryGetKeeperNSFRecord(recordUid, out var record) || record?.RecordKey == null)
-                throw new VaultException($"Record key not available for record '{recordUid}'");
             if (!vault.TryGetKeeperRecord(applicationUid, out var appRecord) || appRecord is not ApplicationRecord application
                 || application.RecordKey == null)
                 throw new VaultException($"Application key not available for '{applicationUid}'");
+            await vault.GrantKeeperNSFRecordToApplicationInternal(recordUid, applicationUid, editable,
+                application.RecordKey).ConfigureAwait(false);
+        }
+
+        internal static async Task<IReadOnlyList<string>> ApplyConversionRecordAccessesAsync(
+            this VaultOnline vault, IReadOnlyList<KeeperNSFConversionRecordGrant> grants)
+        {
+            var issues = new List<string>();
+            if (grants.Count == 0) return issues;
+            var response = await KeeperNSFAccessHelpers.FetchRecordAccessDetailsAsync(vault,
+                grants.Select(x => x.RecordUid)).ConfigureAwait(false);
+            var forbidden = new HashSet<string>(response.ForbiddenRecords.Select(x => x.ToByteArray().Base64UrlEncode()),
+                StringComparer.Ordinal);
+            var rows = response.RecordAccesses.Where(x => x?.Data != null).Select(x => x.Data).ToArray();
+            var creates = new List<(KeeperNSFConversionRecordGrant Grant, RecordSharingProto.Permissions Permission)>();
+            var updates = new List<(KeeperNSFConversionRecordGrant Grant, RecordSharingProto.Permissions Permission)>();
+            foreach (var grant in grants)
+            {
+                if (forbidden.Contains(grant.RecordUid))
+                {
+                    issues.Add($"Record {grant.RecordUid} permissions could not be read.");
+                    continue;
+                }
+                var matching = rows.Where(x => x.RecordUid.ToByteArray().Base64UrlEncode() == grant.RecordUid &&
+                    x.AccessTypeUid.ToByteArray().Base64UrlEncode() == grant.AccessorUid &&
+                    x.AccessType == (grant.AsTeam ? FolderProto.AccessType.AtTeam : FolderProto.AccessType.AtUser)).ToArray();
+                if (matching.Any(x => x.DeniedAccess))
+                {
+                    issues.Add($"Record {grant.RecordUid} access for {grant.AccessorUid} is denied.");
+                    continue;
+                }
+                if (matching.Any(x => x.Owner)) continue;
+                var direct = matching.Where(x => !x.Inherited).ToArray();
+                if (direct.Length > 1)
+                {
+                    issues.Add($"Record {grant.RecordUid} has multiple direct permissions for {grant.AccessorUid}.");
+                    continue;
+                }
+                if (direct.Length == 1) grant.VerifyExpiration = false;
+                var role = direct.Length == 0 ? grant.Role : VaultOnline.MergeRecordRoles(new[]
+                    { VaultOnline.RoleFromAccessType((int)direct[0].AccessRoleType), grant.Role });
+                if (direct.Length == 1 && role == VaultOnline.RoleFromAccessType((int)direct[0].AccessRoleType))
+                    continue;
+                try
+                {
+                    RecordSharingProto.Permissions permission;
+                    if (grant.AsTeam)
+                    {
+                        if (!vault.TryGetKeeperNSFRecord(grant.RecordUid, out var record) || record.RecordKey == null)
+                            throw new VaultException($"Record key {grant.RecordUid} is unavailable.");
+                        var teamUid = await NsfShareRecipientHelper.ResolveTeamUidAsync(vault.Auth, grant.AccessorUid)
+                            .ConfigureAwait(false);
+                        if (teamUid != grant.AccessorUid)
+                            throw new VaultException($"Team {grant.AccessorUid} resolved to a different UID.");
+                        var teamKeys = await vault.Auth.GetTeamKeysForSharingAsync(teamUid).ConfigureAwait(false);
+                        var (encrypted, keyType) = NsfShareRecipientHelper.EncryptFolderKeyForTeam(
+                            record.RecordKey, teamKeys, vault.Auth.AuthContext.ForbidKeyType2);
+                        var uidBytes = ByteString.CopyFrom(teamUid.Base64UrlDecode());
+                        permission = new RecordSharingProto.Permissions
+                        {
+                            RecipientUid = uidBytes,
+                            RecordUid = ByteString.CopyFrom(grant.RecordUid.Base64UrlDecode()),
+                            RecordKey = ByteString.CopyFrom(encrypted),
+                            UseEccKey = keyType == FolderProto.EncryptedKeyType.EncryptedByPublicKeyEcc,
+                            Rules = new FolderProto.RecordAccessData
+                            {
+                                AccessTypeUid = uidBytes,
+                                AccessType = FolderProto.AccessType.AtTeam,
+                                RecordUid = ByteString.CopyFrom(grant.RecordUid.Base64UrlDecode()),
+                                AccessRoleType = ResolveAccessRole(role),
+                            }
+                        };
+                        var tla = VaultShareExpirationExtensions.CreateNsfTlaProperties(
+                            new SharedFolderRecordOptions { Expiration = direct.Length == 0 ? grant.Expiration : null });
+                        if (tla != null) permission.Rules.TlaProperties = tla;
+                    }
+                    else
+                    {
+                        permission = await BuildRecordSharePermissions(vault, grant.RecordUid, grant.Email, role,
+                            new SharedFolderRecordOptions { Expiration = direct.Length == 0 ? grant.Expiration : null })
+                            .ConfigureAwait(false);
+                        if (permission.RecipientUid.ToByteArray().Base64UrlEncode() != grant.AccessorUid)
+                            throw new VaultException($"User {grant.Email} resolved to a different account UID.");
+                    }
+                    if (direct.Length == 0) creates.Add((grant, permission));
+                    else updates.Add((grant, permission));
+                }
+                catch (Exception ex) when (ex is KeeperApiException || ex is VaultException || ex is InvalidOperationException)
+                {
+                    Trace.TraceError($"Record access {grant.RecordUid}/{grant.AccessorUid}: {ex}");
+                    issues.Add($"Record {grant.RecordUid} access for {grant.AccessorUid}: {ex.Message}");
+                }
+            }
+            foreach (var action in new[] { (Items: creates, Create: true), (Items: updates, Create: false) })
+            for (var offset = 0; offset < action.Items.Count; offset += 1000)
+            {
+                var chunk = action.Items.Skip(offset).Take(1000).ToArray();
+                var request = new RecordSharingProto.Request();
+                foreach (var item in chunk)
+                    if (action.Create) request.CreateSharingPermissions.Add(item.Permission);
+                    else request.UpdateSharingPermissions.Add(item.Permission);
+                var result = await vault.Auth.ExecuteAuthRest<RecordSharingProto.Request, RecordSharingProto.Response>(
+                    "vault/records/v3/share", request).ConfigureAwait(false);
+                var statuses = action.Create ? result.CreatedSharingStatus : result.UpdatedSharingStatus;
+                foreach (var item in chunk)
+                {
+                    var matches = statuses.Where(x => x.RecordUid.ToByteArray().Base64UrlEncode() == item.Grant.RecordUid &&
+                        x.RecipientUid.ToByteArray().Base64UrlEncode() == item.Grant.AccessorUid).ToArray();
+                    if (matches.Length != 1 || (matches[0].Status_ != RecordSharingProto.SharingStatus.Success &&
+                        matches[0].Status_ != RecordSharingProto.SharingStatus.PendingAccept))
+                        issues.Add($"Record {item.Grant.RecordUid} access for {item.Grant.AccessorUid}: " +
+                            (matches.FirstOrDefault()?.Message ?? "missing or duplicate share result"));
+                }
+            }
+            return issues;
+        }
+
+        internal static async Task GrantKeeperNSFRecordToApplicationInternal(
+            this VaultOnline vault, string recordUid, string applicationUid, bool editable, byte[] applicationKey)
+        {
+            if (!vault.TryGetKeeperNSFRecord(recordUid, out var record) || record?.RecordKey == null)
+                throw new VaultException($"Record key not available for record '{recordUid}'");
+            if (applicationKey == null || applicationKey.Length != 32)
+                throw new VaultException($"Application key not available for '{applicationUid}'");
 
             var perm = BuildApplicationRecordSharePermission(
-                recordUid, record.RecordKey, applicationUid, application.RecordKey, editable, includeKey: true);
+                recordUid, record.RecordKey, applicationUid, applicationKey, editable, includeKey: true);
             var rq = new RecordSharingProto.Request();
             rq.CreateSharingPermissions.Add(perm);
             var rs = await vault.Auth.ExecuteAuthRest<RecordSharingProto.Request, RecordSharingProto.Response>(
@@ -2299,14 +2450,23 @@ namespace KeeperSecurity.Vault
         public static async Task UpdateKeeperNSFRecordApplicationAccessInternal(
             this VaultOnline vault, string recordUid, string applicationUid, bool editable)
         {
-            if (!vault.TryGetKeeperNSFRecord(recordUid, out var record) || record?.RecordKey == null)
-                throw new VaultException($"Record key not available for record '{recordUid}'");
             if (!vault.TryGetKeeperRecord(applicationUid, out var appRecord) || appRecord is not ApplicationRecord application
                 || application.RecordKey == null)
                 throw new VaultException($"Application key not available for '{applicationUid}'");
+            await vault.UpdateKeeperNSFRecordApplicationAccessInternal(recordUid, applicationUid, editable,
+                application.RecordKey).ConfigureAwait(false);
+        }
+
+        internal static async Task UpdateKeeperNSFRecordApplicationAccessInternal(
+            this VaultOnline vault, string recordUid, string applicationUid, bool editable, byte[] applicationKey)
+        {
+            if (!vault.TryGetKeeperNSFRecord(recordUid, out var record) || record?.RecordKey == null)
+                throw new VaultException($"Record key not available for record '{recordUid}'");
+            if (applicationKey == null || applicationKey.Length != 32)
+                throw new VaultException($"Application key not available for '{applicationUid}'");
 
             var perm = BuildApplicationRecordSharePermission(
-                recordUid, record.RecordKey, applicationUid, application.RecordKey, editable, includeKey: true);
+                recordUid, record.RecordKey, applicationUid, applicationKey, editable, includeKey: true);
             var rq = new RecordSharingProto.Request();
             rq.UpdateSharingPermissions.Add(perm);
             var rs = await vault.Auth.ExecuteAuthRest<RecordSharingProto.Request, RecordSharingProto.Response>(
