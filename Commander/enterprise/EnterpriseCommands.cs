@@ -3883,10 +3883,6 @@ namespace Commander
                     await RunAuditEventsReportWithCompliance(context, options);
                     return;
                 }
-
-                Console.WriteLine(
-                    "Warning: compliance options are supported only for the raw report type with the default " +
-                    "order, time zone, report format and columns. They are ignored for this report.");
             }
 
             if (context.AuditEvents == null)
