@@ -731,6 +731,11 @@ namespace KeeperSecurity.Authentication.Sync
         /// <returns>Task representing the async operation</returns>
         public async Task ResumeLoginWithToken(ByteString encryptedLoginToken)
         {
+            Step = await this.ResumeLogin(_loginContext, StartLoginSync, encryptedLoginToken);
+        }
+
+        private async Task ResumeBiometricLoginWithToken(ByteString encryptedLoginToken)
+        {
             Step = await this.ResumeLogin(_loginContext, StartLoginSync, encryptedLoginToken,
                 LoginMethod.ExistingAccount, LoginType.PasskeyBio);
         }
@@ -756,7 +761,7 @@ namespace KeeperSecurity.Authentication.Sync
                 if (result != null && result.Success && result.IsValid &&
                     result.EncryptedLoginToken != null && result.EncryptedLoginToken.Length > 0)
                 {
-                    await ResumeLoginWithToken(ByteString.CopyFrom(result.EncryptedLoginToken));
+                    await ResumeBiometricLoginWithToken(ByteString.CopyFrom(result.EncryptedLoginToken));
                     return BiometricLoginAttemptResult.Completed;
                 }
                 return BiometricLoginAttemptResult.Failed(result?.ErrorMessage);

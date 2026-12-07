@@ -98,10 +98,10 @@ namespace KeeperBiometrics
                 
                 var username = creationOptions.user.name;
                 
-                if (!force && CredentialStorage.HasCredential(username))
+                var existingCredId = CredentialStorage.GetCredentialId(username);
+                if (!force && !string.IsNullOrEmpty(existingCredId))
                 {
-                    var existingCredId = CredentialStorage.GetCredentialId(username);
-                    
+
                     if (creationOptions.excludeCredentials != null)
                     {
                         foreach (var excluded in creationOptions.excludeCredentials)

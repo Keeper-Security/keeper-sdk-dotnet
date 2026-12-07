@@ -413,7 +413,7 @@ namespace Commander
 
 #if NET472_OR_GREATER
         /// <summary>
-        /// Matches Python Commander's sync_biometric_passkey_status: after a successful login, register the
+        /// sync_biometric_passkey_status: after a successful login, register the
         /// data key for this device so passkey (biometric) login does not require the master password.
         /// Failures are ignored; the login itself has already succeeded.
         /// </summary>
@@ -422,13 +422,7 @@ namespace Commander
             try
             {
                 if (!KeeperBiometrics.CredentialStorage.HasCredential(username)) return;
-                var summary = await auth.LoadAccountSummary();
-                var device = summary?.Devices
-                    .FirstOrDefault(x => x.EncryptedDeviceToken.ToByteArray().SequenceEqual(auth.DeviceToken));
-                if (device != null && !device.EncryptedDataKeyPresent)
-                {
-                    await auth.RegisterDataKeyForDevice(device);
-                }
+                await new KeeperBiometrics.BiometricLoginProviderAdapter().SyncAccountPasskeyStatusAsync(auth);
             }
             catch (Exception e)
             {
