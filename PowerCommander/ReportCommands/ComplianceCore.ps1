@@ -24,8 +24,6 @@ function Set-KeeperComplianceLastSnapshotStatus {
         [Parameter()][bool]$FromCache = $false,
         [Parameter()][bool]$Incomplete = $false,
         [Parameter()][int]$PreliminaryUsersSkipped = 0,
-        [Parameter()][int]$FullComplianceFailures = 0,
-        [Parameter()][bool]$PrivilegeDeniedStoppedFullFetch = $false,
         [Parameter()][int]$RecordMetadataDecryptFailures = 0,
         [Parameter()][datetime]$BuiltAt = (Get-Date)
     )
@@ -35,8 +33,6 @@ function Set-KeeperComplianceLastSnapshotStatus {
         FromCache = $FromCache
         Incomplete = $Incomplete
         PreliminaryUsersSkipped = $PreliminaryUsersSkipped
-        FullComplianceFailures = $FullComplianceFailures
-        PrivilegeDeniedStoppedFullFetch = $PrivilegeDeniedStoppedFullFetch
         RecordMetadataDecryptFailures = $RecordMetadataDecryptFailures
         BuiltAt = $BuiltAt
     }

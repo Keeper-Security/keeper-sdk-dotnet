@@ -659,7 +659,7 @@ namespace KeeperSecurity.Enterprise.ReportingPlugin
                 };
                 var response = await auth.ExecuteAuthCommand<GetAuditEventReportsCommand, GetAuditEventReportsResponse>(command);
                 AuditLogExtensions.EnsureAuditReportSuccess(response, "Audit report request");
-                var rows = response?.Events ?? new List<Dictionary<string, object>>();
+                var rows = response.Events ?? new List<Dictionary<string, object>>();
 
                 // If the endpoint filled a page, defer its oldest timestamp group to the
                 // following page. This prevents splitting events with the same second.

@@ -497,23 +497,19 @@ function Assert-KeeperEnterpriseReportPrivilege {
     $data = $Enterprise.enterpriseData
     $roles = $Enterprise.roleData
     $username = [string]$Enterprise.loader.Auth.Username
-    if (-not $data -or -not $roles -or [string]::IsNullOrWhiteSpace($username)) {
+    if (-not $data -or -not $roles) {
         throw "Access denied: the $Privilege privilege is required."
+    }
+    if ([string]::IsNullOrWhiteSpace($username)) {
+        throw 'Access denied: unable to resolve the current enterprise user.'
     }
     $user = $null
     if (-not $data.TryGetUserByEmail($username, [ref]$user) -or -not $user) {
+        throw 'Access denied: unable to resolve the current enterprise user.'
+    }
+    if (-not [KeeperSecurity.Enterprise.RoleDataExtensions]::HasPrivilege($roles, $data, $username, $Privilege)) {
         throw "Access denied: the $Privilege privilege is required."
     }
-    $roleIds = [System.Collections.Generic.HashSet[long]]::new()
-    foreach ($id in @($roles.GetRolesForUser([long]$user.Id))) { [void]$roleIds.Add([long]$id) }
-    foreach ($node in @($roles.GetManagedNodes())) {
-        if ($null -eq $node -or -not $roleIds.Contains([long]$node.RoleId)) { continue }
-        foreach ($grant in @($roles.GetPrivilegesForRoleAndNode($node.RoleId, $node.ManagedNodeId))) {
-            if ($null -ne $grant -and [string]::Equals($grant.PrivilegeType, $Privilege,
-                    [System.StringComparison]::OrdinalIgnoreCase)) { return }
-        }
-    }
-    throw "Access denied: the $Privilege privilege is required."
 }
 
 function Assert-KeeperAuditComplianceAccess {
@@ -840,14 +836,22 @@ function Get-KeeperAuditReport {
         Write-Error "Limit must be greater than 0." -ErrorAction Stop
     }
 
+    $canUseCompliance = $true
+    try {
+        Assert-KeeperAuditComplianceAccess -Enterprise $enterprise
+    }
+    catch {
+        $canUseCompliance = $false
+        Write-Verbose "Compliance enrichment is unavailable; using the direct audit API. $($_.Exception.Message)"
+    }
+
     # Use ReportingPlugin from SDK (consolidates all API calls to one place)
+    if ($canUseCompliance) {
     try {
         if ($ReportType -ne 'raw' -or $Order -eq 'asc' -or
             ($Columns -and $Columns.Count -gt 0) -or ($Aggregate -and $Aggregate.Count -gt 0)) {
             throw "Using the legacy audit reporter for non-default report shape."
         }
-
-        Assert-KeeperAuditComplianceAccess -Enterprise $enterprise
 
         Write-Host ""
         Write-Host "Starting audit-report with compliance context" -ForegroundColor White
@@ -1050,13 +1054,18 @@ function Get-KeeperAuditReport {
         if ($_.Exception.Message -like 'Using the legacy audit reporter for non-default report shape*') {
             Write-Verbose "Using the direct audit API for the requested report shape."
         }
-        elseif ($_.Exception.Message -like '*RUN_COMPLIANCE_REPORTS privilege*' -or
-                $_.Exception.Message -like '*compliance_report add-on*') {
-            Write-Verbose "Compliance enrichment is unavailable; using the direct audit API."
-        }
         else {
-            throw "Audit report request failed: $($_.Exception.Message)"
+            $apiError = $_.Exception
+            if ($apiError -isnot [KeeperSecurity.Authentication.KeeperApiException]) {
+                $apiError = $apiError.InnerException
+            }
+            if ($apiError -is [KeeperSecurity.Authentication.KeeperApiException] -and
+                $apiError.Code -ieq 'access_denied') {
+                throw $_
+            }
+            Write-Warning "Compliance-enabled audit reporting could not be used: $($_.Exception.Message). Falling back to direct audit API calls."
         }
+    }
     }
 
     function TryParseUtcDate([string] $text, [ref] $epochInSec) {
@@ -1350,7 +1359,7 @@ function Get-KeeperAuditReport {
             $dimRs = [KeeperSecurity.Commands.GetAuditEventDimensionsResponse]$dimResponse
             [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($dimRs, 'audit-report dimensions')
         } catch {
-            Write-Error "Failed to retrieve audit dimensions: $($_.Exception.Message)" -ErrorAction Stop
+            throw
         }
 
         $dims = $dimRs.Dimensions
@@ -1441,7 +1450,7 @@ function Get-KeeperAuditReport {
         $rs = [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse]$response
         [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($rs, 'audit-report')
     } catch {
-        Write-Error "Failed to retrieve audit report: $($_.Exception.Message)" -ErrorAction Stop
+        throw
     }
 
     if (-not $rs.Events -or $rs.Events.Count -eq 0) {
@@ -1746,10 +1755,15 @@ function Export-KeeperAuditLog {
     try {
         [Enterprise]$enterprise = getEnterprise
         $auth = $enterprise.loader.Auth
-        [KeeperSecurity.Enterprise.AuditLogExtensions]::ValidateAuditReportAccess($auth).GetAwaiter().GetResult()
     }
     catch {
         Write-Error "Failed to load Keeper context: $($_.Exception.Message)" -ErrorAction Stop
+    }
+    try {
+        [KeeperSecurity.Enterprise.AuditLogExtensions]::ValidateAuditReportAccess($auth).GetAwaiter().GetResult()
+    }
+    catch {
+        Write-Error "Audit log access check failed: $($_.Exception.Message)" -ErrorAction Stop
     }
 
     function getDefaultRecordTitle([string] $exportTarget) {
@@ -2428,7 +2442,7 @@ function Export-KeeperAuditLog {
             }
         }
         catch {
-            throw "Audit log request failed: $($_.Exception.Message)"
+            throw
         }
 
         if ($totalEvents -eq 0) {
@@ -2463,19 +2477,16 @@ function Export-KeeperAuditLog {
             default { 1000 }
         }
 
+        $pagingError = $null
+        try {
         while (-not $finished) {
             if ($currentEventTime -gt 0) {
                 $createdFilter.Min = $currentEventTime
             }
 
-            try {
-                $response = $auth.ExecuteAuthCommand($rq, [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse], $true).GetAwaiter().GetResult()
-                $rs = [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse]$response
-                [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($rs, 'audit-log events')
-            }
-            catch {
-                throw "Audit log request failed: $($_.Exception.Message)"
-            }
+            $response = $auth.ExecuteAuthCommand($rq, [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse], $true).GetAwaiter().GetResult()
+            $rs = [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse]$response
+            [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($rs, 'audit-log events')
 
             if ($rs.Events -and $rs.Events.Count -gt 0) {
                 $auditEvents = $rs.Events
@@ -2553,10 +2564,16 @@ function Export-KeeperAuditLog {
                 }
             }
         }
+        }
+        catch {
+            $runSucceeded = $false
+            $pagingError = $_
+        }
+        finally {
+            Write-Progress -Activity 'Exporting audit events' -Completed
+        }
 
-        Write-Progress -Activity 'Exporting audit events' -Completed
-
-        if ($Target -eq 'json' -and $numExported -gt 0) {
+        if ($runSucceeded -and $Target -eq 'json' -and $numExported -gt 0) {
             try {
                 $utf8 = [System.Text.UTF8Encoding]::new($false)
                 $jsonLines = $jsonEvents | ForEach-Object { $_ | ConvertTo-Json -Depth 5 -Compress }
@@ -2601,6 +2618,7 @@ function Export-KeeperAuditLog {
             Target        = $Target
             Success       = $runSucceeded
         }
+        if ($pagingError) { throw $pagingError }
         return [PSCustomObject]$result
     }
     finally {

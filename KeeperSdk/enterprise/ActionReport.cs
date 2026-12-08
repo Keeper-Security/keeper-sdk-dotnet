@@ -499,7 +499,7 @@ namespace KeeperSecurity.Enterprise
                 {
                     var response = await auth.ExecuteAuthCommand<ActionAuditReportCommand, ActionAuditReportResponse>(command);
                     AuditLogExtensions.EnsureAuditReportSuccess(response, "Action report audit request");
-                    var events = response?.Rows ?? new List<Dictionary<string, object>>();
+                    var events = response.Rows ?? new List<Dictionary<string, object>>();
 
                     foreach (var evt in events)
                     {

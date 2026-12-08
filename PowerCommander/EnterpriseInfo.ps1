@@ -910,7 +910,7 @@ function Get-KeeperUserReport {
                     }
                 }
             } catch {
-                throw "User report audit request failed: $($_.Exception.Message)"
+                throw
             }
         }
     }
