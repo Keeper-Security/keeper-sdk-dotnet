@@ -20,7 +20,7 @@ namespace Commander.PAM
     // Commander entry point for pam-rotation (list, info, edit, script subcommands).
     internal class PamRotationCommand : PamCommandBase
     {
-        public PamRotationCommand(IEnterpriseContext context) : base(context)
+        public PamRotationCommand(IPamContext context) : base(context)
         {
         }
 
@@ -78,8 +78,8 @@ namespace Commander.PAM
                 return;
             }
 
-            var vault = Context.GetVault();
-            var auth = Context.Enterprise.Auth;
+            var vault = Context.Vault;
+            var auth = Context.Auth;
             var schedulesResponse = await RouterUtils.GetRotationSchedulesAsync(auth);
             var schedules = schedulesResponse?.Schedules?.ToList() ?? new List<PamProto.PAMRotationSchedule>();
 
@@ -179,7 +179,7 @@ namespace Commander.PAM
                 return;
             }
 
-            var vault = Context.GetVault();
+            var vault = Context.Vault;
             if (vault == null)
             {
                 Console.WriteLine("Vault is not available.");
@@ -193,7 +193,7 @@ namespace Commander.PAM
                 return;
             }
 
-            var rotationInfo = await RotationUtils.GetRotationInfoAsync(Context.Enterprise.Auth, record.Uid);
+            var rotationInfo = await RotationUtils.GetRotationInfoAsync(Context.Auth, record.Uid);
             var statusName = rotationInfo.Status.ToString();
             var isReady = rotationInfo.Status == RouterProto.RouterRotationStatus.RrsOnline;
             var configUid = rotationInfo.ConfigurationUid?.ToByteArray().Base64UrlEncode() ?? "";
@@ -229,7 +229,7 @@ namespace Commander.PAM
 
             string scheduleType = null;
             string scheduleData = null;
-            var schedulesResponse = await RouterUtils.GetRotationSchedulesAsync(Context.Enterprise.Auth);
+            var schedulesResponse = await RouterUtils.GetRotationSchedulesAsync(Context.Auth);
             var schedule = schedulesResponse?.Schedules?
                 .FirstOrDefault(x => x.RecordUid?.ToByteArray().Base64UrlEncode() == record.Uid);
             if (schedule != null)
@@ -358,7 +358,7 @@ namespace Commander.PAM
                 return;
             }
 
-            var vault = Context.GetVault();
+            var vault = Context.Vault;
             if (vault == null)
             {
                 throw new VaultException("Vault is not available. Rotation edit requires a connected vault session.");
@@ -371,13 +371,19 @@ namespace Commander.PAM
             }
 
             var pathContext = Context is ConnectedContext connected ? connected._vaultContext : null;
-            var service = new PamRotationEditService(Context.Enterprise.Auth, vault, pathContext);
+            var service = new PamRotationEditService(Context.Auth, vault, pathContext);
             await service.ExecuteAsync(options);
         }
 
         private async Task ExecuteScriptAsync(PamRotationOptions options)
         {
             var scriptCommand = ResolveScriptSubcommand(options);
+            if (scriptCommand != "list" && scriptCommand != "l")
+            {
+                PamEnforcement.EnsureAllowed(Context.Auth, PamEnforcement.AllowConfigureRotationSettings,
+                    "Configuring rotation settings is not allowed");
+            }
+
             switch (scriptCommand)
             {
                 case "list":
@@ -419,7 +425,7 @@ namespace Commander.PAM
                 return;
             }
 
-            var vault = Context.GetVault();
+            var vault = Context.Vault;
             if (vault == null)
             {
                 Console.WriteLine("Vault is not available.");
@@ -497,7 +503,7 @@ namespace Commander.PAM
                 return;
             }
 
-            var vault = Context.GetVault();
+            var vault = Context.Vault;
             if (vault == null)
             {
                 Console.WriteLine("Vault is not available.");
@@ -599,7 +605,7 @@ namespace Commander.PAM
                 return;
             }
 
-            var vault = Context.GetVault();
+            var vault = Context.Vault;
             if (vault == null)
             {
                 Console.WriteLine("Vault is not available.");
@@ -839,7 +845,7 @@ namespace Commander.PAM
 
         private void ListScripts(PamRotationOptions options)
         {
-            var vault = Context.GetVault();
+            var vault = Context.Vault;
             if (vault == null)
             {
                 Console.WriteLine("Vault is not available.");

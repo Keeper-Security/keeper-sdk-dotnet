@@ -112,7 +112,7 @@ function Invoke-KeeperPamLaunch {
     $vault = getVault
     $plugin = ensurePamPlugin
     if (-not $plugin) {
-        Write-Error -Message 'PAM plugin is not available. Enterprise admin access is required.' -ErrorAction Stop
+        Write-Error -Message 'PAM plugin is not available.' -ErrorAction Stop
     }
 
     $options = New-Object KeeperSecurity.Plugins.PAM.PamLaunchOptions

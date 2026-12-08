@@ -7,7 +7,7 @@ namespace Commander.PAM
 {
     internal class PamSyncDownCommand : PamCommandBase
     {
-        public PamSyncDownCommand(IEnterpriseContext context) : base(context)
+        public PamSyncDownCommand(IPamContext context) : base(context)
         {
         }
 

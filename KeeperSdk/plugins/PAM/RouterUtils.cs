@@ -55,6 +55,9 @@ namespace KeeperSecurity.Plugins.PAM
         throw new ArgumentNullException(nameof(request));
       }
 
+      PamEnforcement.EnsureAllowed(auth, PamEnforcement.AllowConfigureRotationSettings,
+        "Configuring rotation settings is not allowed");
+
       if (auth.Endpoint is not KeeperEndpoint keeperEndpoint)
       {
         throw new InvalidOperationException("Endpoint must be KeeperEndpoint to use SetRecordRotationAsync");

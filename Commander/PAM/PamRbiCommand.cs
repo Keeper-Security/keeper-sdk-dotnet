@@ -15,7 +15,7 @@ namespace Commander.PAM
     /// </summary>
     internal class PamRbiCommand : PamCommandBase
     {
-        public PamRbiCommand(IEnterpriseContext context) : base(context)
+        public PamRbiCommand(IPamContext context) : base(context)
         {
         }
 
@@ -60,7 +60,7 @@ namespace Commander.PAM
 
         private async Task EditAsync(PamRbiOptions options)
         {
-            var vault = Context.GetVault();
+            var vault = Context.Vault;
             if (vault == null)
             {
                 throw new VaultException("Vault is not available.");

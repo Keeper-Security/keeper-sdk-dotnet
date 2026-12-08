@@ -30,6 +30,13 @@ namespace KeeperSecurity.Plugins.PAM
       return response?.Controllers?.ToList() ?? new List<PamProto.PAMController>();
     }
 
+    /// <summary>
+    /// Throws when the role enforcement "Can create, deploy, and manage Keeper Gateways"
+    /// (<c>allow_pam_gateway</c>) is not granted.
+    /// </summary>
+    public static void EnsureGatewayManagementAllowed(IAuthentication auth)
+      => PamEnforcement.EnsureAllowed(auth, PamEnforcement.AllowPamGateway, "Gateway management is not allowed");
+
     public static async Task<string> CreateGatewayAsync(
       VaultOnline vault,
       string gatewayName,
@@ -51,6 +58,8 @@ namespace KeeperSecurity.Plugins.PAM
       {
         throw new ArgumentException("KSM application UID is required", nameof(ksmAppUid));
       }
+
+      EnsureGatewayManagementAllowed(vault.Auth);
 
       var result = await vault.AddSecretManagerClient(
         ksmAppUid,
@@ -98,6 +107,8 @@ namespace KeeperSecurity.Plugins.PAM
 
     public static async Task RemoveGatewayAsync(IAuthentication auth, string gatewayUid)
     {
+      EnsureGatewayManagementAllowed(auth);
+
       var uidBytes = DecodeGatewayUid(gatewayUid);
       var request = new PamProto.PAMGenericUidRequest
       {
@@ -124,6 +135,8 @@ namespace KeeperSecurity.Plugins.PAM
         throw new ArgumentOutOfRangeException(nameof(maxInstanceCount), "Max instances must be at least 1");
       }
 
+      EnsureGatewayManagementAllowed(auth);
+
       var request = new PamProto.PAMSetMaxInstanceCountRequest
       {
         ControllerUid = ByteString.CopyFrom(DecodeGatewayUid(gatewayUid)),
@@ -143,6 +156,8 @@ namespace KeeperSecurity.Plugins.PAM
       {
         throw new ArgumentException("Gateway name is required", nameof(gatewayName));
       }
+
+      EnsureGatewayManagementAllowed(auth);
 
       var request = new PamProto.PAMController
       {

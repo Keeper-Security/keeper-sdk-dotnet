@@ -81,10 +81,10 @@ function script:invokePamGatewayMutation {
         & $Action
     }
     catch [KeeperSecurity.Plugins.PAM.PamException] {
-        throw
+        Write-Error -Message (getPamErrorMessage -ErrorRecord $_) -ErrorAction Stop
     }
     catch {
-        throw (New-Object KeeperSecurity.Plugins.PAM.PamGatewayException("$FailureMessage $($_.Exception.Message)", $_.Exception))
+        Write-Error -Message "$FailureMessage $(getPamErrorMessage -ErrorRecord $_)" -ErrorAction Stop
     }
 
     [void](syncPamPlugin -Plugin $Plugin -Reload $false -ThrowOnError $false)
@@ -300,7 +300,7 @@ function Get-KeeperPamGatewayList {
 
     $plugin = ensurePamPlugin
     if (-not $plugin) {
-        Write-Error -Message "PAM plugin is not available. Enterprise admin access is required." -ErrorAction Stop
+        Write-Error -Message "PAM plugin is not available." -ErrorAction Stop
     }
 
     $vault = getVault
@@ -473,7 +473,7 @@ function New-KeeperPamGateway {
 
     $plugin = ensurePamPlugin
     if (-not $plugin) {
-        Write-Error -Message "PAM plugin is not available. Enterprise admin access is required." -ErrorAction Stop
+        Write-Error -Message "PAM plugin is not available." -ErrorAction Stop
     }
 
     $vault = getVault
@@ -523,7 +523,7 @@ function New-KeeperPamGateway {
         ).GetAwaiter().GetResult()
     }
     catch [KeeperSecurity.Plugins.PAM.PamException] {
-        Write-Error -Message "Failed to create gateway: $($_.Exception.Message)" -ErrorAction Stop
+        Write-Error -Message "Failed to create gateway: $(getPamErrorMessage -ErrorRecord $_)" -ErrorAction Stop
     }
 
     [void](syncPamPlugin -Plugin $plugin -Reload $false -ThrowOnError $false)
@@ -583,7 +583,7 @@ function Set-KeeperPamGateway {
 
     $plugin = ensurePamPlugin
     if (-not $plugin) {
-        Write-Error -Message "PAM plugin is not available. Enterprise admin access is required." -ErrorAction Stop
+        Write-Error -Message "PAM plugin is not available." -ErrorAction Stop
     }
 
     if ([string]::IsNullOrWhiteSpace($Gateway)) {
@@ -600,6 +600,7 @@ function Set-KeeperPamGateway {
         Write-Error -Message $_.Exception.Message -ErrorAction Stop
     }
 
+    $auth = getPamAuth
     $hasName = -not [string]::IsNullOrWhiteSpace($Name)
     $hasNodeId = -not [string]::IsNullOrWhiteSpace($NodeId)
     if (-not $hasName -and -not $hasNodeId) {
@@ -608,6 +609,9 @@ function Set-KeeperPamGateway {
 
     $resolvedNodeId = $controller.NodeId
     if ($hasNodeId) {
+        if (-not $auth.AuthContext.IsEnterpriseAdmin) {
+            Write-Error -Message '-NodeId requires enterprise admin access.' -ErrorAction Stop
+        }
         try {
             $node = resolveSingleNode $NodeId.Trim()
             $resolvedNodeId = $node.Id
@@ -618,7 +622,6 @@ function Set-KeeperPamGateway {
     }
 
     $gatewayName = if ($hasName) { $Name.Trim() } else { $controller.ControllerName }
-    $auth = getPamEnterpriseAuth
 
     invokePamGatewayMutation -Plugin $plugin -FailureMessage 'Failed to edit gateway:' -Action {
         [KeeperSecurity.Plugins.PAM.GatewayUtils]::EditGatewayAsync(
@@ -652,7 +655,7 @@ function Remove-KeeperPamGateway {
 
     $plugin = ensurePamPlugin
     if (-not $plugin) {
-        Write-Error -Message "PAM plugin is not available. Enterprise admin access is required." -ErrorAction Stop
+        Write-Error -Message "PAM plugin is not available." -ErrorAction Stop
     }
 
     if ([string]::IsNullOrWhiteSpace($Gateway)) {
@@ -669,7 +672,7 @@ function Remove-KeeperPamGateway {
         Write-Error -Message $_.Exception.Message -ErrorAction Stop
     }
 
-    $auth = getPamEnterpriseAuth
+    $auth = getPamAuth
     $gatewayName = $controller.ControllerName
 
     invokePamGatewayMutation -Plugin $plugin -FailureMessage 'Failed to remove gateway:' -Action {
@@ -709,7 +712,7 @@ function Set-KeeperPamGatewayMaxInstances {
 
     $plugin = ensurePamPlugin
     if (-not $plugin) {
-        Write-Error -Message "PAM plugin is not available. Enterprise admin access is required." -ErrorAction Stop
+        Write-Error -Message "PAM plugin is not available." -ErrorAction Stop
     }
 
     if ([string]::IsNullOrWhiteSpace($Gateway)) {
@@ -730,7 +733,7 @@ function Set-KeeperPamGatewayMaxInstances {
         Write-Error -Message $_.Exception.Message -ErrorAction Stop
     }
 
-    $auth = getPamEnterpriseAuth
+    $auth = getPamAuth
 
     try {
         invokePamGatewayMutation -Plugin $plugin -FailureMessage 'Failed to set max instances:' -Action {

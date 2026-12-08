@@ -10,10 +10,10 @@ namespace Commander.PAM
 {
   internal abstract class PamCommandBase
   {
-    protected IEnterpriseContext Context { get; }
+    protected IPamContext Context { get; }
     protected IPamPlugin Plugin { get; private set; }
 
-    protected PamCommandBase(IEnterpriseContext context)
+    protected PamCommandBase(IPamContext context)
     {
       Context = context ?? throw new ArgumentNullException(nameof(context));
     }
@@ -23,7 +23,7 @@ namespace Commander.PAM
       Plugin = Context.GetPamPlugin();
       if (Plugin == null)
       {
-        Console.WriteLine("PAM plugin is not available. Enterprise admin access is required.");
+        Console.WriteLine("PAM plugin is not available.");
         return false;
       }
 
