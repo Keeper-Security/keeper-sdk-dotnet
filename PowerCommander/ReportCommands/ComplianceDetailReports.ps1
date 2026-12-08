@@ -185,7 +185,7 @@ function Get-KeeperRecordAccessAuditEventsForUser {
             [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($rs, "record-access audit request for $UserEmail")
         }
         catch {
-            throw "Record-access audit request failed for ${UserEmail}: $($_.Exception.Message)"
+            throw
         }
 
         $events = if ($rs -and $rs.Events) {

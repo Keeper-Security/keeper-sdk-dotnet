@@ -76,17 +76,7 @@ namespace Commander
                 string.IsNullOrWhiteSpace(privilege)) return false;
 
             var username = context.Enterprise?.Auth?.Username;
-            if (string.IsNullOrWhiteSpace(username) ||
-                !context.EnterpriseData.TryGetUserByEmail(username, out var user)) return false;
-
-            var roles = new HashSet<long>(context.RoleManagement.GetRolesForUser(user.Id) ?? Enumerable.Empty<long>());
-            if (roles.Count == 0) return false;
-            return (context.RoleManagement.GetManagedNodes() ?? Enumerable.Empty<ManagedNode>())
-                .Where(node => node != null && roles.Contains(node.RoleId))
-                .SelectMany(node => context.RoleManagement.GetPrivilegesForRoleAndNode(node.RoleId, node.ManagedNodeId)
-                    ?? Enumerable.Empty<RolePrivilege>())
-                .Any(grant => grant != null && string.Equals(grant.PrivilegeType, privilege,
-                    StringComparison.OrdinalIgnoreCase));
+            return context.RoleManagement.HasPrivilege(context.EnterpriseData, username, privilege);
         }
 
         internal static bool RequireEnterprisePrivilege(this IEnterpriseContext context, string privilege)
@@ -3928,6 +3918,7 @@ namespace Commander
         /// </summary>
         private static bool IsComplianceReportingEnabled(this IEnterpriseContext context)
         {
+            if (context is McEnterpriseContext) return false;
             if (context?.EnterpriseData == null || !context.HasEnterprisePrivilege("RUN_COMPLIANCE_REPORTS")) return false;
 
             var license = context.EnterpriseData.EnterpriseLicense;

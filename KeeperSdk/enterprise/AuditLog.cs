@@ -390,15 +390,21 @@ namespace KeeperSecurity
         /// </summary>
         public static class AuditLogExtensions
         {
+            /// <summary>
+            /// Throws when an audit report response did not succeed.
+            /// </summary>
             public static void EnsureAuditReportSuccess(KeeperApiResponse response, string operation)
             {
                 if (response?.IsSuccess == true) return;
                 var detail = !string.IsNullOrWhiteSpace(response?.message)
                     ? response.message
                     : !string.IsNullOrWhiteSpace(response?.resultCode) ? response.resultCode : "no response";
-                throw new InvalidOperationException($"{operation} failed: {detail}");
+                throw new KeeperApiException(response?.resultCode ?? "no_response", $"{operation} failed: {detail}");
             }
 
+            /// <summary>
+            /// Checks audit report access with a bounded enterprise request.
+            /// </summary>
             public static async Task ValidateAuditReportAccess(this IAuthentication auth)
             {
                 var request = new GetAuditEventReportsCommand
@@ -596,8 +602,9 @@ namespace KeeperSecurity
                 try
                 {
                     rs = await auth.ExecuteAuthCommand<GetAuditEventReportsCommand, GetAuditEventReportsResponse>(rq);
+                    EnsureAuditReportSuccess(rs, "User report audit request");
                 }
-                catch (KeeperApiException)
+                catch (KeeperApiException ex) when (string.Equals(ex.Code, "access_denied", StringComparison.OrdinalIgnoreCase))
                 {
                     throw;
                 }
@@ -611,7 +618,6 @@ namespace KeeperSecurity
                     return;
                 }
 
-                EnsureAuditReportSuccess(rs, "User report audit request");
                 var events = rs.Events;
                 if (events == null) return;
 

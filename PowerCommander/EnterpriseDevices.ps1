@@ -813,6 +813,6 @@ function Get-TrustedIpDevices {
         return $trustedDevices.ToArray()
     }
     catch {
-        throw "Failed to filter devices by trusted IP: $($_.Exception.Message)"
+        throw
     }
 }

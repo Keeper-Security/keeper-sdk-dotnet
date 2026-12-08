@@ -127,7 +127,7 @@ function Script:Get-ShareReportAuditEvents {
         [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($rs, 'share-report audit request')
     }
     catch {
-        throw "Share report audit request failed: $($_.Exception.Message)"
+        throw
     }
 
     if (-not $rs.Events -or $rs.Events.Count -eq 0) {

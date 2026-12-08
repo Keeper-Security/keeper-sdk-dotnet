@@ -486,7 +486,7 @@ function Get-KeeperComplianceSnapshot {
                 )
             }
             catch {
-                throw "Full compliance request failed: $($_.Exception.Message)"
+                throw
             }
 
             $anonymousSeed = Update-KeeperComplianceAnonymousUsers -Response $response -AnonymousSeed $anonymousSeed
