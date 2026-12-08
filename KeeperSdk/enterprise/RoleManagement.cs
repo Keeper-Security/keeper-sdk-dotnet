@@ -164,8 +164,8 @@ namespace KeeperSecurity.Enterprise
         /// <summary>
         /// Gets or sets the enterprise data used for client-side authorization checks
         /// (current user, node hierarchy) when modifying role privileges and enforcements.
-        /// Falls back to <see cref="EnterpriseData"/>. When neither is set the checks are skipped
-        /// and only the server enforces authorization.
+        /// Falls back to <see cref="EnterpriseData"/>. Sensitive privilege and enforcement
+        /// changes are denied when neither source is available.
         /// This is a separate property so that setting it does not change <see cref="RoleManagedNodeAdd"/> behavior.
         /// </summary>
         public IEnterpriseData AuthorizationData { get; set; }
@@ -210,7 +210,6 @@ namespace KeeperSecurity.Enterprise
         private void EnsureCallerMayModifyPrivileges(EnterpriseRole role, EnterpriseNode node, IEnumerable<RoleManagedNodePrivilege> privileges, bool isAdd)
         {
             var data = GetAuthorizationData();
-            if (data == null) return;
 
             var current = new HashSet<string>(
                 GetPrivilegesForRoleAndNode(role.Id, node.Id).Select(x => x.PrivilegeType),
@@ -221,6 +220,16 @@ namespace KeeperSecurity.Enterprise
                 .Distinct()
                 .ToArray();
             if (restricted.Length == 0) return;
+
+            // Commander only runs enterprise-role after loading enterprise data. Keep the
+            // same fail-closed behavior for SDK callers that have not supplied that context;
+            // otherwise a RoleData instance with no AuthorizationData would silently bypass
+            // this client-side check.
+            if (data == null)
+            {
+                throw new KeeperApiException("access_denied",
+                    "Cannot authorize this privilege change: enterprise authorization data is unavailable.");
+            }
 
             // Fails closed: an unresolvable current user holds no privileges.
             var held = GetCallerEffectivePrivileges(data, node.Id);
@@ -240,7 +249,11 @@ namespace KeeperSecurity.Enterprise
             if (!enforcements.Contains(RoleEnforcementPolicies.REQUIRE_ACCOUNT_SHARE)) return;
 
             var data = GetAuthorizationData();
-            if (data == null) return;
+            if (data == null)
+            {
+                throw new KeeperApiException("access_denied",
+                    "Cannot authorize enforcement 'require_account_share': enterprise authorization data is unavailable.");
+            }
 
             // Only enterprise root administrators may point the account-transfer policy at a role.
             // a root admin has a role that manages the root node with cascade.
@@ -346,23 +359,48 @@ namespace KeeperSecurity.Enterprise
             if (user == null) throw new ArgumentNullException(nameof(user));
 
             await Enterprise.Auth.LoadUsersKeys(Enumerable.Repeat(user.Email, 1));
-            if (!Enterprise.Auth.TryGetUserKeys(user.Email, out var keys))
+            if (!Enterprise.Auth.TryGetUserKeys(user.Email, out var keys) || keys == null)
             {
                 throw new System.Exception($"User ${user.Email}: public key is not available");
             }
-            var publicKey = CryptoUtils.LoadRsaPublicKey(keys.RsaPublicKey);
+
+            var authContext = Enterprise.Auth.AuthContext;
+            var useEcKey = authContext.ForbidKeyType2;
+            if (useEcKey && (keys.EcPublicKey == null || keys.EcPublicKey.Length == 0))
+            {
+                throw new System.Exception($"User {user.Email} does not have a compatible ECC public key");
+            }
+            if (!useEcKey && (keys.RsaPublicKey == null || keys.RsaPublicKey.Length == 0))
+            {
+                throw new System.Exception($"User {user.Email} does not have a compatible RSA public key");
+            }
+
+            Func<byte[], string> encryptForUser;
+            var treeKeyType = "encrypted_by_public_key";
+            if (useEcKey)
+            {
+                var publicKey = CryptoUtils.LoadEcPublicKey(keys.EcPublicKey);
+                encryptForUser = data => CryptoUtils.EncryptEc(data, publicKey).Base64UrlEncode();
+                treeKeyType = "encrypted_by_public_key_ecc";
+            }
+            else
+            {
+                var publicKey = CryptoUtils.LoadRsaPublicKey(keys.RsaPublicKey);
+                encryptForUser = data => CryptoUtils.EncryptRsa(data, publicKey).Base64UrlEncode();
+            }
+
             var rq = new RoleUserAddCommand
             {
                 RoleId = role.Id,
                 EnterpriseUserId = user.Id,
-                TreeKey = CryptoUtils.EncryptRsa(Enterprise.TreeKey, publicKey).Base64UrlEncode(),
-                TreeKeyType = "encrypted_by_public_key",
+                TreeKey = encryptForUser(Enterprise.TreeKey),
+                TreeKeyType = treeKeyType,
             };
             var roleKey = await GetRoleKey(role.Id);
             if (roleKey != null)
             {
-                rq.RoleAdminKey = CryptoUtils.EncryptRsa(roleKey, publicKey).Base64UrlEncode();
-                rq.RoleAdminKeyType = "encrypted_by_public_key";
+                rq.RoleAdminKey = encryptForUser(roleKey);
+                rq.RoleAdminKeyType = rq.TreeKeyType;
             }
             await Enterprise.Auth.ExecuteAuthCommand(rq);
             await Enterprise.Load();

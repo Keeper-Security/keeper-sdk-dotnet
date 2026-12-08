@@ -1584,6 +1584,72 @@ namespace Commander
 
             return enforcementDict;
         }
+
+        private static bool ResolveAccountShareEnforcementRole(
+            RoleData roleData,
+            IDictionary<RoleEnforcementPolicies, string> enforcements,
+            out string errorMessage)
+        {
+            errorMessage = null;
+            if (!enforcements.TryGetValue(RoleEnforcementPolicies.REQUIRE_ACCOUNT_SHARE, out var value))
+            {
+                return true;
+            }
+
+            if (bool.TryParse(value, out _))
+            {
+                errorMessage = "REQUIRE_ACCOUNT_SHARE requires a managed admin role name or ID, not a boolean.";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                errorMessage = "REQUIRE_ACCOUNT_SHARE requires a managed admin role name or ID.";
+                return false;
+            }
+
+            var matchingRoles = roleData.Roles
+                .Where(r => r.Id.ToString() == value.Trim() ||
+                            string.Equals(r.DisplayName, value.Trim(), StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            if (matchingRoles.Length == 0)
+            {
+                errorMessage = $"REQUIRE_ACCOUNT_SHARE target role \"{value}\" was not found.";
+                return false;
+            }
+
+            var managedRoleIds = new HashSet<long>(roleData.GetManagedNodes().Select(x => x.RoleId));
+            matchingRoles = matchingRoles.Where(r => managedRoleIds.Contains(r.Id)).ToArray();
+            if (matchingRoles.Length == 0)
+            {
+                errorMessage = $"REQUIRE_ACCOUNT_SHARE target role \"{value}\" is not an admin role.";
+                return false;
+            }
+
+            if (matchingRoles.Length > 1)
+            {
+                errorMessage = $"More than one admin role matches \"{value}\". Use the role ID.";
+                return false;
+            }
+
+            var targetRole = matchingRoles[0];
+            var hasTransferAccount = roleData.GetManagedNodes()
+                .Where(x => x.RoleId == targetRole.Id)
+                .SelectMany(x => roleData.GetPrivilegesForRoleAndNode(targetRole.Id, x.ManagedNodeId))
+                .Any(x => string.Equals(
+                    x.PrivilegeType,
+                    RoleManagedNodePrivilege.TRANSFER_ACCOUNT.ToString(),
+                    StringComparison.OrdinalIgnoreCase));
+            if (!hasTransferAccount)
+            {
+                errorMessage = $"REQUIRE_ACCOUNT_SHARE target role \"{targetRole.DisplayName}\" does not have the TRANSFER_ACCOUNT privilege.";
+                return false;
+            }
+
+            // The API expects the target role ID, not its display name.
+            enforcements[RoleEnforcementPolicies.REQUIRE_ACCOUNT_SHARE] = targetRole.Id.ToString();
+            return true;
+        }
         
         private static void PrintPrivilegeBatchResponses(
             IList<KeeperApiResponse> responses,
@@ -2185,6 +2251,13 @@ namespace Commander
                     return;
                 }
 
+                if (arguments.Command != CMD_REMOVE_ENFORCEMENTS &&
+                    !ResolveAccountShareEnforcementRole(roleData, enforcementDict, out var accountShareError))
+                {
+                    Console.WriteLine(accountShareError);
+                    return;
+                }
+
                 try
                 {
                     switch (arguments.Command)
@@ -2261,6 +2334,7 @@ namespace Commander
                 }
 
                 var isAdd = string.Equals(arguments.Command, "add-members");
+                var isManagedRole = roleData.GetManagedNodes().Any(x => x.RoleId == role.Id);
                 Console.WriteLine($"{(isAdd ? "Addding members to" : string.Equals(arguments.Command, "add-users-to-admin-role") ? "Adding users to admin role" : "Removing members from")} role \"{role.DisplayName}\"");
                 foreach (var user in users.Values) {
                     try
@@ -2268,7 +2342,22 @@ namespace Commander
                         Console.Write($"User: \"{user.Email}\" : ");
                         if (isAdd)
                         {
-                            await roleData.AddUserToRole(role, user);
+                            if (isManagedRole)
+                            {
+                                Console.Write($"Do you want to grant administrative privileges to {user.Email}? (y/N): ");
+                                var answer = Console.ReadLine();
+                                if (!string.Equals(answer?.Trim(), "y", StringComparison.OrdinalIgnoreCase) &&
+                                    !string.Equals(answer?.Trim(), "yes", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    Console.WriteLine("Skipped");
+                                    continue;
+                                }
+                                await roleData.AddUserToAdminRole(role, user);
+                            }
+                            else
+                            {
+                                await roleData.AddUserToRole(role, user);
+                            }
                         }
                         else if (string.Equals(arguments.Command, "add-users-to-admin-role"))
                         {

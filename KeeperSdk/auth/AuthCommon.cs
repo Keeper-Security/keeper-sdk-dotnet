@@ -849,7 +849,16 @@ namespace KeeperSecurity.Authentication
         {
             await LoadAccountSummary();
 
-            if (authContext.SessionTokenRestriction != 0)
+            var accountSettings = authContext.Settings;
+            var accountShareDeadline = accountSettings?.MustPerformAccountShareBy;
+            var hasPendingAccountShare = accountShareDeadline.HasValue &&
+                accountShareDeadline.Value > 0 &&
+                accountSettings.ShareAccountTo?.Length > 0;
+
+            // Commander checks account_summary settings for a pending transfer consent. Do
+            // the same here instead of relying exclusively on the ShareAccount session-token
+            // restriction, which is not present on every login flow.
+            if (authContext.SessionTokenRestriction != 0 || hasPendingAccountShare)
             {
                 var postUi = AuthCallback as IPostLoginTaskUI ?? PostLoginTaskUI;
                 if (postUi != null)
@@ -874,17 +883,25 @@ namespace KeeperSecurity.Authentication
                             }
                         }
 
-                        if ((authContext.SessionTokenRestriction & SessionTokenRestriction.ShareAccount) != 0)
+                        if ((authContext.SessionTokenRestriction & SessionTokenRestriction.ShareAccount) != 0 ||
+                            hasPendingAccountShare)
                         {
-                            //expired_account_transfer_description
-                            const string accountTransferDescription =
-                                "Your Keeper administrator has changed your account settings to enable the ability to transfer your vault records at a later date, " +
-                                "in accordance with company operating procedures and or policies." +
-                                "\nPlease acknowledge this change in account settings by clicking 'Accept' or contact your administrator to request an extension." +
-                                "\nDo you accept Account Transfer policy?";
+                            var accountTransferDescription =
+                                "Your Keeper administrator has changed your account settings to enable the ability to transfer your vault records, " +
+                                "in accordance with company operating procedures and policies.";
+                            if (hasPendingAccountShare)
+                            {
+                                var deadline = DateTimeOffset
+                                    .FromUnixTimeMilliseconds((long)accountShareDeadline.Value)
+                                    .ToLocalTime();
+                                accountTransferDescription +=
+                                    $"\nPlease acknowledge this change by {deadline:ddd, MMM dd yyyy}. " +
+                                    "If you do not accept by this date, you may be locked out of your account.";
+                            }
+                            accountTransferDescription += "\nDo you accept Account Transfer policy?";
                             if (await postUi.Confirmation(accountTransferDescription))
                             {
-                                await this.ShareAccount(authContext.Settings?.ShareAccountTo);
+                                await this.ShareAccount(accountSettings?.ShareAccountTo);
                                 authContext.SessionTokenRestriction &= ~SessionTokenRestriction.ShareAccount;
                             }
                         }
