@@ -175,6 +175,28 @@ function script:writePamEditResult {
     }
 }
 
+function script:getPamErrorMessage {
+    <#
+        .Synopsis
+        Returns the underlying error message, without PowerShell's
+        'Exception calling "GetResult" with "0" argument(s):' method-call wrapper.
+    #>
+    Param (
+        [Parameter(Mandatory = $true)] $ErrorRecord
+    )
+
+    $ex = $ErrorRecord.Exception
+    while ($null -ne $ex -and $null -ne $ex.InnerException -and
+        ($ex -is [System.Management.Automation.MethodInvocationException] -or
+         $ex -is [System.Reflection.TargetInvocationException] -or
+         $ex -is [System.AggregateException])) {
+        $ex = $ex.InnerException
+    }
+
+    if ($null -eq $ex) { return [string]$ErrorRecord }
+    return $ex.Message
+}
+
 function script:invokePamSdkCall {
     Param (
         [Parameter(Mandatory = $true)]
@@ -185,16 +207,16 @@ function script:invokePamSdkCall {
         return & $Action
     }
     catch [KeeperSecurity.Plugins.PAM.PamException] {
-        Write-Error -Message $_.Exception.Message -ErrorAction Stop
+        Write-Error -Message (getPamErrorMessage -ErrorRecord $_) -ErrorAction Stop
     }
     catch [System.InvalidOperationException] {
-        Write-Error -Message $_.Exception.Message -ErrorAction Stop
+        Write-Error -Message (getPamErrorMessage -ErrorRecord $_) -ErrorAction Stop
     }
     catch [KeeperSecurity.Vault.VaultException] {
-        Write-Error -Message $_.Exception.Message -ErrorAction Stop
+        Write-Error -Message (getPamErrorMessage -ErrorRecord $_) -ErrorAction Stop
     }
     catch [KeeperSecurity.Authentication.KeeperApiException] {
-        Write-Error -Message $_.Exception.Message -ErrorAction Stop
+        Write-Error -Message (getPamErrorMessage -ErrorRecord $_) -ErrorAction Stop
     }
 }
 
@@ -733,23 +755,23 @@ function script:resolvePamRecordEditContext {
         [KeeperSecurity.Vault.TypedRecord] $Record
     )
 
-    $profile = $null
+    $rotationProfile = $null
     if (-not [string]::IsNullOrWhiteSpace([string]$Options.RotationProfile)) {
-        $profile = ([string]$Options.RotationProfile).Trim().ToLowerInvariant()
+        $rotationProfile = ([string]$Options.RotationProfile).Trim().ToLowerInvariant()
     }
     elseif (-not [string]::IsNullOrWhiteSpace([string]$Options.IamAadConfig)) {
-        $profile = 'iam_user'
+        $rotationProfile = 'iam_user'
     }
 
-    $noop = ($profile -eq 'scripts_only') -or (testPamNoopRecord -Record $Record)
-    if ($profile -eq 'saas') {
+    $noop = ($rotationProfile -eq 'scripts_only') -or (testPamNoopRecord -Record $Record)
+    if ($rotationProfile -eq 'saas') {
         if ([string]::IsNullOrWhiteSpace([string]$Options.SaasConfigUid)) {
             Write-Error -Message 'SaaS rotation profile requires --saas-config-uid to be specified.' -ErrorAction Stop
         }
         $noop = $true
     }
 
-    return @{ Profile = $profile; Noop = $noop }
+    return @{ Profile = $rotationProfile; Noop = $noop }
 }
 
 function script:resolvePamResourceUidForDag {
@@ -854,7 +876,7 @@ function script:tryBuildPamUserRotationRequest {
 
     $Request.Value = $null
     $cached = $Vault.GetRecordRotation($Record.Uid)
-    $profile = $EditContext.Profile
+    $rotationProfile = $EditContext.Profile
     $noop = [bool]$EditContext.Noop
 
     if ([bool]$Options.ScheduleOnly) {
@@ -872,7 +894,7 @@ function script:tryBuildPamUserRotationRequest {
     if ([string]::IsNullOrEmpty($configUid) -and -not [string]::IsNullOrWhiteSpace([string]$Options.IamAadConfig)) {
         $configUid = ([string]$Options.IamAadConfig).Trim()
     }
-    if ([string]::IsNullOrEmpty($configUid) -and $profile -eq 'iam_user') {
+    if ([string]::IsNullOrEmpty($configUid) -and $rotationProfile -eq 'iam_user') {
         if (-not [string]::IsNullOrWhiteSpace([string]$Options.Config)) {
             $configUid = ([string]$Options.Config).Trim()
         }
@@ -937,11 +959,11 @@ function script:tryBuildPamUserRotationRequest {
     elseif ([bool]$Options.Disable) { $disabled = $true }
 
     $resourceUid = $null
-    if ($profile -eq 'iam_user' -or -not [string]::IsNullOrWhiteSpace([string]$Options.IamAadConfig)) {
+    if ($rotationProfile -eq 'iam_user' -or -not [string]::IsNullOrWhiteSpace([string]$Options.IamAadConfig)) {
         $resourceUid = $null
         $noop = $false
     }
-    elseif ($profile -eq 'saas') {
+    elseif ($rotationProfile -eq 'saas') {
         $resourceUid = $null
         $noop = $true
     }
@@ -955,7 +977,7 @@ function script:tryBuildPamUserRotationRequest {
         }
         $resourceUid = $resource.Uid
     }
-    elseif ($profile -eq 'general' -and [string]::IsNullOrWhiteSpace([string]$Options.Resource)) {
+    elseif ($rotationProfile -eq 'general' -and [string]::IsNullOrWhiteSpace([string]$Options.Resource)) {
         Write-Error -Message 'General rotation profile requires --resource to be specified.' -ErrorAction Stop
     }
     elseif ($null -ne $cached -and -not [string]::IsNullOrEmpty($cached.ResourceUid) -and
@@ -1011,7 +1033,7 @@ function script:tryBuildPamUserRotationRequest {
         $rq.ResourceUid = [Google.Protobuf.ByteString]::CopyFrom((toPamUidBytes -Uid $resourceUid))
     }
 
-    if ($profile -eq 'saas' -and -not [string]::IsNullOrWhiteSpace([string]$Options.SaasConfigUid)) {
+    if ($rotationProfile -eq 'saas' -and -not [string]::IsNullOrWhiteSpace([string]$Options.SaasConfigUid)) {
         $rq.SaasConfiguration = [Google.Protobuf.ByteString]::CopyFrom(
             (toPamUidBytes -Uid (([string]$Options.SaasConfigUid).Trim())))
     }
@@ -1022,13 +1044,30 @@ function script:tryBuildPamUserRotationRequest {
 
 # --- PAM config helpers ---
 
-function script:getPamEnterpriseAuth {
-    $enterprise = getEnterprise
-    if (-not $enterprise -or -not $enterprise.loader -or -not $enterprise.loader.Auth) {
-        Write-Error -Message 'Enterprise authentication is not available.' -ErrorAction Stop
+function script:getPamAuth {
+    # Available to enterprise admins and non-admin users (no enterprise data required).
+    $auth = $Script:Context.Auth
+    if (-not $auth -or -not $auth.AuthContext) {
+        Write-Error -Message 'Not Connected' -ErrorAction Stop
     }
 
-    return $enterprise.loader.Auth
+    return $auth
+}
+
+function script:assertPamEnforcementAllowed {
+    <#
+        .Synopsis
+        Fails with a clean error when a PAM role enforcement is not granted (mirrors PamEnforcement.EnsureAllowed).
+    #>
+    Param (
+        [Parameter(Mandatory = $true)] $Auth,
+        [Parameter(Mandatory = $true)][string] $EnforcementKey,
+        [Parameter(Mandatory = $true)][string] $Message
+    )
+
+    invokePamSdkCall {
+        [KeeperSecurity.Plugins.PAM.PamEnforcement]::EnsureAllowed($Auth, $EnforcementKey, $Message)
+    } | Out-Null
 }
 
 function script:getPamVault {

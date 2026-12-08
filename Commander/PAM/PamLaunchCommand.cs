@@ -14,7 +14,7 @@ namespace Commander.PAM
     /// </summary>
     internal class PamLaunchCommand : PamCommandBase
     {
-        public PamLaunchCommand(IEnterpriseContext context) : base(context)
+        public PamLaunchCommand(IPamContext context) : base(context)
         {
         }
 
@@ -28,7 +28,7 @@ namespace Commander.PAM
                 throw new ArgumentNullException(nameof(options));
             }
 
-            var vault = Context.GetVault();
+            var vault = Context.Vault;
             if (vault == null)
             {
                 throw new VaultException("Vault is not available.");

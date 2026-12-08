@@ -42,6 +42,9 @@ namespace KeeperSecurity.Plugins.PAM
         throw new ArgumentNullException(nameof(options));
       }
 
+      PamEnforcement.EnsureAllowed(vault.Auth, PamEnforcement.AllowConfigureRbi,
+        "Configuring remote browser isolation is not allowed");
+
       if (string.IsNullOrWhiteSpace(options.Record))
       {
         throw new PamRbiException("Record parameter is required.");

@@ -3,30 +3,20 @@
 function script:getPamPlugin {
     <#
         .Synopsis
-        Returns the PAM plugin for the current enterprise context.
+        Returns the PAM plugin for the current session.
+        Available to enterprise admins and non-admin users.
     #>
-    [Enterprise] $enterprise = getEnterprise
-    if ($null -eq $enterprise) {
+    $auth = $Script:Context.Auth
+    if ($null -eq $auth -or $null -eq $auth.AuthContext) {
         return $null
     }
-    $loader = $enterprise.loader
-    if ($null -eq $loader) {
-        return $null
-    }
-    if ($Script:PamPlugin -and $Script:PamPlugin -is [KeeperSecurity.Plugins.PAM.PamPlugin]) {
+    if ($Script:PamPlugin -and $Script:PamPlugin -is [KeeperSecurity.Plugins.PAM.PamPlugin] -and
+        [object]::ReferenceEquals($Script:PamPluginAuth, $auth)) {
         return $Script:PamPlugin
     }
     try {
-        $auth = $null
-        try { $auth = $loader.Auth } catch {
-            Write-Debug "PAM plugin Auth lookup failed: $($_.Exception.Message)"
-        }
-        if ($null -ne $auth) {
-            $Script:PamPlugin = New-Object KeeperSecurity.Plugins.PAM.PamPlugin($auth)
-        }
-        else {
-            $Script:PamPlugin = New-Object KeeperSecurity.Plugins.PAM.PamPlugin($loader)
-        }
+        $Script:PamPlugin = New-Object KeeperSecurity.Plugins.PAM.PamPlugin($auth)
+        $Script:PamPluginAuth = $auth
         return $Script:PamPlugin
     }
     catch {
@@ -135,7 +125,7 @@ function Sync-KeeperPam {
 
     $plugin = getPamPlugin
     if (-not $plugin) {
-        Write-Error -Message "PAM plugin is not available. Enterprise admin access is required." -ErrorAction Stop
+        Write-Error -Message "PAM plugin is not available." -ErrorAction Stop
     }
 
     if ($Reload.IsPresent) {

@@ -35,7 +35,6 @@ namespace KeeperSecurity.Plugins.PAM
     private const string StartWorkflowPath = "start_workflow";
     private const string EndWorkflowPath = "end_workflow";
     private const string ForceCheckinPath = "force_checkin";
-    private const string AllowConfigureWorkflowSettings = "allow_configure_workflow_settings";
 
     // Duration constants (for time conversions)
     private const long SecondsPerMinute = 60L;
@@ -102,7 +101,7 @@ namespace KeeperSecurity.Plugins.PAM
         return false;
       }
 
-      if (!auth.AuthContext.Enforcements.TryGetValue(AllowConfigureWorkflowSettings, out var value))
+      if (!auth.AuthContext.Enforcements.TryGetValue(PamEnforcement.AllowConfigureWorkflowSettings, out var value))
       {
         return false;
       }
@@ -138,7 +137,7 @@ namespace KeeperSecurity.Plugins.PAM
         {
           foreach (var kvp in summary.Enforcements.Booleans)
           {
-            if (string.Equals(kvp.Key, AllowConfigureWorkflowSettings, StringComparison.Ordinal))
+            if (string.Equals(kvp.Key, PamEnforcement.AllowConfigureWorkflowSettings, StringComparison.Ordinal))
             {
               return kvp.Value;
             }

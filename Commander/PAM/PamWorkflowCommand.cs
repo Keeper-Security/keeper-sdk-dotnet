@@ -30,7 +30,7 @@ namespace Commander.PAM
       "create, read, update, delete, add-approver, remove-approver, pending, approve, " +
       "deny, request, start, end, state, my-access";
 
-    public PamWorkflowCommand(IEnterpriseContext context) : base(context)
+    public PamWorkflowCommand(IPamContext context) : base(context)
     {
     }
 
@@ -53,7 +53,7 @@ namespace Commander.PAM
           throw new InvalidOperationException("Output format must be table or json");
         }
 
-        if (AdminVerbs.Contains(command) && !await WorkflowUtils.CanManageWorkflowSettingsFreshAsync(Context.Enterprise.Auth))
+        if (AdminVerbs.Contains(command) && !await WorkflowUtils.CanManageWorkflowSettingsFreshAsync(Context.Auth))
         {
           PrintError(
             options.IsFormatOutputJson,
@@ -142,7 +142,7 @@ namespace Commander.PAM
       var vault = RequireVault();
       var record = ResolveWorkflowRecord(vault, options.Record);
 
-      var auth = Context.Enterprise.Auth;
+      var auth = Context.Auth;
       WorkflowConfig existing = null;
       try
       {
@@ -343,7 +343,7 @@ namespace Commander.PAM
       try
       {
         var response = await WorkflowUtils.ReadWorkflowConfigAsync(
-          Context.Enterprise.Auth, record.Uid, record.Title);
+          Context.Auth, record.Uid, record.Title);
 
         if (response == null)
         {
@@ -403,7 +403,7 @@ namespace Commander.PAM
       try
       {
         var currentConfig = await WorkflowUtils.ReadWorkflowConfigAsync(
-          Context.Enterprise.Auth, record.Uid, record.Title);
+          Context.Auth, record.Uid, record.Title);
         if (currentConfig?.Parameters == null)
         {
           throw new InvalidOperationException(
@@ -492,7 +492,7 @@ namespace Commander.PAM
             "(e.g., --approvals-needed, --duration)");
         }
 
-        await WorkflowUtils.UpdateWorkflowConfigAsync(Context.Enterprise.Auth, parameters);
+        await WorkflowUtils.UpdateWorkflowConfigAsync(Context.Auth, parameters);
 
         if (options.IsFormatOutputJson)
         {
@@ -537,7 +537,7 @@ namespace Commander.PAM
       try
       {
         existing = await WorkflowUtils.ReadWorkflowConfigAsync(
-          Context.Enterprise.Auth, record.Uid, record.Title);
+          Context.Auth, record.Uid, record.Title);
       }
       catch (Exception ex)
       {
@@ -554,7 +554,7 @@ namespace Commander.PAM
       try
       {
         await WorkflowUtils.DeleteWorkflowConfigAsync(
-          Context.Enterprise.Auth, record.Uid, record.Title);
+          Context.Auth, record.Uid, record.Title);
 
         if (options.IsFormatOutputJson)
         {
@@ -625,7 +625,7 @@ namespace Commander.PAM
       try
       {
         await WorkflowUtils.AddWorkflowApproversAsync(
-          Context.Enterprise.Auth,
+          Context.Auth,
           record.Uid,
           record.Title,
           users,
@@ -701,7 +701,7 @@ namespace Commander.PAM
       try
       {
         await WorkflowUtils.DeleteWorkflowApproversAsync(
-          Context.Enterprise.Auth,
+          Context.Auth,
           record.Uid,
           record.Title,
           users,
@@ -743,7 +743,7 @@ namespace Commander.PAM
     {
       try
       {
-        var response = await WorkflowUtils.GetApprovalRequestsAsync(Context.Enterprise.Auth);
+        var response = await WorkflowUtils.GetApprovalRequestsAsync(Context.Auth);
         if (response == null || response.Workflows.Count == 0)
         {
           PrintNoPending(options.IsFormatOutputJson, "No approval requests");
@@ -751,9 +751,9 @@ namespace Commander.PAM
         }
 
         var pending = await WorkflowUtils.FilterPendingApprovalsAsync(
-          Context.Enterprise.Auth,
+          Context.Auth,
           response.Workflows,
-          Context.Enterprise.Auth?.Username);
+          Context.Auth?.Username);
 
         if (pending.Count == 0)
         {
@@ -793,7 +793,7 @@ namespace Commander.PAM
 
       try
       {
-        await WorkflowUtils.ApproveWorkflowAccessAsync(Context.Enterprise.Auth, flowUidBytes);
+        await WorkflowUtils.ApproveWorkflowAccessAsync(Context.Auth, flowUidBytes);
 
         if (options.IsFormatOutputJson)
         {
@@ -839,7 +839,7 @@ namespace Commander.PAM
       if (!string.IsNullOrEmpty(reason))
       {
         denialReasonEncrypted = await WorkflowUtils.TryEncryptDenialReasonAsync(
-          Context.Enterprise.Auth, RequireVault(), flowUidBytes, reason);
+          Context.Auth, RequireVault(), flowUidBytes, reason);
         if (denialReasonEncrypted == null)
         {
           if (!options.IsFormatOutputJson)
@@ -856,7 +856,7 @@ namespace Commander.PAM
       try
       {
         await WorkflowUtils.DenyWorkflowAccessAsync(
-          Context.Enterprise.Auth, flowUidBytes, denialReasonEncrypted);
+          Context.Auth, flowUidBytes, denialReasonEncrypted);
 
         if (options.IsFormatOutputJson)
         {
@@ -948,7 +948,7 @@ namespace Commander.PAM
       try
       {
         await WorkflowUtils.RequestWorkflowAccessAsync(
-          Context.Enterprise.Auth,
+          Context.Auth,
           record.Uid,
           record.Title,
           record.RecordKey,
@@ -1021,7 +1021,7 @@ namespace Commander.PAM
 
       try
       {
-        await WorkflowUtils.RequestEscalationAsync(Context.Enterprise.Auth, record.Uid, record.Title);
+        await WorkflowUtils.RequestEscalationAsync(Context.Auth, record.Uid, record.Title);
         if (options.IsFormatOutputJson)
         {
           Console.WriteLine(Json.WriteFormatted(new Dictionary<string, object>
@@ -1062,14 +1062,14 @@ namespace Commander.PAM
       try
       {
         var workflowState = await WorkflowUtils.GetWorkflowStateByRecordAsync(
-          Context.Enterprise.Auth, record.Uid, record.Title);
+          Context.Auth, record.Uid, record.Title);
         if (workflowState == null || workflowState.FlowUid.IsEmpty)
         {
           throw new InvalidOperationException("No active workflow request found for this record.");
         }
 
         await WorkflowUtils.EndWorkflowAsync(
-          Context.Enterprise.Auth,
+          Context.Auth,
           WorkflowUtils.WorkflowRef(workflowState.FlowUid.ToByteArray()));
 
         var flowUidStr = workflowState.FlowUid.ToByteArray().Base64UrlEncode();
@@ -1130,7 +1130,7 @@ namespace Commander.PAM
 
       try
       {
-        await WorkflowUtils.StartWorkflowAsync(Context.Enterprise.Auth, state);
+        await WorkflowUtils.StartWorkflowAsync(Context.Auth, state);
         if (options.IsFormatOutputJson)
         {
           var result = new Dictionary<string, object>
@@ -1225,7 +1225,7 @@ namespace Commander.PAM
 
       try
       {
-        await WorkflowUtils.ForceCheckinAsync(Context.Enterprise.Auth, refMsg);
+        await WorkflowUtils.ForceCheckinAsync(Context.Auth, refMsg);
         if (options.IsFormatOutputJson)
         {
           var result = new Dictionary<string, object>
@@ -1270,7 +1270,7 @@ namespace Commander.PAM
       try
       {
         var workflowState = await WorkflowUtils.GetWorkflowStateByRecordAsync(
-          Context.Enterprise.Auth, record.Uid, record.Title);
+          Context.Auth, record.Uid, record.Title);
         if (workflowState == null || workflowState.FlowUid.IsEmpty)
         {
           throw new InvalidOperationException(
@@ -1279,7 +1279,7 @@ namespace Commander.PAM
         }
 
         await WorkflowUtils.EndWorkflowAsync(
-          Context.Enterprise.Auth,
+          Context.Auth,
           WorkflowUtils.WorkflowRef(workflowState.FlowUid.ToByteArray()));
 
         var flowUidStr = workflowState.FlowUid.ToByteArray().Base64UrlEncode();
@@ -1323,7 +1323,7 @@ namespace Commander.PAM
 
       try
       {
-        await WorkflowUtils.EndWorkflowAsync(Context.Enterprise.Auth, WorkflowUtils.WorkflowRef(uidBytes));
+        await WorkflowUtils.EndWorkflowAsync(Context.Auth, WorkflowUtils.WorkflowRef(uidBytes));
         if (options.IsFormatOutputJson)
         {
           Console.WriteLine(Json.WriteFormatted(new Dictionary<string, object>
@@ -1374,7 +1374,7 @@ namespace Commander.PAM
       try
       {
         var response = await WorkflowUtils.GetWorkflowStateByRecordAsync(
-          Context.Enterprise.Auth, record.Uid, record.Title);
+          Context.Auth, record.Uid, record.Title);
         if (response == null)
         {
           if (options.IsFormatOutputJson)
@@ -1419,7 +1419,7 @@ namespace Commander.PAM
     {
       try
       {
-        var response = await WorkflowUtils.GetUserAccessStateAsync(Context.Enterprise.Auth);
+        var response = await WorkflowUtils.GetUserAccessStateAsync(Context.Auth);
         if (response == null || response.Workflows.Count == 0)
         {
           if (options.IsFormatOutputJson)
@@ -1604,8 +1604,8 @@ namespace Commander.PAM
 
     private async Task<bool> IsExemptAsync(TypedRecord record)
     {
-      var teamUids = Context.GetVault()?.Teams?.Select(t => t.TeamUid) ?? Enumerable.Empty<string>();
-      return await WorkflowUtils.IsWorkflowExemptAsync(Context.Enterprise.Auth, record, teamUids);
+      var teamUids = Context.Vault?.Teams?.Select(t => t.TeamUid) ?? Enumerable.Empty<string>();
+      return await WorkflowUtils.IsWorkflowExemptAsync(Context.Auth, record, teamUids);
     }
 
     private static void PrintError(bool json, string status, string message)
@@ -1693,7 +1693,7 @@ namespace Commander.PAM
 
     private void PrintPendingJson(IEnumerable<WorkflowProcess> workflows)
     {
-      var vault = Context.GetVault();
+      var vault = Context.Vault;
       var requests = new List<Dictionary<string, object>>();
       foreach (var wf in workflows)
       {
@@ -1727,7 +1727,7 @@ namespace Commander.PAM
 
     private void PrintPendingTable(IEnumerable<WorkflowProcess> workflows)
     {
-      var vault = Context.GetVault();
+      var vault = Context.Vault;
       var tab = new Tabulate(9);
       tab.AddHeader(
         "Record Name", "Record UID", "Flow UID", "Requested By",
@@ -1817,7 +1817,7 @@ namespace Commander.PAM
         }
       }
 
-      var vault = Context.GetVault();
+      var vault = Context.Vault;
       if (vault?.Teams != null)
       {
         var vaultTeam = vault.Teams.FirstOrDefault(t =>
@@ -2011,7 +2011,7 @@ namespace Commander.PAM
       if (resource.Value != null && !resource.Value.IsEmpty)
       {
         var uid = resource.Value.ToByteArray().Base64UrlEncode();
-        var vault = Context.GetVault();
+        var vault = Context.Vault;
         if (vault != null && PamVaultHelpers.TryGetTypedRecord(vault, uid, out var record)
             && record != null)
         {
@@ -2058,7 +2058,7 @@ namespace Commander.PAM
 
     private VaultOnline RequireVault()
     {
-      var vault = Context.GetVault();
+      var vault = Context.Vault;
       if (vault == null)
       {
         throw new VaultException("Vault is not initialized. Login to initialize the vault.");

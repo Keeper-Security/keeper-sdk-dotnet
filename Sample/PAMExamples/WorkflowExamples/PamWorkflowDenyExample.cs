@@ -16,7 +16,7 @@ namespace Sample.PAMExamples.WorkflowExamples
             var flowBytes = flowUid.Base64UrlDecode();
             var encryptedReason = string.IsNullOrWhiteSpace(reason)
                 ? null
-                : await WorkflowUtils.TryEncryptDenialReasonAsync(vault.Auth,vault,flowBytes, reason);
+                : await WorkflowUtils.TryEncryptDenialReasonAsync(vault.Auth, vault, flowBytes, reason);
             await WorkflowUtils.DenyWorkflowAccessAsync(vault.Auth, flowBytes, encryptedReason);
             Console.WriteLine($"Workflow {flowUid} denied.");
         }
