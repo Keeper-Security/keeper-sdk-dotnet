@@ -892,6 +892,7 @@ function Get-KeeperUserReport {
                     $true
                 ).GetAwaiter().GetResult()
                 $rs = [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse]$response
+                [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($rs, 'user-report audit request')
 
                 if ($rs.Events) {
                     foreach ($evt in $rs.Events) {
@@ -909,7 +910,7 @@ function Get-KeeperUserReport {
                     }
                 }
             } catch {
-                Write-Warning "Failed to query audit events: $($_.Exception.Message)"
+                throw "User report audit request failed: $($_.Exception.Message)"
             }
         }
     }

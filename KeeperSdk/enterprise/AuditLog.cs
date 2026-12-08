@@ -390,6 +390,30 @@ namespace KeeperSecurity
         /// </summary>
         public static class AuditLogExtensions
         {
+            public static void EnsureAuditReportSuccess(KeeperApiResponse response, string operation)
+            {
+                if (response?.IsSuccess == true) return;
+                var detail = !string.IsNullOrWhiteSpace(response?.message)
+                    ? response.message
+                    : !string.IsNullOrWhiteSpace(response?.resultCode) ? response.resultCode : "no response";
+                throw new InvalidOperationException($"{operation} failed: {detail}");
+            }
+
+            public static async Task ValidateAuditReportAccess(this IAuthentication auth)
+            {
+                var request = new GetAuditEventReportsCommand
+                {
+                    ReportType = "span",
+                    Scope = "enterprise",
+                    Limit = 1,
+                    Filter = new ReportFilter
+                    {
+                        Created = new CreatedFilter { Min = 0, Max = DateTimeOffset.UtcNow.ToUnixTimeSeconds() }
+                    }
+                };
+                var response = await auth.ExecuteAuthCommand<GetAuditEventReportsCommand, GetAuditEventReportsResponse>(request);
+                EnsureAuditReportSuccess(response, "Audit log access check");
+            }
 
             /// <summary>
             /// Gets the list of all available audit events
@@ -400,7 +424,8 @@ namespace KeeperSecurity
             {
                 var rq = new GetAuditEventDimensionsCommand();
                 var rs = await auth.ExecuteAuthCommand<GetAuditEventDimensionsCommand, GetAuditEventDimensionsResponse>(rq);
-                return rs.Dimensions?.AuditEventTypes;
+                EnsureAuditReportSuccess(rs, "Audit dimensions request");
+                return rs.Dimensions?.AuditEventTypes ?? Array.Empty<AuditEventType>();
             }
 
             /// <summary>
@@ -444,6 +469,7 @@ namespace KeeperSecurity
                 };
 
                 var rs = await auth.ExecuteAuthCommand<GetAuditEventReportsCommand, GetAuditEventReportsResponse>(rq);
+                EnsureAuditReportSuccess(rs, "Audit log request");
                 var response = Tuple.Create<GetAuditEventReportsResponse, long>(rs, -1);
                 if (rs.Events == null || rs.Events.Count == 0) return response;
                 if (rq.Limit > 0 && rs.Events.Count < 0.95 * rq.Limit) return response;
@@ -571,6 +597,10 @@ namespace KeeperSecurity
                 {
                     rs = await auth.ExecuteAuthCommand<GetAuditEventReportsCommand, GetAuditEventReportsResponse>(rq);
                 }
+                catch (KeeperApiException)
+                {
+                    throw;
+                }
                 catch (Exception ex)
                 {
                     Trace.TraceWarning($"Failed to query audit events: {ex.Message}");
@@ -581,6 +611,7 @@ namespace KeeperSecurity
                     return;
                 }
 
+                EnsureAuditReportSuccess(rs, "User report audit request");
                 var events = rs.Events;
                 if (events == null) return;
 

@@ -498,6 +498,7 @@ namespace KeeperSecurity.Enterprise
                 try
                 {
                     var response = await auth.ExecuteAuthCommand<ActionAuditReportCommand, ActionAuditReportResponse>(command);
+                    AuditLogExtensions.EnsureAuditReportSuccess(response, "Action report audit request");
                     var events = response?.Rows ?? new List<Dictionary<string, object>>();
 
                     foreach (var evt in events)
@@ -529,7 +530,7 @@ namespace KeeperSecurity.Enterprise
                 catch (Exception ex)
                 {
                     Trace.TraceError($"Error querying audit events: {ex.Message}");
-                    break;
+                    throw;
                 }
             }
 

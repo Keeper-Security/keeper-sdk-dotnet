@@ -12,26 +12,6 @@ function Clear-KeeperAuditAlertCache {
     $script:AuditAlertLastEnterpriseHint = $null
 }
 
-function Assert-KeeperApiResponse {
-    <#
-    .SYNOPSIS
-    Fail if a Keeper API response indicates an error.
-    #>
-    param(
-        $Response,
-        [Parameter(Mandatory)][string] $Context
-    )
-    if ($null -eq $Response) {
-        Write-Error "Keeper API returned no response ($Context)." -ErrorAction Stop
-    }
-    if ($Response.IsSuccess) { return }
-    $code = $Response.resultCode
-    if ([string]::IsNullOrEmpty($code)) { $code = '(unknown)' }
-    $msg = $Response.message
-    if ([string]::IsNullOrEmpty($msg)) { $msg = $code }
-    Write-Error "Keeper API error ($Context): [$code] $msg" -ErrorAction Stop
-}
-
 function Stop-KeeperAuditAlert {
     <#
     .SYNOPSIS
@@ -60,7 +40,7 @@ function Get-KeeperAuditAlertSettingsInternal {
         } catch {
             Write-Error "Failed to load audit event types (get_audit_event_dimensions): $($_.Exception.Message)" -ErrorAction Stop
         }
-        Assert-KeeperApiResponse -Response $dimRs -Context 'get_audit_event_dimensions'
+        [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($dimRs, 'get_audit_event_dimensions')
         $map = @{}
         if ($dimRs.Dimensions -and $dimRs.Dimensions.AuditEventTypes) {
             foreach ($et in $dimRs.Dimensions.AuditEventTypes) {
@@ -665,7 +645,7 @@ function Invoke-AuditAlertHistory {
     } catch {
         Write-Error "Failed to load alert history (get_audit_event_reports): $($_.Exception.Message)" -ErrorAction Stop
     }
-    Assert-KeeperApiResponse -Response $rs -Context 'get_audit_event_reports (alert history)'
+    [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($rs, 'get_audit_event_reports (alert history)')
     if (-not $rs.Events -or $rs.Events.Count -eq 0) {
         Write-Host 'No alert history events found.'
         return

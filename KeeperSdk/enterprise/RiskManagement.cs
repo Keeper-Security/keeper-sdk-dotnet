@@ -78,6 +78,7 @@ namespace KeeperSecurity.Enterprise
         {
             var command = new GetAuditEventDimensionsCommand();
             var response = await auth.ExecuteAuthCommand<GetAuditEventDimensionsCommand, GetAuditEventDimensionsResponse>(command);
+            AuditLogExtensions.EnsureAuditReportSuccess(response, "Audit dimensions request");
             var result = new Dictionary<int, string>();
             if (response?.Dimensions?.AuditEventTypes != null)
             {
