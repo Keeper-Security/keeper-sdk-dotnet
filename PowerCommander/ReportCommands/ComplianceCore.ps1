@@ -1373,44 +1373,13 @@ function Assert-KeeperComplianceReportAccess {
     if (-not $enterprise -or -not $enterprise.loader -or -not $enterprise.roleData) {
         Write-Error "Enterprise connection is required for compliance reports." -ErrorAction Stop
     }
-    $auth = $enterprise.loader.Auth
-    $username = [string]$auth.Username
-    if ([string]::IsNullOrWhiteSpace($username)) {
-        Write-Error "Could not determine login username for compliance access validation." -ErrorAction Stop
-    }
-    $enterpriseUser = $null
-    if (-not $enterprise.enterpriseData.TryGetUserByEmail($username, [ref]$enterpriseUser) -or -not $enterpriseUser) {
-        foreach ($u in $enterprise.enterpriseData.Users) {
-            if ($u.Email -and [string]::Compare([string]$u.Email, $username, $true) -eq 0) {
-                $enterpriseUser = $u
-                break
-            }
-        }
-    }
-    if (-not $enterpriseUser) {
-        Write-Error "Could not resolve your enterprise user for compliance access validation. Your login ($username) was not found among enterprise users." -ErrorAction Stop
-    }
-    $uid = [long]$enterpriseUser.Id
-    $hasPrivilege = $false
-    foreach ($roleId in @($enterprise.roleData.GetRolesForUser($uid))) {
-        foreach ($rp in @($enterprise.roleData.GetRolePermissions($roleId))) {
-            if ($rp.RunComplianceReports) {
-                $hasPrivilege = $true
-                break
-            }
-        }
-        if ($hasPrivilege) {
-            break
-        }
-    }
-    if (-not $hasPrivilege) {
-        Write-Error "You do not have the required privilege to run a Compliance Report (RUN_COMPLIANCE_REPORTS)." -ErrorAction Stop
-    }
+    Assert-KeeperEnterpriseReportPrivilege -Enterprise $enterprise -Privilege 'RUN_COMPLIANCE_REPORTS'
     $license = $enterprise.enterpriseData.EnterpriseLicense
     $addonOk = $false
     if ($license -and $license.AddOns) {
         foreach ($a in $license.AddOns) {
-            if ([string]$a.Name -eq 'compliance_report' -and $a.Enabled) {
+            if ([string]::Equals([string]$a.Name, 'compliance_report', [System.StringComparison]::OrdinalIgnoreCase) -and
+                ($a.Enabled -or $a.IncludedInProduct)) {
                 $addonOk = $true
                 break
             }

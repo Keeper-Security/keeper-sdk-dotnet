@@ -742,3 +742,16 @@ function Get-RoleEnforcementDictionary {
     }
     return $dict
 }
+
+function Assert-KeeperApiResponse {
+    param($Response, [Parameter(Mandatory)][string]$Context)
+    if ($null -eq $Response) {
+        Write-Error "Keeper API returned no response ($Context)." -ErrorAction Stop
+    }
+    if ($Response.IsSuccess) { return }
+    $code = $Response.resultCode
+    if ([string]::IsNullOrEmpty($code)) { $code = '(unknown)' }
+    $msg = $Response.message
+    if ([string]::IsNullOrEmpty($msg)) { $msg = $code }
+    Write-Error "Keeper API error ($Context): [$code] $msg" -ErrorAction Stop
+}

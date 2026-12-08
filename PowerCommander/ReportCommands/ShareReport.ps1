@@ -103,10 +103,7 @@ function Script:Get-ShareReportAuditEvents {
         [KeeperSecurity.Authentication.IAuthentication] $Auth,
 
         [Parameter(Mandatory = $true)]
-        [string] $RecordUid,
-
-        [Parameter(Mandatory = $true)]
-        [ref] $AramEnabled
+        [string] $RecordUid
     )
 
     $rq = New-Object KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsCommand
@@ -127,16 +124,10 @@ function Script:Get-ShareReportAuditEvents {
             $true
         ).GetAwaiter().GetResult()
         $rs = [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse]$response
-    }
-    catch [KeeperSecurity.Authentication.KeeperApiException] {
-        $apiEx = $_.Exception
-        if ($apiEx.Code -eq 'not_an_enterprise_user' -or $apiEx.Code -eq 'access_denied') {
-            $AramEnabled.Value = $false
-        }
-        return @()
+        [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($rs, 'share-report audit request')
     }
     catch {
-        return @()
+        throw "Share report audit request failed: $($_.Exception.Message)"
     }
 
     if (-not $rs.Events -or $rs.Events.Count -eq 0) {
@@ -761,7 +752,6 @@ function Script:Write-ShareReportOwner {
         [string] $Output
     )
 
-    $aramEnabled = $true
     $table = [System.Collections.Generic.List[PSCustomObject]]::new()
 
     foreach ($uid in $RecordUids) {
@@ -774,8 +764,8 @@ function Script:Write-ShareReportOwner {
         $folderPathStr = Get-ShareReportFolderPathText -Vault $Vault -RecordToFolderIndex $RecordToFolderIndex -RecordUid $uid
 
         $shareEvents = @()
-        if ($IncludeShareDate -and $aramEnabled) {
-            $shareEvents = Get-ShareReportAuditEvents -Auth $Vault.Auth -RecordUid $uid -AramEnabled ([ref]$aramEnabled)
+        if ($IncludeShareDate) {
+            $shareEvents = Get-ShareReportAuditEvents -Auth $Vault.Auth -RecordUid $uid
         }
 
         $recordShareDate = ''
@@ -1195,7 +1185,6 @@ function Get-KeeperSharedRecordsReport {
     Generates a report of all shared records showing the share type, recipient, and permissions per row.
     the share type (Direct Share, Share Folder, Share Team Folder), permissions, and folder path.
     By default only owned shared records are included. Use -AllRecords to include non-owned records.
-    Mirrors the Python Commander 'ksrr' command.
 
     Alias: ksrr
 

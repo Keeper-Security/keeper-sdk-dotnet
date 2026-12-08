@@ -776,6 +776,7 @@ function Get-TrustedIpDevices {
             [KeeperSecurity.Enterprise.AuditLogCommands+GetAuditEventReportsResponse],
             $rq
         ).GetAwaiter().GetResult()
+        [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($auditResult, 'trusted devices audit request')
         
         $auditEvents = $auditResult.Events
         
@@ -812,7 +813,6 @@ function Get-TrustedIpDevices {
         return $trustedDevices.ToArray()
     }
     catch {
-        Write-Warning "Failed to filter devices by trusted IP: $($_.Exception.Message). Approving all matching devices."
-        return $Devices
+        throw "Failed to filter devices by trusted IP: $($_.Exception.Message)"
     }
 }
