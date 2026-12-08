@@ -2345,7 +2345,7 @@ namespace Commander
                             if (isManagedRole)
                             {
                                 Console.Write($"Do you want to grant administrative privileges to {user.Email}? (y/N): ");
-                                var answer = Console.ReadLine();
+                                var answer = await Program.GetInputManager().ReadLine();
                                 if (!string.Equals(answer?.Trim(), "y", StringComparison.OrdinalIgnoreCase) &&
                                     !string.Equals(answer?.Trim(), "yes", StringComparison.OrdinalIgnoreCase))
                                 {

@@ -559,10 +559,13 @@ namespace KeeperSecurity.Enterprise
                 roleKeyEncWithTreeKey = CryptoUtils.EncryptAesV2(roleKey, Enterprise.TreeKey);
                 rolePublicKeyBase64 = CryptoUtils.UnloadRsaPublicKey(rsaPublicKey).Base64UrlEncode();
 
-                if (EnterpriseData != null)
+                // Commander only sets AuthorizationData; without a user lookup source the server
+                // rejects the request with "missing_keys".
+                var userLookup = EnterpriseData ?? AuthorizationData;
+                if (userLookup != null)
                 {
                     var adminUsers = GetUsersForRole(role.Id)
-                        .Select(id => EnterpriseData.TryGetUserById(id, out var u) ? u : null)
+                        .Select(id => userLookup.TryGetUserById(id, out var u) ? u : null)
                         .Where(u => u != null && !string.IsNullOrEmpty(u.Email))
                         .ToList();
 
