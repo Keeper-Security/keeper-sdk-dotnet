@@ -7,7 +7,7 @@ function Set-KeeperPamConnection {
 
         .Description
         Edits connection protocol, credentials, recording, and related permissions for a PAM
-        machine, database, directory, remote browser, or PAM configuration record.
+        machine, database, directory, remote browser, cloud resource, or PAM configuration record.
 
         .Parameter Record
         PAM resource or configuration record UID or title. Alias: -r.

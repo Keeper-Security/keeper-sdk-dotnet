@@ -18,7 +18,6 @@ namespace KeeperSecurity.Plugins.PAM
       "pamMachine",
       "pamDatabase",
       "pamDirectory",
-      "pamRemoteBrowser",
       "pamNetworkConfiguration",
       "pamAwsConfiguration",
       "pamAzureConfiguration",
@@ -36,7 +35,6 @@ namespace KeeperSecurity.Plugins.PAM
       "pamDatabase",
       "pamDirectory",
       "pamMachine",
-      "pamRemoteBrowser",
     };
 
     private static readonly HashSet<string> DbProtocols = new(StringComparer.OrdinalIgnoreCase)
@@ -93,12 +91,14 @@ namespace KeeperSecurity.Plugins.PAM
       }
 
       var recordType = record.TypeName ?? "";
-      if (!ConnectionRecordTypes.Contains(recordType) && !PamRecordTypes.Configuration.Contains(recordType))
+      if (!ConnectionRecordTypes.Contains(recordType)
+          && !PamRecordTypes.SupportsBrowserSettings(recordType)
+          && !PamRecordTypes.Configuration.Contains(recordType))
       {
         throw new PamConnectionException(
           "This record's type is not supported for connections. "
           + "Connections are only supported on pamMachine, pamDatabase, pamDirectory, "
-          + "pamRemoteBrowser, and PAM configuration records.");
+          + "pamRemoteBrowser, pamCloudResource, and PAM configuration records.");
       }
 
       ValidateTriState(options.Connections, "--connections");
@@ -168,8 +168,8 @@ namespace KeeperSecurity.Plugins.PAM
       ValidateScrollback(recordType, record, options);
 
       var recordDirty = EnsureTrafficEncryptionSeed(record);
-      // pamRemoteBrowser uses pamRemoteBrowserSettings for recordingIncludeKeys; updating only pamSettings will not update the value used by the Web Vault/gateway..
-      if (string.Equals(recordType, "pamRemoteBrowser", StringComparison.Ordinal)
+      // Browser settings hold recordingIncludeKeys for both remote browser resource types.
+      if (PamRecordTypes.SupportsBrowserSettings(recordType)
           && options.KeyEvents != null)
       {
         recordDirty |= ApplyRemoteBrowserKeyEvents(record, options.KeyEvents);
@@ -248,7 +248,7 @@ namespace KeeperSecurity.Plugins.PAM
           + $"Use: pam-connection edit {record.Uid} --configuration {configUid} --connections=on");
       }
 
-      var allowedSettingsName = string.Equals(recordType, "pamRemoteBrowser", StringComparison.Ordinal)
+      var allowedSettingsName = PamRecordTypes.SupportsBrowserSettings(recordType)
         ? "pamRemoteBrowserSettings"
         : "allowedSettings";
 
@@ -479,13 +479,9 @@ namespace KeeperSecurity.Plugins.PAM
 
     private static TypedRecord ResolveConnectionRecord(VaultOnline vault, string identifier)
     {
-      var allowed = ConnectionRecordTypes
-        .Concat(PamRecordTypes.Configuration)
-        .Distinct(StringComparer.Ordinal)
-        .ToArray();
       try
       {
-        return PamVaultHelpers.ResolveRecord(vault, identifier, allowed);
+        return PamVaultHelpers.ResolveRecord(vault, identifier, null);
       }
       catch (InvalidOperationException ex)
       {
@@ -513,7 +509,8 @@ namespace KeeperSecurity.Plugins.PAM
 
       var seed = Convert.ToBase64String(CryptoUtils.GetRandomBytes(32));
       var seedField = new TypedField<string>("trafficEncryptionSeed") { Values = { seed } };
-      if (SeedRecordTypes.Contains(record.TypeName ?? ""))
+      if (SeedRecordTypes.Contains(record.TypeName ?? "")
+          || PamRecordTypes.SupportsBrowserSettings(record.TypeName))
       {
         record.Fields.Add(seedField);
       }
@@ -530,9 +527,9 @@ namespace KeeperSecurity.Plugins.PAM
       var dirty = false;
       var protocolRequested = options.Protocol != null;
       var portRequested = options.ConnectionsOverridePort != null;
-      // Key-events for pamRemoteBrowser are applied via ApplyRemoteBrowserKeyEvents.
+      // Browser resource key events are applied via ApplyRemoteBrowserKeyEvents.
       var keyEventsRequested = options.KeyEvents != null
-                               && !string.Equals(record.TypeName, "pamRemoteBrowser", StringComparison.Ordinal);
+                               && !PamRecordTypes.SupportsBrowserSettings(record.TypeName);
       var scrollbackRequested = options.Scrollback != null;
 
       if (!protocolRequested && !portRequested && !keyEventsRequested && !scrollbackRequested && !connectionsOn)
