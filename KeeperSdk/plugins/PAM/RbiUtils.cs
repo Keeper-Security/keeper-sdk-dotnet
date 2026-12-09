@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using KeeperSecurity.Authentication;
-using KeeperSecurity.Utils;
 using KeeperSecurity.Vault;
 
 namespace KeeperSecurity.Plugins.PAM
@@ -83,17 +82,23 @@ namespace KeeperSecurity.Plugins.PAM
         throw new PamRbiException($"Record \"{options.Record}\" not found.");
       }
 
-      if (!PamRecordTypes.SupportsBrowserSettings(record.TypeName))
-      {
-        throw new PamRbiException(
-          $"Record {record.Uid} of type {record.TypeName} cannot be set up for RBI connections. "
-          + "RBI connection records must be of type: pamRemoteBrowser or pamCloudResource");
-      }
+      PamRecordTypes.EnsureRecordType(record, "RBI connections", m => new PamRbiException(m),
+        PamRecordTypes.RemoteBrowserIsolation);
 
       var result = new PamRbiEditResult { RecordUid = record.Uid };
 
-      var dirty = EnsureTrafficEncryptionSeed(record);
-      dirty |= EnsureRemoteBrowserSettings(record, out var settingsField, out var connection);
+      bool dirty;
+      TypedField<FieldPamRemoteBrowserSettings> settingsField;
+      FieldPamRemoteBrowserConnectionSettings connection;
+      try
+      {
+        dirty = PamVaultHelpers.EnsureTrafficEncryptionSeed(vault, record);
+        dirty |= PamVaultHelpers.EnsureRemoteBrowserSettings(vault, record, out settingsField, out connection);
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new PamRbiException(ex.Message, ex);
+      }
 
       var connectionDirty = false;
       connectionDirty |= ApplyAutofillCredentials(vault, connection, options.AutofillCredentials);
@@ -202,7 +207,7 @@ namespace KeeperSecurity.Plugins.PAM
 
       AppendConfigPermissionWarnings(graph, configUid, options.Silent, result);
 
-      // Browser resource graph ACL flags live under pamRemoteBrowserSettings (same as pam-connection).
+      // RBI graph ACL flags live under pamRemoteBrowserSettings.
       string connectionsVal = null;
       string recordingVal = null;
       if (options.RemoteBrowserIsolation != null)
@@ -378,74 +383,6 @@ namespace KeeperSecurity.Plugins.PAM
       }
 
       return null;
-    }
-
-    private static bool EnsureTrafficEncryptionSeed(TypedRecord record)
-    {
-      if (record.FindTypedField("trafficEncryptionSeed", null, out var existing))
-      {
-        var value = existing.GetValueAt(0)?.ToString();
-        if (!string.IsNullOrEmpty(value))
-        {
-          return false;
-        }
-
-        if (existing is TypedField<string> typedEmpty)
-        {
-          typedEmpty.Values.Clear();
-          typedEmpty.Values.Add(Convert.ToBase64String(CryptoUtils.GetRandomBytes(32)));
-          return true;
-        }
-      }
-
-      var seed = Convert.ToBase64String(CryptoUtils.GetRandomBytes(32));
-      record.Fields.Add(new TypedField<string>("trafficEncryptionSeed") { Values = { seed } });
-      return true;
-    }
-
-    private static bool EnsureRemoteBrowserSettings(
-      TypedRecord record,
-      out TypedField<FieldPamRemoteBrowserSettings> settingsField,
-      out FieldPamRemoteBrowserConnectionSettings connection)
-    {
-      var dirty = false;
-      if (record.FindTypedField("pamRemoteBrowserSettings", null, out var field)
-          && field is TypedField<FieldPamRemoteBrowserSettings> typed)
-      {
-        settingsField = typed;
-        var settings = typed.Values.FirstOrDefault() ?? new FieldPamRemoteBrowserSettings();
-        if (typed.Values.Count == 0)
-        {
-          typed.Values.Add(settings);
-          dirty = true;
-        }
-
-        if (settings.Connection == null)
-        {
-          settings.Connection = new FieldPamRemoteBrowserConnectionSettings { Protocol = "http" };
-          dirty = true;
-        }
-        else if (string.IsNullOrEmpty(settings.Connection.Protocol))
-        {
-          settings.Connection.Protocol = "http";
-          dirty = true;
-        }
-
-        connection = settings.Connection;
-        return dirty;
-      }
-
-      connection = new FieldPamRemoteBrowserConnectionSettings
-      {
-        Protocol = "http",
-        HttpCredentialsUid = "",
-      };
-      settingsField = new TypedField<FieldPamRemoteBrowserSettings>("pamRemoteBrowserSettings")
-      {
-        Values = { new FieldPamRemoteBrowserSettings { Connection = connection } },
-      };
-      record.Fields.Add(settingsField);
-      return true;
     }
 
     private static bool ApplyAutofillCredentials(

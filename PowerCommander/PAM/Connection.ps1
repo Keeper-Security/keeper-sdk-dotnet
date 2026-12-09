@@ -55,6 +55,7 @@ function Set-KeeperPamConnection {
         Set-KeeperPamConnection -Record "<uid>" -Protocol ssh -Connections on
         Set-KeeperPamConnection -r "My Server" -c "AWS Config" -AdminUser "admin-user" -LaunchUser "launch-user"
         pam-connection-edit -r "<uid>" -Protocol rdp -ConnectionsRecording on
+        Set-KeeperPamConnection -Record "<pamCloudResource-uid>" -Configuration "<pam-config-uid>" -Connections on -Protocol http
     #>
     [CmdletBinding()]
     Param (

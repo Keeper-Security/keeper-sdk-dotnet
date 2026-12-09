@@ -76,6 +76,7 @@ function Set-KeeperPamRbi {
         Set-KeeperPamRbi -Record "<uid>" -RemoteBrowserIsolation on -AllowCopy off
         Set-KeeperPamRbi -r "My Browser" -c "AWS Config" -AllowedUrls "https://*.example.com"
         pam-rbi-edit -r "<uid>" -AllowFileDownloads on -SessionPersistence user
+        Set-KeeperPamRbi -Record "<pamCloudResource-uid>" -Configuration "<pam-config-uid>" -RemoteBrowserIsolation on -SessionPersistence user
     #>
     [CmdletBinding()]
     Param (
