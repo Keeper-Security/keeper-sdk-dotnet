@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using KeeperSecurity.Vault;
 
 namespace KeeperSecurity.Plugins.PAM
 {
@@ -20,6 +22,37 @@ namespace KeeperSecurity.Plugins.PAM
       "pamDatabase",
       "pamDirectory",
       "pamRemoteBrowser");
+
+    public const string RemoteBrowser = "pamRemoteBrowser";
+
+    public static readonly HashSet<string> ConnectionResource = Create(
+      "pamMachine", "pamDatabase", "pamDirectory", RemoteBrowser, "pamCloudResource");
+
+    public static readonly HashSet<string> RemoteBrowserIsolation = Create(
+      RemoteBrowser, "pamCloudResource");
+
+    public static bool IsOfType(string recordType, ISet<string> set)
+    {
+      return !string.IsNullOrEmpty(recordType) && set?.Contains(recordType) == true;
+    }
+
+    public static void EnsureRecordType(
+      TypedRecord record, string operation, Func<string, Exception> createError,
+      params ISet<string>[] allowedSets)
+    {
+      var type = record?.TypeName;
+      if (allowedSets != null && allowedSets.Any(set => IsOfType(type, set)))
+      {
+        return;
+      }
+
+      var supported = allowedSets == null
+        ? Enumerable.Empty<string>()
+        : allowedSets.Where(set => set != null).SelectMany(set => set);
+      var names = string.Join(", ", supported.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal));
+      throw createError($"Record {record?.Uid ?? "(none)"} of type \"{(string.IsNullOrEmpty(type) ? "(none)" : type)}\" "
+                        + $"is not supported for {operation}. Supported record types: {names}.");
+    }
 
     /// <summary>
     /// PAM resource types that support workflow configuration.

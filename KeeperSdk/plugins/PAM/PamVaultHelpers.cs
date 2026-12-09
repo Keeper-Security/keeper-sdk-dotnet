@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using KeeperSecurity.Utils;
 using KeeperSecurity.Vault;
 
 namespace KeeperSecurity.Plugins.PAM
@@ -22,6 +23,106 @@ namespace KeeperSecurity.Plugins.PAM
   /// </summary>
   public static class PamVaultHelpers
   {
+    private static readonly HashSet<string> SeedFieldFallbackTypes = new(StringComparer.Ordinal)
+    {
+      "pamDatabase", "pamDirectory", "pamMachine", PamRecordTypes.RemoteBrowser,
+    };
+
+    internal static void AddFieldPerSchema(
+      VaultOnline vault, TypedRecord record, ITypedField field, ISet<string> fallbackFieldsTypes)
+    {
+      var inFields = vault != null
+                     && vault.TryGetRecordTypeByName(record.TypeName, out var schema)
+                     && schema?.Fields != null
+        ? schema.Fields.Any(x => string.Equals(x.FieldName, field.FieldName, StringComparison.OrdinalIgnoreCase))
+        : PamRecordTypes.IsOfType(record.TypeName, fallbackFieldsTypes);
+
+      if (inFields)
+      {
+        record.Fields.Add(field);
+      }
+      else
+      {
+        record.Custom.Add(field);
+      }
+    }
+
+    internal static bool EnsureTrafficEncryptionSeed(VaultOnline vault, TypedRecord record)
+    {
+      if (record.FindTypedField("trafficEncryptionSeed", null, out var existing))
+      {
+        if (existing.Count > 0 && !string.IsNullOrEmpty(existing.GetValueAt(0)?.ToString()))
+        {
+          return false;
+        }
+
+        var replacement = Convert.ToBase64String(CryptoUtils.GetRandomBytes(32));
+        existing.ObjectValue = replacement;
+        if (!string.Equals(existing.GetValueAt(0)?.ToString(), replacement, StringComparison.Ordinal))
+        {
+          throw new InvalidOperationException($"Unable to update traffic encryption seed on record {record.Uid}.");
+        }
+
+        return true;
+      }
+
+      var seed = Convert.ToBase64String(CryptoUtils.GetRandomBytes(32));
+      AddFieldPerSchema(vault, record,
+        new TypedField<string>("trafficEncryptionSeed") { Values = { seed } },
+        SeedFieldFallbackTypes);
+      return true;
+    }
+
+    internal static bool EnsureRemoteBrowserSettings(
+      VaultOnline vault, TypedRecord record,
+      out TypedField<FieldPamRemoteBrowserSettings> settingsField,
+      out FieldPamRemoteBrowserConnectionSettings connection)
+    {
+      var dirty = false;
+      if (record.FindTypedField("pamRemoteBrowserSettings", null, out var field))
+      {
+        if (field is not TypedField<FieldPamRemoteBrowserSettings> typed)
+        {
+          throw new InvalidOperationException(
+            $"Unable to edit remote browser settings on record {record.Uid}: field has an unexpected type.");
+        }
+
+        settingsField = typed;
+        var settings = typed.Values.FirstOrDefault() ?? new FieldPamRemoteBrowserSettings();
+        if (typed.Values.Count == 0)
+        {
+          typed.Values.Add(settings);
+          dirty = true;
+        }
+
+        if (settings.Connection == null)
+        {
+          settings.Connection = new FieldPamRemoteBrowserConnectionSettings { Protocol = "http" };
+          dirty = true;
+        }
+        else if (string.IsNullOrEmpty(settings.Connection.Protocol))
+        {
+          settings.Connection.Protocol = "http";
+          dirty = true;
+        }
+
+        connection = settings.Connection;
+        return dirty;
+      }
+
+      connection = new FieldPamRemoteBrowserConnectionSettings
+      {
+        Protocol = "http",
+        HttpCredentialsUid = "",
+      };
+      settingsField = new TypedField<FieldPamRemoteBrowserSettings>("pamRemoteBrowserSettings")
+      {
+        Values = { new FieldPamRemoteBrowserSettings { Connection = connection } },
+      };
+      AddFieldPerSchema(vault, record, settingsField, PamRecordTypes.RemoteBrowserIsolation);
+      return true;
+    }
+
     public static Dictionary<string, TypedRecord> GetConfigurationRecords(VaultOnline vault)
     {
       if (vault == null)

@@ -221,6 +221,13 @@ For NSF field updates, the first dot or colon after `c.` or `f.` separates the f
 Use `get --format json <record-uid>` for a classic record object, or `get --format json --folder <folder-uid>` for a classic folder object. These use consistent field names and slash-delimited folder paths. Hidden record values are masked unless `--unmask` is supplied.
 Classic shared-folder JSON uses the same parent folder location shape (`uid: null`, `path: "/"` at the vault root). Unsupported record types return a clear error when JSON is requested.
 
+### PAM Connection and RBI Commands
+
+```text
+pam connection edit <pamCloudResource-uid> --configuration <pam-config-uid> --connections=on --protocol http
+pam rbi edit <pamCloudResource-uid> --configuration <pam-config-uid> --remote-browser-isolation on --session-persistence user
+```
+
 ### Attachment Management
 
 | Command | Alias | Description |

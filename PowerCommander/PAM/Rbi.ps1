@@ -7,10 +7,10 @@ function Set-KeeperPamRbi {
 
         .Description
         Edits RBI permissions, recording, URL allowlists, autofill, clipboard, and audio
-        settings for a pamRemoteBrowser record.
+        settings for a pamRemoteBrowser or pamCloudResource record.
 
         .Parameter Record
-        pamRemoteBrowser record UID or title. Alias: -r.
+        pamRemoteBrowser or pamCloudResource record UID or title. Alias: -r.
 
         .Parameter Configuration
         PAM Configuration UID or title. Alias: -c.
@@ -76,6 +76,7 @@ function Set-KeeperPamRbi {
         Set-KeeperPamRbi -Record "<uid>" -RemoteBrowserIsolation on -AllowCopy off
         Set-KeeperPamRbi -r "My Browser" -c "AWS Config" -AllowedUrls "https://*.example.com"
         pam-rbi-edit -r "<uid>" -AllowFileDownloads on -SessionPersistence user
+        Set-KeeperPamRbi -Record "<pamCloudResource-uid>" -Configuration "<pam-config-uid>" -RemoteBrowserIsolation on -SessionPersistence user
     #>
     [CmdletBinding()]
     Param (

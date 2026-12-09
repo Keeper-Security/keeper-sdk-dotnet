@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using KeeperSecurity.Authentication;
-using KeeperSecurity.Utils;
 using KeeperSecurity.Vault;
 
 namespace KeeperSecurity.Plugins.PAM
@@ -13,30 +12,11 @@ namespace KeeperSecurity.Plugins.PAM
   /// </summary>
   public static class ConnectionUtils
   {
-    private static readonly HashSet<string> ConnectionRecordTypes = new(StringComparer.Ordinal)
-    {
-      "pamMachine",
-      "pamDatabase",
-      "pamDirectory",
-      "pamRemoteBrowser",
-      "pamNetworkConfiguration",
-      "pamAwsConfiguration",
-      "pamAzureConfiguration",
-    };
-
     private static readonly HashSet<string> LaunchCredentialRecordTypes = new(StringComparer.Ordinal)
     {
       "pamMachine",
       "pamDatabase",
       "pamDirectory",
-    };
-
-    private static readonly HashSet<string> SeedRecordTypes = new(StringComparer.Ordinal)
-    {
-      "pamDatabase",
-      "pamDirectory",
-      "pamMachine",
-      "pamRemoteBrowser",
     };
 
     private static readonly HashSet<string> DbProtocols = new(StringComparer.OrdinalIgnoreCase)
@@ -93,13 +73,8 @@ namespace KeeperSecurity.Plugins.PAM
       }
 
       var recordType = record.TypeName ?? "";
-      if (!ConnectionRecordTypes.Contains(recordType) && !PamRecordTypes.Configuration.Contains(recordType))
-      {
-        throw new PamConnectionException(
-          "This record's type is not supported for connections. "
-          + "Connections are only supported on pamMachine, pamDatabase, pamDirectory, "
-          + "pamRemoteBrowser, and PAM configuration records.");
-      }
+      PamRecordTypes.EnsureRecordType(record, "connections", m => new PamConnectionException(m),
+        PamRecordTypes.ConnectionResource, PamRecordTypes.Configuration);
 
       ValidateTriState(options.Connections, "--connections");
       ValidateTriState(options.ConnectionsRecording, "--connections-recording");
@@ -162,20 +137,63 @@ namespace KeeperSecurity.Plugins.PAM
       PamConnectionEditResult result)
     {
       var recordType = record.TypeName ?? "";
+      var isRemoteBrowser = string.Equals(recordType, PamRecordTypes.RemoteBrowser, StringComparison.Ordinal);
       var connectionsEnabled = string.Equals(options.Connections, "on", StringComparison.OrdinalIgnoreCase);
       var connectionsTri = PamRotationGraph.ConvertAllowedSetting(options.Connections);
 
       ValidateScrollback(recordType, record, options);
-
-      var recordDirty = EnsureTrafficEncryptionSeed(record);
-      // pamRemoteBrowser uses pamRemoteBrowserSettings for recordingIncludeKeys; updating only pamSettings will not update the value used by the Web Vault/gateway..
-      if (string.Equals(recordType, "pamRemoteBrowser", StringComparison.Ordinal)
-          && options.KeyEvents != null)
+      if ((options.Protocol != null || options.ConnectionsOverridePort != null) && !connectionsEnabled)
       {
-        recordDirty |= ApplyRemoteBrowserKeyEvents(record, options.KeyEvents);
+        throw new PamConnectionException(
+          "Connection override port and protocol can be set only when connections are enabled with --connections=on.");
       }
 
-      recordDirty |= ApplyPamSettings(record, options, connectionsEnabled);
+      if (options.ClearLaunchUser && !LaunchCredentialRecordTypes.Contains(recordType))
+      {
+        throw new PamConnectionException(
+          "--clear-launch-user is only supported for pamMachine, pamDatabase, and pamDirectory records.");
+      }
+
+      if (!string.IsNullOrWhiteSpace(options.LaunchUser) && !LaunchCredentialRecordTypes.Contains(recordType))
+      {
+        throw new PamConnectionException(
+          "Launch credentials are only supported for pamMachine, pamDatabase, and pamDirectory records.");
+      }
+
+      bool? rotateOnTermination = null;
+      if (!string.IsNullOrWhiteSpace(options.RotateOnTermination))
+      {
+        if (!LaunchCredentialRecordTypes.Contains(recordType))
+        {
+          throw new PamConnectionException(
+            "--rotate-on-termination is only supported for pamMachine, pamDatabase, and pamDirectory records.");
+        }
+
+        rotateOnTermination = string.Equals(options.RotateOnTermination, "on", StringComparison.OrdinalIgnoreCase)
+          ? true
+          : string.Equals(options.RotateOnTermination, "off", StringComparison.OrdinalIgnoreCase)
+            ? false
+            : throw new PamConnectionException("--rotate-on-termination must be on or off.");
+      }
+
+      var adminUid = ResolveAdminUid(vault, options.AdminUser, recordType);
+
+      bool recordDirty;
+      try
+      {
+        recordDirty = PamVaultHelpers.EnsureTrafficEncryptionSeed(vault, record);
+        // pamRemoteBrowser uses pamRemoteBrowserSettings for recordingIncludeKeys.
+        if (isRemoteBrowser && options.KeyEvents != null)
+        {
+          recordDirty |= ApplyRemoteBrowserKeyEvents(vault, record, options.KeyEvents);
+        }
+
+        recordDirty |= ApplyPamSettings(record, options, connectionsEnabled, isRemoteBrowser);
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new PamConnectionException(ex.Message, ex);
+      }
 
       if (recordDirty)
       {
@@ -248,25 +266,9 @@ namespace KeeperSecurity.Plugins.PAM
           + $"Use: pam-connection edit {record.Uid} --configuration {configUid} --connections=on");
       }
 
-      var allowedSettingsName = string.Equals(recordType, "pamRemoteBrowser", StringComparison.Ordinal)
+      var allowedSettingsName = isRemoteBrowser
         ? "pamRemoteBrowserSettings"
         : "allowedSettings";
-
-      bool? rotateOnTermination = null;
-      if (!string.IsNullOrWhiteSpace(options.RotateOnTermination))
-      {
-        if (!LaunchCredentialRecordTypes.Contains(recordType))
-        {
-          throw new PamConnectionException(
-            "--rotate-on-termination is only supported for pamMachine, pamDatabase, and pamDirectory records.");
-        }
-
-        rotateOnTermination = string.Equals(options.RotateOnTermination, "on", StringComparison.OrdinalIgnoreCase)
-          ? true
-          : string.Equals(options.RotateOnTermination, "off", StringComparison.OrdinalIgnoreCase)
-            ? false
-            : throw new PamConnectionException("--rotate-on-termination must be on or off.");
-      }
 
       var needAllowed = options.Connections != null
                         || options.ConnectionsRecording != null
@@ -285,17 +287,10 @@ namespace KeeperSecurity.Plugins.PAM
         result.GraphUpdated = true;
       }
 
-      var adminUid = ResolveAdminUid(vault, options.AdminUser, recordType);
       var applyLaunch = false;
       string launchUid = null;
       if (options.ClearLaunchUser)
       {
-        if (!LaunchCredentialRecordTypes.Contains(recordType))
-        {
-          throw new PamConnectionException(
-            "--clear-launch-user is only supported for pamMachine, pamDatabase, and pamDirectory records.");
-        }
-
         applyLaunch = true;
       }
       else if (!string.IsNullOrWhiteSpace(options.LaunchUser))
@@ -304,12 +299,6 @@ namespace KeeperSecurity.Plugins.PAM
         if (launch == null)
         {
           throw new PamConnectionException($"Launch user record \"{options.LaunchUser}\" not found.");
-        }
-
-        if (!LaunchCredentialRecordTypes.Contains(recordType))
-        {
-          throw new PamConnectionException(
-            "Launch credentials are only supported for pamMachine, pamDatabase, and pamDirectory records.");
         }
 
         applyLaunch = true;
@@ -408,9 +397,15 @@ namespace KeeperSecurity.Plugins.PAM
 
     private static string ResolveAdminUid(VaultOnline vault, string adminUser, string recordType)
     {
-      if (string.IsNullOrWhiteSpace(adminUser) || !LaunchCredentialRecordTypes.Contains(recordType))
+      if (string.IsNullOrWhiteSpace(adminUser))
       {
         return null;
+      }
+
+      if (!LaunchCredentialRecordTypes.Contains(recordType))
+      {
+        throw new PamConnectionException(
+          "--admin-user is only supported for pamMachine, pamDatabase, and pamDirectory records.");
       }
 
       var admin = PamVaultHelpers.ResolveRecord(vault, adminUser.Trim(), new[] { "pamUser" });
@@ -479,13 +474,9 @@ namespace KeeperSecurity.Plugins.PAM
 
     private static TypedRecord ResolveConnectionRecord(VaultOnline vault, string identifier)
     {
-      var allowed = ConnectionRecordTypes
-        .Concat(PamRecordTypes.Configuration)
-        .Distinct(StringComparer.Ordinal)
-        .ToArray();
       try
       {
-        return PamVaultHelpers.ResolveRecord(vault, identifier, allowed);
+        return PamVaultHelpers.ResolveRecord(vault, identifier, null);
       }
       catch (InvalidOperationException ex)
       {
@@ -493,46 +484,14 @@ namespace KeeperSecurity.Plugins.PAM
       }
     }
 
-    private static bool EnsureTrafficEncryptionSeed(TypedRecord record)
-    {
-      if (record.FindTypedField("trafficEncryptionSeed", null, out var existing))
-      {
-        var value = existing.GetValueAt(0)?.ToString();
-        if (!string.IsNullOrEmpty(value))
-        {
-          return false;
-        }
-
-        if (existing is TypedField<string> typedEmpty)
-        {
-          typedEmpty.Values.Clear();
-          typedEmpty.Values.Add(Convert.ToBase64String(CryptoUtils.GetRandomBytes(32)));
-          return true;
-        }
-      }
-
-      var seed = Convert.ToBase64String(CryptoUtils.GetRandomBytes(32));
-      var seedField = new TypedField<string>("trafficEncryptionSeed") { Values = { seed } };
-      if (SeedRecordTypes.Contains(record.TypeName ?? ""))
-      {
-        record.Fields.Add(seedField);
-      }
-      else
-      {
-        record.Custom.Add(seedField);
-      }
-
-      return true;
-    }
-
-    private static bool ApplyPamSettings(TypedRecord record, PamConnectionEditOptions options, bool connectionsOn)
+    private static bool ApplyPamSettings(
+      TypedRecord record, PamConnectionEditOptions options, bool connectionsOn, bool isRemoteBrowser)
     {
       var dirty = false;
       var protocolRequested = options.Protocol != null;
       var portRequested = options.ConnectionsOverridePort != null;
       // Key-events for pamRemoteBrowser are applied via ApplyRemoteBrowserKeyEvents.
-      var keyEventsRequested = options.KeyEvents != null
-                               && !string.Equals(record.TypeName, "pamRemoteBrowser", StringComparison.Ordinal);
+      var keyEventsRequested = options.KeyEvents != null && !isRemoteBrowser;
       var scrollbackRequested = options.Scrollback != null;
 
       if (!protocolRequested && !portRequested && !keyEventsRequested && !scrollbackRequested && !connectionsOn)
@@ -597,12 +556,6 @@ namespace KeeperSecurity.Plugins.PAM
           }
         }
       }
-      else if (protocolRequested || portRequested)
-      {
-        throw new PamConnectionException(
-          "Connection override port and protocol can be set only when connections are enabled with --connections=on.");
-      }
-
       if (keyEventsRequested)
       {
         dirty |= ApplyKeyEvents(settings.Connection, options.KeyEvents);
@@ -625,9 +578,9 @@ namespace KeeperSecurity.Plugins.PAM
     /// <summary>
     /// Apply --key-events to pamRemoteBrowserSettings.connection.
     /// </summary>
-    private static bool ApplyRemoteBrowserKeyEvents(TypedRecord record, string keyEvents)
+    private static bool ApplyRemoteBrowserKeyEvents(VaultOnline vault, TypedRecord record, string keyEvents)
     {
-      var dirty = EnsureRemoteBrowserSettings(record, out var settingsField, out var connection);
+      var dirty = PamVaultHelpers.EnsureRemoteBrowserSettings(vault, record, out var settingsField, out var connection);
       dirty |= ApplyKeyEvents(connection, keyEvents);
       if (!dirty)
       {
@@ -636,51 +589,6 @@ namespace KeeperSecurity.Plugins.PAM
 
       settingsField.Values.Clear();
       settingsField.Values.Add(new FieldPamRemoteBrowserSettings { Connection = connection });
-      return true;
-    }
-
-    private static bool EnsureRemoteBrowserSettings(
-      TypedRecord record,
-      out TypedField<FieldPamRemoteBrowserSettings> settingsField,
-      out FieldPamRemoteBrowserConnectionSettings connection)
-    {
-      var dirty = false;
-      if (record.FindTypedField("pamRemoteBrowserSettings", null, out var field)
-          && field is TypedField<FieldPamRemoteBrowserSettings> typed)
-      {
-        settingsField = typed;
-        var settings = typed.Values.FirstOrDefault() ?? new FieldPamRemoteBrowserSettings();
-        if (typed.Values.Count == 0)
-        {
-          typed.Values.Add(settings);
-          dirty = true;
-        }
-
-        if (settings.Connection == null)
-        {
-          settings.Connection = new FieldPamRemoteBrowserConnectionSettings { Protocol = "http" };
-          dirty = true;
-        }
-        else if (string.IsNullOrEmpty(settings.Connection.Protocol))
-        {
-          settings.Connection.Protocol = "http";
-          dirty = true;
-        }
-
-        connection = settings.Connection;
-        return dirty;
-      }
-
-      connection = new FieldPamRemoteBrowserConnectionSettings
-      {
-        Protocol = "http",
-        HttpCredentialsUid = "",
-      };
-      settingsField = new TypedField<FieldPamRemoteBrowserSettings>("pamRemoteBrowserSettings")
-      {
-        Values = { new FieldPamRemoteBrowserSettings { Connection = connection } },
-      };
-      record.Fields.Add(settingsField);
       return true;
     }
 
