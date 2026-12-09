@@ -1,6 +1,7 @@
 #requires -Version 5.1
 
 . "$PSScriptRoot/NsfBatchSampleData.ps1"
+. "$PSScriptRoot/NsfConversionHelpers.ps1"
 
 $script:KdNsfGenerateFieldValueToken = '$GEN'
 
