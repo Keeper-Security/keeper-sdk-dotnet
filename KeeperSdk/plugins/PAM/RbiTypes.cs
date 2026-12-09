@@ -8,7 +8,7 @@ namespace KeeperSecurity.Plugins.PAM
   /// </summary>
   public class PamRbiEditOptions
   {
-    /// <summary>pamRemoteBrowser record UID or title.</summary>
+    /// <summary>pamRemoteBrowser or pamCloudResource record UID or title.</summary>
     public string Record { get; set; }
 
     /// <summary>PAM Configuration UID or title.</summary>

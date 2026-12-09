@@ -28,7 +28,7 @@ namespace KeeperSecurity.Plugins.PAM
     };
 
     /// <summary>
-    /// Configure Remote Browser Isolation settings on a pamRemoteBrowser record.
+    /// Configure Remote Browser Isolation settings on a browser-capable PAM resource.
     /// </summary>
     public static async Task<PamRbiEditResult> EditRbiAsync(VaultOnline vault, PamRbiEditOptions options)
     {
@@ -83,11 +83,11 @@ namespace KeeperSecurity.Plugins.PAM
         throw new PamRbiException($"Record \"{options.Record}\" not found.");
       }
 
-      if (!string.Equals(record.TypeName, "pamRemoteBrowser", StringComparison.Ordinal))
+      if (!PamRecordTypes.SupportsBrowserSettings(record.TypeName))
       {
         throw new PamRbiException(
           $"Record {record.Uid} of type {record.TypeName} cannot be set up for RBI connections. "
-          + "RBI connection records must be of type: pamRemoteBrowser");
+          + "RBI connection records must be of type: pamRemoteBrowser or pamCloudResource");
       }
 
       var result = new PamRbiEditResult { RecordUid = record.Uid };
@@ -202,7 +202,7 @@ namespace KeeperSecurity.Plugins.PAM
 
       AppendConfigPermissionWarnings(graph, configUid, options.Silent, result);
 
-      // pamRemoteBrowser graph ACL flags live under pamRemoteBrowserSettings (same as pam-connection),
+      // Browser resource graph ACL flags live under pamRemoteBrowserSettings (same as pam-connection).
       string connectionsVal = null;
       string recordingVal = null;
       if (options.RemoteBrowserIsolation != null)
@@ -317,7 +317,7 @@ namespace KeeperSecurity.Plugins.PAM
     {
       try
       {
-        return PamVaultHelpers.ResolveRecord(vault, identifier, new[] { "pamRemoteBrowser" });
+        return PamVaultHelpers.ResolveRecord(vault, identifier, null);
       }
       catch (InvalidOperationException ex)
       {
