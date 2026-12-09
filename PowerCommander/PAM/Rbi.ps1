@@ -7,10 +7,10 @@ function Set-KeeperPamRbi {
 
         .Description
         Edits RBI permissions, recording, URL allowlists, autofill, clipboard, and audio
-        settings for a pamRemoteBrowser record.
+        settings for a pamRemoteBrowser or pamCloudResource record.
 
         .Parameter Record
-        pamRemoteBrowser record UID or title. Alias: -r.
+        pamRemoteBrowser or pamCloudResource record UID or title. Alias: -r.
 
         .Parameter Configuration
         PAM Configuration UID or title. Alias: -c.

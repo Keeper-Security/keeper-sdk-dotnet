@@ -142,10 +142,10 @@ namespace Commander.PAM
         [Value(0, Required = false, HelpText = "Command: edit (default)")]
         public string Command { get; set; }
 
-        [Value(1, Required = false, HelpText = "pamRemoteBrowser record UID / title")]
+        [Value(1, Required = false, HelpText = "pamRemoteBrowser or pamCloudResource record UID / title")]
         public string Record { get; set; }
 
-        [Option('r', "record", Required = false, HelpText = "pamRemoteBrowser record UID or path")]
+        [Option('r', "record", Required = false, HelpText = "pamRemoteBrowser or pamCloudResource record UID or path")]
         public string RecordFlag { get; set; }
 
         [Option('c', "configuration", Required = false, HelpText = "PAM Configuration UID or title")]

@@ -21,6 +21,16 @@ namespace KeeperSecurity.Plugins.PAM
       "pamDirectory",
       "pamRemoteBrowser");
 
+    /// <summary>PAM resources with remote browser connection settings.</summary>
+    public static readonly HashSet<string> BrowserSettings = Create(
+      "pamRemoteBrowser",
+      "pamCloudResource");
+
+    public static bool SupportsBrowserSettings(string recordType)
+    {
+      return BrowserSettings.Contains(recordType ?? "");
+    }
+
     /// <summary>
     /// PAM resource types that support workflow configuration.
     /// </summary>
