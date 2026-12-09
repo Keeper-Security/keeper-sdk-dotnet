@@ -94,6 +94,13 @@ dotnet run --project Commander/Commander.csproj
 
 ## Quick Start Guide
 
+PAM cloud resource connection and RBI settings can be edited with:
+
+```text
+pam connection edit <pamCloudResource-uid> --configuration <pam-config-uid> --connections=on --protocol http
+pam rbi edit <pamCloudResource-uid> --configuration <pam-config-uid> --remote-browser-isolation on --session-persistence user
+```
+
 ### First Time Setup
 
 1. **Launch Commander** - You'll see the interactive prompt:
