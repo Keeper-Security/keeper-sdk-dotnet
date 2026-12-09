@@ -1111,6 +1111,10 @@ Official documentation (**Keeper Docs / GitBook**): **[Shared folder — without
     ```
     PS > pam-connection-edit -r "<resource-uid>" -c "<pam-config-uid>" -Protocol rdp -ConnectionsRecording on
     ```
+    For a cloud resource:
+    ```
+    PS > Set-KeeperPamConnection -Record "<pamCloudResource-uid>" -Configuration "<pam-config-uid>" -Connections on -Protocol http
+    ```
 
 65. Edit PAM Remote Browser Isolation (RBI) settings
     ```
@@ -1119,6 +1123,10 @@ Official documentation (**Keeper Docs / GitBook**): **[Shared folder — without
     or using the alias
     ```
     PS > pam-rbi-edit -r "<pamRemoteBrowser-uid>" -c "<pam-config-uid>" -AllowCopy off -fu on -fd on
+    ```
+    For a cloud resource:
+    ```
+    PS > Set-KeeperPamRbi -Record "<pamCloudResource-uid>" -Configuration "<pam-config-uid>" -RemoteBrowserIsolation on -SessionPersistence user
     ```
 
 66. Run PAM launch preflight
