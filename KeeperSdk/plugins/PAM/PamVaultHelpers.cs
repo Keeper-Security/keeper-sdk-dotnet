@@ -28,13 +28,13 @@ namespace KeeperSecurity.Plugins.PAM
       "pamDatabase", "pamDirectory", "pamMachine", PamRecordTypes.RemoteBrowser,
     };
 
-    public static void AddFieldPerSchema(
+    internal static void AddFieldPerSchema(
       VaultOnline vault, TypedRecord record, ITypedField field, ISet<string> fallbackFieldsTypes)
     {
       var inFields = vault != null
                      && vault.TryGetRecordTypeByName(record.TypeName, out var schema)
                      && schema?.Fields != null
-        ? schema.Fields.Any(x => string.Equals(x.FieldName, field.FieldName, StringComparison.Ordinal))
+        ? schema.Fields.Any(x => string.Equals(x.FieldName, field.FieldName, StringComparison.OrdinalIgnoreCase))
         : PamRecordTypes.IsOfType(record.TypeName, fallbackFieldsTypes);
 
       if (inFields)
@@ -47,7 +47,7 @@ namespace KeeperSecurity.Plugins.PAM
       }
     }
 
-    public static bool EnsureTrafficEncryptionSeed(VaultOnline vault, TypedRecord record)
+    internal static bool EnsureTrafficEncryptionSeed(VaultOnline vault, TypedRecord record)
     {
       if (record.FindTypedField("trafficEncryptionSeed", null, out var existing))
       {
@@ -73,7 +73,7 @@ namespace KeeperSecurity.Plugins.PAM
       return true;
     }
 
-    public static bool EnsureRemoteBrowserSettings(
+    internal static bool EnsureRemoteBrowserSettings(
       VaultOnline vault, TypedRecord record,
       out TypedField<FieldPamRemoteBrowserSettings> settingsField,
       out FieldPamRemoteBrowserConnectionSettings connection)

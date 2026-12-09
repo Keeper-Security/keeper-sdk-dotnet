@@ -556,12 +556,6 @@ namespace KeeperSecurity.Plugins.PAM
           }
         }
       }
-      else if (protocolRequested || portRequested)
-      {
-        throw new PamConnectionException(
-          "Connection override port and protocol can be set only when connections are enabled with --connections=on.");
-      }
-
       if (keyEventsRequested)
       {
         dirty |= ApplyKeyEvents(settings.Connection, options.KeyEvents);
