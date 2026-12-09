@@ -15,6 +15,10 @@ namespace Commander
             var deletionStarted = false;
             try
             {
+                if (string.IsNullOrWhiteSpace(options.Source))
+                    throw new ArgumentException("A Classic source folder is required.");
+                if (options.Folder != null && string.IsNullOrWhiteSpace(options.Folder))
+                    throw new ArgumentException("An NSF destination must be a folder UID, name, or path.");
                 if (options.Retry && options.Force)
                     throw new ArgumentException("--retry cannot be combined with --force.");
 
@@ -25,7 +29,6 @@ namespace Commander
                 var destination = await ResolveDestinationAsync(vault, options.Folder, options.Force).ConfigureAwait(false);
                 if (destination.Cancelled) return;
 
-                Console.WriteLine("[1/6] Planning and checking the Classic source...");
                 plan = await vault.PlanClassicFolderToKeeperNSF(source.FolderUid, destination.Uid, options.Retry)
                     .ConfigureAwait(false);
                 PrintPreview(vault, source, plan);
@@ -44,21 +47,15 @@ namespace Commander
                 var lastStage = 1;
                 while (!conversion.IsCompleted)
                 {
-                    PrintStages(plan.Stage, ref lastStage);
+                    PrintStages(plan.Stage, plan.RecordUids.Count, ref lastStage);
                     await Task.Delay(200).ConfigureAwait(false);
                 }
-                PrintStages(plan.Stage, ref lastStage);
+                PrintStages(plan.Stage, plan.RecordUids.Count, ref lastStage);
                 await conversion.ConfigureAwait(false);
 
                 if (!plan.Complete)
                 {
-                    Console.WriteLine("WARNING: Conversion is partial. The Classic source was retained.");
-                    if (plan.StatusVerified)
-                        Console.WriteLine($"  Records confirmed in NSF: {plan.ConfirmedRecords}; " +
-                            $"unconverted records in Classic: {plan.RecordsStillInClassic}.");
-                    foreach (var issue in plan.Issues) Console.WriteLine($"  - {Escape(issue)}");
-                    Console.WriteLine($"Retry: nsf-convert-folder {plan.SourceUid} --retry" +
-                        (string.IsNullOrEmpty(plan.DestinationUid) ? "" : $" --folder {plan.DestinationUid}"));
+                    PrintIncomplete(plan);
                     return;
                 }
 
@@ -93,7 +90,7 @@ namespace Commander
                 if (deletionStarted)
                     Console.WriteLine("Source deletion could not be confirmed. Run sync-down and inspect both trees before retrying.");
                 else if (plan?.Stage >= 2)
-                    Console.WriteLine("The Classic source was retained. Review any NSF folders created before retrying.");
+                    PrintIncomplete(plan);
                 else
                     Console.WriteLine("Conversion was not started; no NSF changes were made.");
             }
@@ -131,13 +128,24 @@ namespace Commander
         private static void PrintPreview(VaultOnline vault, FolderNode source, KeeperNSFFolderConversionPlan plan)
         {
             Console.WriteLine("Classic-to-NSF folder conversion preview");
+            Console.WriteLine("WARNING: Record conversion is permanent. After verification, deleting the Classic source permanently removes its remaining folder tree.");
             Console.WriteLine($"Source: {Escape(source.Name)} ({source.FolderUid})");
             var destination = string.IsNullOrEmpty(plan.DestinationUid)
                 ? "NSF root" : $"{Escape(NsfHelpers.GetFolderPath(vault, plan.DestinationUid))} ({plan.DestinationUid})";
             Console.WriteLine($"Destination: {destination}");
+            if (plan.DestinationAccess.Count != 0)
+            {
+                Console.WriteLine("Destination access that converted items may inherit:");
+                foreach (var accessor in plan.DestinationAccess)
+                    Console.WriteLine($"  {Escape(accessor.Type)}: {Escape(accessor.Accessor)} — {Escape(accessor.Role)}" +
+                        (accessor.Inherited ? " (inherited)" : " (direct)"));
+            }
             Console.WriteLine($"Folders: {plan.Folders.Count}; records: {plan.RecordUids.Count}; " +
                 $"PAM skipped: {plan.SkippedPamRecordUids.Count}.");
             var destinationDepth = plan.Folders[0].TargetDepth - 1;
+            var flattenedCount = plan.Folders.Count(x => x.SourceDepth > x.TargetDepth - destinationDepth);
+            if (flattenedCount != 0)
+                Console.WriteLine($"WARNING: {flattenedCount} folder(s) exceed the available NSF depth and will be moved up to a shallower level. The folder structure will change.");
             foreach (var entry in plan.Folders)
             {
                 var parent = entry.TargetParentSourceUid ?? plan.DestinationUid ?? "NSF root";
@@ -188,18 +196,41 @@ namespace Commander
             return true;
         }
 
-        private static void PrintStages(int current, ref int last)
+        private static void PrintStages(int current, int recordCount, ref int last)
         {
             var messages = new Dictionary<int, string>
             {
                 [2] = "Creating NSF folder structure...",
                 [3] = "Migrating folder permissions and application shares...",
-                [4] = "Converting records and preserving placements and record shares...",
-                [5] = "Verifying conversion results..."
+                [4] = $"Converting {recordCount} supported Classic record(s)...",
+                [5] = "Applying record permissions and preserving placements and app shares...",
+                [6] = "Verifying conversion results..."
             };
-            for (var stage = last + 1; stage <= Math.Min(current, 5); stage++)
-                Console.WriteLine($"[{stage}/6] {messages[stage]}");
-            last = Math.Max(last, Math.Min(current, 5));
+            for (var stage = last + 1; stage <= Math.Min(current, 6); stage++)
+                Console.WriteLine($"[{stage - 1}/6] {messages[stage]}");
+            last = Math.Max(last, Math.Min(current, 6));
+        }
+
+        private static void PrintIncomplete(KeeperNSFFolderConversionPlan plan)
+        {
+            Console.WriteLine("WARNING: Conversion is incomplete. The Classic source was retained; no rollback was attempted.");
+            PrintRecordList("Records confirmed in NSF", plan.ConfirmedRecordUids);
+            PrintRecordList("Records still placed in Classic", plan.ClassicRecordUids);
+            PrintRecordList("Records with unconfirmed conversion result", plan.UnconfirmedRecordUids);
+            if (!plan.StatusVerified)
+                Console.WriteLine("Record status was read from the current cache; final sync verification did not complete.");
+            Console.WriteLine($"Folders created: {plan.Folders.Count(x => x.TargetUid != null && x.ReuseFolderUid == null)}; " +
+                $"folders reused: {plan.ReusedFolders}.");
+            foreach (var issue in plan.Issues) Console.WriteLine($"  - {Escape(issue)}");
+            Console.WriteLine($"Retry: nsf-convert-folder \"{plan.SourceUid}\" --retry" +
+                (string.IsNullOrEmpty(plan.DestinationUid) ? "" : $" --folder \"{plan.DestinationUid}\""));
+            Console.WriteLine("Verify the Classic and NSF trees before deleting the source.");
+        }
+
+        private static void PrintRecordList(string title, IReadOnlyList<string> uids)
+        {
+            Console.WriteLine($"{title}: {uids.Count}");
+            foreach (var uid in uids) Console.WriteLine($"  {uid}");
         }
 
         private static string Escape(string text) => KeeperNSFFolderConversionHelpers.SanitizeForDisplay(text);

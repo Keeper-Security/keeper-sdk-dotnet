@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
@@ -18,8 +19,13 @@ namespace KeeperSecurity.Vault
             if (value == null) return string.Empty;
             var output = new StringBuilder(value.Length);
             foreach (var character in value)
-                if (char.IsControl(character)) output.Append("\\u").Append(((int)character).ToString("X4"));
+            {
+                var category = char.GetUnicodeCategory(character);
+                if (char.IsControl(character) || category == UnicodeCategory.Format ||
+                    category == UnicodeCategory.LineSeparator || category == UnicodeCategory.ParagraphSeparator)
+                    output.Append("\\u").Append(((int)character).ToString("X4"));
                 else output.Append(character);
+            }
             return output.ToString();
         }
 
@@ -115,7 +121,7 @@ namespace KeeperSecurity.Vault
     public sealed class KeeperNSFFolderConversionPlan
     {
         private volatile int _stage;
-        /// <summary>Current conversion stage, from 1 (preview) through 6 (source cleanup).</summary>
+        /// <summary>Current conversion stage, from 1 (preview) through 6 (verification).</summary>
         public int Stage { get => _stage; internal set => _stage = value; }
         public string SourceUid { get; internal set; }
         public string DestinationUid { get; internal set; }
@@ -131,6 +137,11 @@ namespace KeeperSecurity.Vault
         public bool StatusVerified { get; internal set; }
         public int ConfirmedRecords { get; internal set; }
         public int RecordsStillInClassic { get; internal set; }
+        public IReadOnlyList<string> ConfirmedRecordUids { get; internal set; } = Array.Empty<string>();
+        public IReadOnlyList<string> ClassicRecordUids { get; internal set; } = Array.Empty<string>();
+        public IReadOnlyList<string> UnconfirmedRecordUids { get; internal set; } = Array.Empty<string>();
+        public IReadOnlyList<KeeperNSFConversionDestinationAccess> DestinationAccess { get; internal set; } =
+            Array.Empty<KeeperNSFConversionDestinationAccess>();
         public List<string> Issues { get; } = new List<string>();
         internal Dictionary<string, List<string>> Placements { get; set; }
         internal Dictionary<string, KeeperNSFFolderConversionEntry> EntryBySourceUid { get; set; }
@@ -139,6 +150,16 @@ namespace KeeperSecurity.Vault
         internal List<(string AppUid, string SourceUid, bool Editable)> AppShares { get; set; }
         internal Dictionary<string, byte[]> ApplicationKeys { get; set; }
         internal List<KeeperNSFConversionRecordGrant> RecordGrants { get; set; }
+        internal HashSet<string> SuccessfulConversionUids { get; } = new HashSet<string>(StringComparer.Ordinal);
+    }
+
+    /// <summary>Access to the existing NSF destination that may be inherited by converted items.</summary>
+    public sealed class KeeperNSFConversionDestinationAccess
+    {
+        public string Accessor { get; internal set; }
+        public string Type { get; internal set; }
+        public string Role { get; internal set; }
+        public bool Inherited { get; internal set; }
     }
 
     internal sealed class KeeperNSFConversionRecordGrant
@@ -173,6 +194,8 @@ namespace KeeperSecurity.Vault
             if (destination != null && (destination.FolderKey == null || destination.FolderKey.Length != 32))
                 throw new InvalidOperationException("The destination NSF folder key is unavailable.");
             IReadOnlyList<FolderProto.FolderAccessData> destinationAccess = Array.Empty<FolderProto.FolderAccessData>();
+            IReadOnlyList<KeeperNSFConversionDestinationAccess> destinationAccessPreview =
+                Array.Empty<KeeperNSFConversionDestinationAccess>();
             if (destination != null)
             {
                 var accessErrors = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -180,6 +203,28 @@ namespace KeeperSecurity.Vault
                     errorsByFolderUid: accessErrors).ConfigureAwait(false);
                 if (accessErrors.TryGetValue(destinationUid, out var accessError))
                     throw new InvalidOperationException($"Destination access could not be read: {accessError}");
+                var usernames = await GetShareObjectUsernamesAsync().ConfigureAwait(false) ??
+                    new Dictionary<string, string>(StringComparer.Ordinal);
+                destinationAccessPreview = destinationAccess.Where(x => x != null && !x.DeniedAccess &&
+                        x.AccessTypeUid != null && !x.AccessTypeUid.IsEmpty)
+                    .Select(x =>
+                    {
+                        var uid = x.AccessTypeUid.ToByteArray().Base64UrlEncode();
+                        var type = x.AccessType == FolderProto.AccessType.AtTeam ? "team" :
+                            x.AccessType == FolderProto.AccessType.AtApplication ? "application" :
+                            x.AccessType == FolderProto.AccessType.AtOwner ? "owner" : "user";
+                        var name = string.Empty;
+                        if (type == "user" || type == "owner")
+                        {
+                            if (!usernames.TryGetValue(uid, out name) && !TryGetUsername(uid, out name))
+                                name = string.Empty;
+                        }
+                        return new KeeperNSFConversionDestinationAccess
+                        {
+                            Accessor = string.IsNullOrEmpty(name) ? uid : name,
+                            Type = type, Role = RoleFromAccessType((int)x.AccessRoleType), Inherited = x.Inherited
+                        };
+                    }).ToArray();
             }
 
             var destinationDepth = 0;
@@ -341,12 +386,12 @@ namespace KeeperSecurity.Vault
                 RecordUids = placements.Keys.ToArray(), SkippedPamRecordUids = skippedPam.ToArray(),
                 Retry = retry, Placements = placements, EntryBySourceUid = entryBySourceUid,
                 ScopeBySourceUid = scopeBySourceUid, Grants = grants, RecordGrants = recordGrants, AppShares = appShares,
-                ApplicationKeys = applicationKeys, Stage = 1
+                ApplicationKeys = applicationKeys, Stage = 1, DestinationAccess = destinationAccessPreview
             };
             if (!retry && entries[0].RecordUids.Count == 0 && KeeperNSFFolderNodes.Any(x =>
                     HasConversionParent(x, destinationUid) &&
                     string.Equals(x.Name, entries[0].Name, StringComparison.Ordinal) &&
-                    x.Records.Count > 0))
+                    x.Records?.Count > 0))
                 throw new InvalidOperationException(
                     $"Classic folder {sourceUid} no longer lists records, but a same-name NSF folder contains records. " +
                     "Inspect the existing NSF folder before starting another conversion.");
@@ -362,10 +407,14 @@ namespace KeeperSecurity.Vault
         public IReadOnlyList<string> GetClassicFolderRetryCandidates(KeeperNSFFolderConversionPlan plan, string sourceUid)
         {
             if (plan == null || !plan.Retry) throw new ArgumentException("A retry plan is required.", nameof(plan));
+            if (string.IsNullOrWhiteSpace(sourceUid))
+                throw new ArgumentException("A source folder UID is required.", nameof(sourceUid));
             plan.EntryBySourceUid.TryGetValue(sourceUid, out var entry);
             if (entry == null) throw new ArgumentException("Source folder is not in the plan.", nameof(sourceUid));
-            var parent = entry.TargetParentSourceUid == null ? null :
-                plan.EntryBySourceUid[entry.TargetParentSourceUid];
+            KeeperNSFFolderConversionEntry parent = null;
+            if (entry.TargetParentSourceUid != null &&
+                !plan.EntryBySourceUid.TryGetValue(entry.TargetParentSourceUid, out parent))
+                throw new InvalidOperationException($"Parent folder {entry.TargetParentSourceUid} is missing from the plan.");
             if (parent != null && parent.ReuseFolderUid == null)
                 return entry.CandidateFolderUids = Array.Empty<string>();
             var parentUid = parent == null ? plan.DestinationUid : parent.ReuseFolderUid;
@@ -401,6 +450,7 @@ namespace KeeperSecurity.Vault
                 list.Add(row);
             }
             var grants = new List<KeeperNSFConversionRecordGrant>();
+            var permissionsByScope = new Dictionary<string, Dictionary<string, SharedFolderRecord>>(StringComparer.Ordinal);
             foreach (var placement in placements)
             {
                 var contributions = new Dictionary<(bool Team, string Uid),
@@ -412,7 +462,14 @@ namespace KeeperSecurity.Vault
                     if (string.IsNullOrEmpty(scopeUid) || !seenScopes.Add(scopeUid)) continue;
                     if (!TryGetSharedFolder(scopeUid, out var shared))
                         throw new InvalidOperationException($"Classic shared folder {scopeUid} access is unavailable.");
-                    var record = shared.RecordPermissions.FirstOrDefault(x => x.RecordUid == placement.Key);
+                    if (!permissionsByScope.TryGetValue(scopeUid, out var permissionsByRecord))
+                    {
+                        permissionsByRecord = shared.RecordPermissions.Where(x => x?.RecordUid != null)
+                            .GroupBy(x => x.RecordUid, StringComparer.Ordinal)
+                            .ToDictionary(x => x.Key, x => x.First(), StringComparer.Ordinal);
+                        permissionsByScope.Add(scopeUid, permissionsByRecord);
+                    }
+                    permissionsByRecord.TryGetValue(placement.Key, out var record);
                     var recordRole = RoleFromCapabilities(record?.CanEdit ?? shared.DefaultCanEdit,
                         record?.CanShare ?? shared.DefaultCanShare);
                     var ownerUid = Storage.SharedFolders.GetEntity(scopeUid)?.OwnerAccountUid;
@@ -532,7 +589,7 @@ namespace KeeperSecurity.Vault
                 foreach (var entry in plan.Folders.Where(x => x.RecordUids.Count == 0 && x.ReuseFolderUid == null))
                 {
                     if (GetClassicFolderRetryCandidates(plan, entry.SourceUid)
-                        .Any(uid => TryGetKeeperNSFFolder(uid, out var candidate) && candidate.Records.Count > 0))
+                        .Any(uid => TryGetKeeperNSFFolder(uid, out var candidate) && candidate.Records?.Count > 0))
                         throw new InvalidOperationException(
                             $"Classic folder {entry.SourceUid} no longer lists records, but a matching NSF folder contains records. " +
                             "Select and inspect that folder; a new empty retry target cannot be verified.");
@@ -563,12 +620,25 @@ namespace KeeperSecurity.Vault
                 catch (Exception ex) when (IsConversionFailure(ex))
                 {
                     TraceConversionIssue(plan, $"Folder {entry.SourceUid}", ex);
+                    CaptureConversionStatus(plan);
                     return plan;
                 }
             }
             plan.Stage = 3;
-            var folderPermissions = await GetKeeperNSFSharePermissionsAsync(
-                targetUids.Values.Distinct(StringComparer.Ordinal).ToArray(), Array.Empty<string>()).ConfigureAwait(false);
+            KeeperNSFSharePermissions folderPermissions;
+            try
+            {
+                folderPermissions = await GetKeeperNSFSharePermissionsAsync(
+                    targetUids.Values.Distinct(StringComparer.Ordinal).ToArray(), Array.Empty<string>()).ConfigureAwait(false);
+                if (folderPermissions == null)
+                    throw new InvalidOperationException("Folder access lookup returned no permissions.");
+            }
+            catch (Exception ex) when (IsConversionFailure(ex))
+            {
+                TraceConversionIssue(plan, "Folder access lookup", ex);
+                CaptureConversionStatus(plan);
+                return plan;
+            }
             foreach (var grant in plan.Grants)
             {
                 try
@@ -600,6 +670,13 @@ namespace KeeperSecurity.Vault
                 }
             }
             plan.Stage = 4;
+            foreach (var entry in plan.Folders)
+                if (!targetUids.ContainsKey(entry.SourceUid))
+                {
+                    plan.Issues.Add($"Folder {entry.SourceUid} has no NSF target.");
+                    CaptureConversionStatus(plan);
+                    return plan;
+                }
             foreach (var group in plan.RecordUids.Where(uid => !TryGetKeeperNSFRecord(uid, out _))
                 .GroupBy(uid => targetUids[plan.Placements[uid][0]], StringComparer.Ordinal))
             {
@@ -610,6 +687,8 @@ namespace KeeperSecurity.Vault
                     try
                     {
                         var outcomes = await ConvertClassicRecordsToKeeperNSF(batch, group.Key).ConfigureAwait(false);
+                        if (outcomes == null)
+                            throw new InvalidOperationException("Record conversion returned no results.");
                         var requested = new HashSet<string>(batch, StringComparer.Ordinal);
                         var byUid = outcomes.Where(x => x != null && x.RecordUid != null)
                             .GroupBy(x => x.RecordUid, StringComparer.Ordinal).ToDictionary(x => x.Key, x => x.ToArray(), StringComparer.Ordinal);
@@ -622,7 +701,10 @@ namespace KeeperSecurity.Vault
                             else if (!matches[0].Success)
                                 plan.Issues.Add($"Record {uid}: {matches[0].Message ?? matches[0].Status ?? "conversion failed"}");
                             else
+                            {
                                 plan.ConvertedRecords++;
+                                plan.SuccessfulConversionUids.Add(uid);
+                            }
                         }
                     }
                     catch (Exception ex) when (IsConversionFailure(ex))
@@ -631,11 +713,12 @@ namespace KeeperSecurity.Vault
             }
             try { await SyncDown().ConfigureAwait(false); }
             catch (Exception ex) when (IsConversionFailure(ex))
-            { TraceConversionIssue(plan, "Record batch refresh", ex); return plan; }
+            { TraceConversionIssue(plan, "Record batch refresh", ex); CaptureConversionStatus(plan); return plan; }
+            plan.Stage = 5;
             var extraLinks = plan.Placements.SelectMany(placement => placement.Value.Select(sourceUid =>
                     new KeeperNSFFolderRecordLinkRequest { RecordUid = placement.Key, FolderUid = targetUids[sourceUid] }))
                 .Where(link => TryGetKeeperNSFRecord(link.RecordUid, out _) &&
-                    !GetKeeperNSFFoldersForRecord(link.RecordUid).Contains(link.FolderUid))
+                    GetKeeperNSFFoldersForRecord(link.RecordUid)?.Contains(link.FolderUid) != true)
                 .GroupBy(link => link.FolderUid, StringComparer.Ordinal);
             foreach (var group in extraLinks)
             {
@@ -646,6 +729,8 @@ namespace KeeperSecurity.Vault
                     try
                     {
                         var results = await LinkKeeperNSFRecordsToFolders(batch).ConfigureAwait(false);
+                        if (results == null)
+                            throw new InvalidOperationException("Record placement returned no results.");
                         var byUid = results.Where(x => x != null && x.RecordUid != null)
                             .GroupBy(x => x.RecordUid, StringComparer.Ordinal)
                             .ToDictionary(x => x.Key, x => x.ToArray(), StringComparer.Ordinal);
@@ -684,51 +769,59 @@ namespace KeeperSecurity.Vault
                         .Select(uid => TryGetKeeperRecord(uid, out var record) ? record as ApplicationRecord : null)
                         .Where(x => x != null).ToArray();
                     var appDetails = await GetSecretManagerApplicationsBatch(appRecords).ConfigureAwait(false);
+                    if (appDetails == null)
+                        throw new InvalidOperationException("Application share details are unavailable.");
                     var current = new Dictionary<string, Dictionary<string, bool>>(StringComparer.Ordinal);
                     foreach (var app in appDetails)
-                        current[app.Key] = app.Value.Shares.Where(x => x.SecretType == SecretManagerSecretType.Record)
-                            .ToDictionary(x => x.SecretUid, x => x.Editable, StringComparer.Ordinal);
+                    {
+                        if (app.Value?.Shares == null)
+                        {
+                            plan.Issues.Add($"Application {app.Key} share details are unavailable.");
+                            continue;
+                        }
+                        current[app.Key] = app.Value.Shares.Where(x => x != null && x.SecretType == SecretManagerSecretType.Record &&
+                                !string.IsNullOrEmpty(x.SecretUid))
+                            .GroupBy(x => x.SecretUid, StringComparer.Ordinal)
+                            .ToDictionary(x => x.Key, x => x.First().Editable, StringComparer.Ordinal);
+                    }
                     foreach (var share in recordAppShares)
                     {
                         try
                         {
                             if (!current.TryGetValue(share.AppUid, out var shares))
                                 throw new InvalidOperationException($"Application {share.AppUid} details are unavailable.");
+                            if (!plan.ApplicationKeys.TryGetValue(share.AppUid, out var applicationKey))
+                                throw new InvalidOperationException($"Application {share.AppUid} key is unavailable.");
                             if (shares.TryGetValue(share.SourceUid, out var editable) && editable == share.Editable)
                                 continue;
                             if (editable != share.Editable && shares.ContainsKey(share.SourceUid))
                                 await this.UpdateKeeperNSFRecordApplicationAccessInternal(share.SourceUid, share.AppUid,
-                                    share.Editable, plan.ApplicationKeys[share.AppUid]).ConfigureAwait(false);
+                                    share.Editable, applicationKey).ConfigureAwait(false);
                             else
                                 await this.GrantKeeperNSFRecordToApplicationInternal(share.SourceUid, share.AppUid,
-                                    share.Editable, plan.ApplicationKeys[share.AppUid]).ConfigureAwait(false);
+                                    share.Editable, applicationKey).ConfigureAwait(false);
                             shares[share.SourceUid] = share.Editable;
                         }
-                        catch (KeeperApiException ex) { TraceConversionIssue(plan, $"Application record share {share.AppUid}/{share.SourceUid}", ex); }
-                        catch (VaultException ex) { TraceConversionIssue(plan, $"Application record share {share.AppUid}/{share.SourceUid}", ex); }
-                        catch (InvalidOperationException ex) { TraceConversionIssue(plan, $"Application record share {share.AppUid}/{share.SourceUid}", ex); }
+                        catch (Exception ex) when (IsConversionFailure(ex))
+                        { TraceConversionIssue(plan, $"Application record share {share.AppUid}/{share.SourceUid}", ex); }
                     }
                 }
-                catch (KeeperApiException ex) { TraceConversionIssue(plan, "Application record share lookup", ex); }
-                catch (VaultException ex) { TraceConversionIssue(plan, "Application record share lookup", ex); }
-                catch (InvalidOperationException ex) { TraceConversionIssue(plan, "Application record share lookup", ex); }
+                catch (Exception ex) when (IsConversionFailure(ex))
+                { TraceConversionIssue(plan, "Application record share lookup", ex); }
             }
-            plan.Stage = 5;
+            plan.Stage = 6;
             try { await SyncDown().ConfigureAwait(false); }
             catch (Exception ex) when (IsConversionFailure(ex))
             {
                 TraceConversionIssue(plan, "Final vault refresh failed", ex);
+                CaptureConversionStatus(plan);
                 return plan;
             }
             plan.StatusVerified = true;
-            plan.ConfirmedRecords = plan.RecordUids.Count(uid => TryGetKeeperNSFRecord(uid, out _));
-            var plannedRecordUids = new HashSet<string>(plan.RecordUids, StringComparer.Ordinal);
-            plan.RecordsStillInClassic = plan.Folders.Where(x => TryGetFolder(x.SourceUid, out _))
-                .SelectMany(x => this.GetFolder(x.SourceUid).Records)
-                .Where(uid => plannedRecordUids.Contains(uid) && !TryGetKeeperNSFRecord(uid, out _))
-                .Distinct(StringComparer.Ordinal).Count();
+            CaptureConversionStatus(plan);
             foreach (var entry in plan.Folders)
-                if (!TryGetKeeperNSFFolder(entry.TargetUid, out _)) plan.Issues.Add($"Folder {entry.TargetUid} was not found after sync.");
+                if (string.IsNullOrEmpty(entry.TargetUid) || !TryGetKeeperNSFFolder(entry.TargetUid, out _))
+                    plan.Issues.Add($"Folder {entry.SourceUid} target was not found after sync.");
             if (plan.Retry)
             {
                 foreach (var entry in plan.Folders.Where(x => x.ReuseFolderUid != null))
@@ -740,10 +833,16 @@ namespace KeeperSecurity.Vault
             }
             foreach (var placement in plan.Placements)
             {
-                if (!TryGetKeeperNSFRecord(placement.Key, out _)) plan.Issues.Add($"Record {placement.Key} was not converted.");
+                if (!TryGetKeeperNSFRecord(placement.Key, out _))
+                {
+                    plan.Issues.Add($"Record {placement.Key} was not converted.");
+                    continue;
+                }
+                var actualFolders = GetKeeperNSFFoldersForRecord(placement.Key);
                 foreach (var sourceFolderUid in placement.Value)
-                    if (!GetKeeperNSFFoldersForRecord(placement.Key).Contains(targetUids[sourceFolderUid]))
-                        plan.Issues.Add($"Record {placement.Key} is missing from folder {targetUids[sourceFolderUid]}.");
+                    if (!targetUids.TryGetValue(sourceFolderUid, out var targetUid) ||
+                        actualFolders == null || !actualFolders.Contains(targetUid))
+                        plan.Issues.Add($"Record {placement.Key} is missing from folder {targetUid ?? sourceFolderUid}.");
             }
             if (plan.RecordGrants.Count != 0)
             {
@@ -852,13 +951,35 @@ namespace KeeperSecurity.Vault
             plan.Issues.Add($"{context}: {exception.Message}");
         }
 
+        private void CaptureConversionStatus(KeeperNSFFolderConversionPlan plan)
+        {
+            var planned = new HashSet<string>(plan.RecordUids, StringComparer.Ordinal);
+            var confirmed = plan.RecordUids.Where(uid => TryGetKeeperNSFRecord(uid, out _)).ToArray();
+            var confirmedSet = new HashSet<string>(confirmed, StringComparer.Ordinal);
+            var classic = plan.Folders.Select(entry => TryGetFolder(entry.SourceUid, out var folder) ? folder : null)
+                .Where(folder => folder != null)
+                .SelectMany(folder => (IEnumerable<string>)folder.Records ?? Enumerable.Empty<string>())
+                .Where(planned.Contains)
+                .Distinct(StringComparer.Ordinal).ToArray();
+            var classicSet = new HashSet<string>(classic, StringComparer.Ordinal);
+            plan.ConfirmedRecordUids = confirmed;
+            plan.ClassicRecordUids = classic;
+            plan.UnconfirmedRecordUids = plan.RecordUids.Where(uid =>
+                (plan.SuccessfulConversionUids.Contains(uid) && !confirmedSet.Contains(uid)) ||
+                (!confirmedSet.Contains(uid) && !classicSet.Contains(uid))).ToArray();
+            plan.ConfirmedRecords = confirmed.Length;
+            plan.RecordsStillInClassic = classic.Count(uid => !confirmedSet.Contains(uid));
+        }
+
         private static bool IsConversionFailure(Exception exception) =>
-            exception is KeeperApiException || exception is VaultException || exception is InvalidOperationException;
+            exception is KeeperApiException || exception is VaultException || exception is InvalidOperationException ||
+            exception is KeyNotFoundException || exception is ArgumentException;
 
         private KeeperNSFFolderConversionEntry[] GetConvertedApplicationFolderTargets(
             KeeperNSFFolderConversionPlan plan, string sourceScopeUid)
         {
-            return plan.Folders.Where(entry => plan.ScopeBySourceUid[entry.SourceUid] == sourceScopeUid).ToArray();
+            return plan.Folders.Where(entry => plan.ScopeBySourceUid.TryGetValue(entry.SourceUid, out var scopeUid) &&
+                scopeUid == sourceScopeUid).ToArray();
         }
 
         /// <summary>Deletes the Classic source after a completed conversion and a fresh verification.</summary>
