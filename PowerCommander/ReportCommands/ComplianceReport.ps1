@@ -440,6 +440,7 @@ function Get-KeeperComplianceSnapshot {
             ForEach-Object { [long]$_.Key } |
             Sort-Object
     )
+    $fullComplianceFailures = 0
 
     for ($userIndex = 0; $userIndex -lt $userIdList.Count; $userIndex += $maxUsersPerRequest) {
         $userChunk = @($userIdList | Select-Object -Skip $userIndex -First $maxUsersPerRequest)
@@ -486,7 +487,17 @@ function Get-KeeperComplianceSnapshot {
                 )
             }
             catch {
-                throw
+                $apiError = $_.Exception
+                if ($apiError -isnot [KeeperSecurity.Authentication.KeeperApiException]) {
+                    $apiError = $apiError.InnerException
+                }
+                if ($apiError -is [KeeperSecurity.Authentication.KeeperApiException] -and
+                    $apiError.Code -ieq 'access_denied') {
+                    throw
+                }
+                $fullComplianceFailures++
+                Write-Warning "Full compliance request failed for users=$($userChunk.Count), records=$($recordChunk.Count): $($_.Exception.Message)"
+                continue
             }
 
             $anonymousSeed = Update-KeeperComplianceAnonymousUsers -Response $response -AnonymousSeed $anonymousSeed
@@ -498,7 +509,7 @@ function Get-KeeperComplianceSnapshot {
         Write-Warning "Failed to decrypt or parse compliance metadata for $($snapshot.Diagnostics.RecordDataFailures) record payload(s). Some title/type/url fields may be blank."
     }
     $recordDecryptFails = [int]$snapshot.Diagnostics.RecordDataFailures
-    $incomplete = ($problemUserIds.Count -gt 0) -or ($recordDecryptFails -gt 0)
+    $incomplete = ($problemUserIds.Count -gt 0) -or ($fullComplianceFailures -gt 0) -or ($recordDecryptFails -gt 0)
     Set-KeeperComplianceLastSnapshotStatus -FromCache $false -Incomplete $incomplete `
         -PreliminaryUsersSkipped $problemUserIds.Count `
         -RecordMetadataDecryptFailures $recordDecryptFails

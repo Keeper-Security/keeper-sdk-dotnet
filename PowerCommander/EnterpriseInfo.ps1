@@ -910,7 +910,15 @@ function Get-KeeperUserReport {
                     }
                 }
             } catch {
-                throw
+                $apiError = $_.Exception
+                if ($apiError -isnot [KeeperSecurity.Authentication.KeeperApiException]) {
+                    $apiError = $apiError.InnerException
+                }
+                if ($apiError -is [KeeperSecurity.Authentication.KeeperApiException] -and
+                    $apiError.Code -ieq 'access_denied') {
+                    throw
+                }
+                Write-Warning "Failed to query audit events: $($_.Exception.Message)"
             }
         }
     }

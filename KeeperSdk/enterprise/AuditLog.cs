@@ -395,11 +395,13 @@ namespace KeeperSecurity
             /// </summary>
             public static void EnsureAuditReportSuccess(KeeperApiResponse response, string operation)
             {
-                if (response?.IsSuccess == true) return;
-                var detail = !string.IsNullOrWhiteSpace(response?.message)
+                if (response == null)
+                    throw new KeeperApiException("no_response", $"{operation} failed: server returned no response.");
+                if (response.IsSuccess) return;
+                var detail = !string.IsNullOrWhiteSpace(response.message)
                     ? response.message
-                    : !string.IsNullOrWhiteSpace(response?.resultCode) ? response.resultCode : "no response";
-                throw new KeeperApiException(response?.resultCode ?? "no_response", $"{operation} failed: {detail}");
+                    : !string.IsNullOrWhiteSpace(response.resultCode) ? response.resultCode : "request was unsuccessful";
+                throw new KeeperApiException(response.resultCode ?? "unknown_error", $"{operation} failed: {detail}");
             }
 
             /// <summary>
