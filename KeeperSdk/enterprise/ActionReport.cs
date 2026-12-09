@@ -2,6 +2,7 @@ using KeeperSecurity.Authentication;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Threading.Tasks;
@@ -518,7 +519,17 @@ namespace KeeperSecurity.Enterprise
                         var lastEvent = events.LastOrDefault();
                         if (lastEvent != null && lastEvent.TryGetValue("last_created", out var lastCreatedObj))
                         {
-                            var lastCreated = Convert.ToInt64(lastCreatedObj);
+                            if (!(lastCreatedObj is IConvertible convertible))
+                                throw new InvalidOperationException("Action report audit response contains an invalid last_created value.");
+                            long lastCreated;
+                            try
+                            {
+                                lastCreated = convertible.ToInt64(CultureInfo.InvariantCulture);
+                            }
+                            catch (Exception ex) when (ex is FormatException || ex is OverflowException || ex is InvalidCastException)
+                            {
+                                throw new InvalidOperationException("Action report audit response contains an invalid last_created value.", ex);
+                            }
                             if (lastCreated > startTime)
                             {
                                 currentEndTime = lastCreated + 1;

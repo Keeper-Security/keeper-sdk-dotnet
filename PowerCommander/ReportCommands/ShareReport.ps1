@@ -127,6 +127,15 @@ function Script:Get-ShareReportAuditEvents {
         [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($rs, 'share-report audit request')
     }
     catch {
+        $apiError = $_.Exception
+        if ($apiError -isnot [KeeperSecurity.Authentication.KeeperApiException]) {
+            $apiError = $apiError.InnerException
+        }
+        if ($apiError -is [KeeperSecurity.Authentication.KeeperApiException] -and
+            $apiError.Code -in @('access_denied', 'not_an_enterprise_user')) {
+            Write-Warning "Share activity dates are unavailable: $($apiError.Message)"
+            return @()
+        }
         throw
     }
 

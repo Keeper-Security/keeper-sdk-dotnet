@@ -493,7 +493,6 @@ function ConvertTo-KeeperAuditCreatedFilter {
 
 function Assert-KeeperEnterpriseReportPrivilege {
     param([Parameter(Mandatory = $true)]$Enterprise, [Parameter(Mandatory = $true)][string]$Privilege)
-    if ($Script:Context.ManagedCompanyId -gt 0) { return }
     $data = $Enterprise.enterpriseData
     $roles = $Enterprise.roleData
     $username = [string]$Enterprise.loader.Auth.Username
@@ -2618,7 +2617,7 @@ function Export-KeeperAuditLog {
             Target        = $Target
             Success       = $runSucceeded
         }
-        if ($pagingError) { throw $pagingError }
+        if ($pagingError) { Write-Error -ErrorRecord $pagingError -ErrorAction Continue }
         return [PSCustomObject]$result
     }
     finally {

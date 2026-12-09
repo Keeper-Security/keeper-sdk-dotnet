@@ -71,7 +71,6 @@ namespace Commander
 
         internal static bool HasEnterprisePrivilege(this IEnterpriseContext context, string privilege)
         {
-            if (context is McEnterpriseContext) return true;
             if (context?.EnterpriseData == null || context.RoleManagement == null ||
                 string.IsNullOrWhiteSpace(privilege)) return false;
 
