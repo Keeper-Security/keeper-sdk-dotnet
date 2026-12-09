@@ -37,6 +37,32 @@ namespace KeeperSecurity.Plugins.PAM
     public static void EnsureGatewayManagementAllowed(IAuthentication auth)
       => PamEnforcement.EnsureAllowed(auth, PamEnforcement.AllowPamGateway, "Gateway management is not allowed");
 
+    /// <summary>
+    /// Throws an error if the user cannot access the KSM application linked to the gateway.
+    /// Users can see all gateways in the enterprise, but they can only edit or remove
+    /// gateways if they have access to the linked KSM application and the <c>allow_pam_gateway</c> permission.
+    /// </summary>
+    public static void EnsureGatewayApplicationAccess(VaultOnline vault, PamController controller, string operation)
+    {
+      if (vault == null)
+      {
+        throw new ArgumentNullException(nameof(vault));
+      }
+
+      if (controller == null)
+      {
+        throw new ArgumentNullException(nameof(controller));
+      }
+
+      if (string.IsNullOrEmpty(controller.ApplicationUid) ||
+          !vault.TryGetKeeperRecord(controller.ApplicationUid, out _))
+      {
+        throw new PamGatewayException(
+          $"Access denied: you do not have access to the KSM application of gateway '{controller.ControllerName}'. " +
+          $"Cannot {operation}.");
+      }
+    }
+
     public static async Task<string> CreateGatewayAsync(
       VaultOnline vault,
       string gatewayName,
