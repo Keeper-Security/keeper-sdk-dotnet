@@ -658,7 +658,8 @@ namespace KeeperSecurity.Enterprise.ReportingPlugin
                     Aggregate = config.Aggregate?.Count > 0 ? config.Aggregate.ToArray() : null
                 };
                 var response = await auth.ExecuteAuthCommand<GetAuditEventReportsCommand, GetAuditEventReportsResponse>(command);
-                var rows = response?.Events ?? new List<Dictionary<string, object>>();
+                AuditLogExtensions.EnsureAuditReportSuccess(response, "Audit report request");
+                var rows = response.Events ?? new List<Dictionary<string, object>>();
 
                 // If the endpoint filled a page, defer its oldest timestamp group to the
                 // following page. This prevents splitting events with the same second.
@@ -861,8 +862,7 @@ namespace KeeperSecurity.Enterprise.ReportingPlugin
                 Limit = 2000
             };
             var response = await auth.ExecuteAuthCommand<GetAuditEventReportsCommand, GetAuditEventReportsResponse>(command);
-            if (response == null)
-                throw new InvalidOperationException("Audit aging endpoint returned an empty response.");
+            AuditLogExtensions.EnsureAuditReportSuccess(response, "Audit aging request");
             foreach (var row in response.Events ?? new List<Dictionary<string, object>>())
             {
                 var uid = ExtractString(row, "record_uid");

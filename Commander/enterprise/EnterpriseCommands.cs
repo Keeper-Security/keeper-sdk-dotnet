@@ -69,6 +69,22 @@ namespace Commander
         private static readonly Dictionary<IEnterpriseContext, IEpmAdmin> _epmPlugins = new Dictionary<IEnterpriseContext, IEpmAdmin>();
         private static readonly Dictionary<object, IPamPlugin> _pamPlugins = new Dictionary<object, IPamPlugin>();
 
+        internal static bool HasEnterprisePrivilege(this IEnterpriseContext context, string privilege)
+        {
+            if (context?.EnterpriseData == null || context.RoleManagement == null ||
+                string.IsNullOrWhiteSpace(privilege)) return false;
+
+            var username = context.Enterprise?.Auth?.Username;
+            return context.RoleManagement.HasPrivilege(context.EnterpriseData, username, privilege);
+        }
+
+        internal static bool RequireEnterprisePrivilege(this IEnterpriseContext context, string privilege)
+        {
+            if (context.HasEnterprisePrivilege(privilege)) return true;
+            Console.Error.WriteLine($"Access denied: the {privilege} privilege is required.");
+            return false;
+        }
+
         internal static KeeperSecurity.Vault.VaultOnline GetVault(this IEnterpriseContext context)
         {
             if (context is ConnectedContext connected)
@@ -3532,7 +3548,8 @@ namespace Commander
             {
                 request.Limit = requestedLimit;
                 var response = await auth.ExecuteAuthCommand<GetAuditEventReportsCommand, GetAuditEventReportsResponse>(request);
-                return response?.Events ?? new List<Dictionary<string, object>>();
+                AuditLogExtensions.EnsureAuditReportSuccess(response, "Audit report request");
+                return response.Events ?? new List<Dictionary<string, object>>();
             }
 
             var originalCreated = request.Filter?.Created;
@@ -3587,7 +3604,8 @@ namespace Commander
                         Timezone = request.Timezone
                     };
                     var page = await auth.ExecuteAuthCommand<GetAuditEventReportsCommand, GetAuditEventReportsResponse>(pageRequest);
-                    var pageRows = page?.Events ?? new List<Dictionary<string, object>>();
+                    AuditLogExtensions.EnsureAuditReportSuccess(page, "Audit report request");
+                    var pageRows = page.Events ?? new List<Dictionary<string, object>>();
                     var added = 0;
                     foreach (var row in pageRows)
                     {
@@ -3643,7 +3661,8 @@ namespace Commander
                     Timezone = request.Timezone
                 };
                 var page = await auth.ExecuteAuthCommand<GetAuditEventReportsCommand, GetAuditEventReportsResponse>(pageRequest);
-                var pageRows = page?.Events ?? new List<Dictionary<string, object>>();
+                AuditLogExtensions.EnsureAuditReportSuccess(page, "Audit report request");
+                var pageRows = page.Events ?? new List<Dictionary<string, object>>();
                 if (pageRows.Count < pageSize)
                 {
                     reportRows.AddRange(pageRows);
@@ -3898,20 +3917,8 @@ namespace Commander
         /// </summary>
         private static bool IsComplianceReportingEnabled(this IEnterpriseContext context)
         {
-            if (context?.EnterpriseData == null || context.RoleManagement == null)
-                return false;
-
-            var username = context.Enterprise?.Auth?.Username;
-            if (string.IsNullOrEmpty(username) || !context.EnterpriseData.TryGetUserByEmail(username, out var currentUser))
-                return false;
-
-            var userRoleIds = context.RoleManagement.GetRolesForUser(currentUser.Id).ToHashSet();
-            var hasPrivilege = context.RoleManagement.GetManagedNodes()
-                .Where(mn => userRoleIds.Contains(mn.RoleId))
-                .SelectMany(mn => context.RoleManagement.GetPrivilegesForRoleAndNode(mn.RoleId, mn.ManagedNodeId))
-                .Any(rp => string.Equals(rp.PrivilegeType, "run_compliance_reports", StringComparison.OrdinalIgnoreCase));
-            if (!hasPrivilege)
-                return false;
+            if (context is McEnterpriseContext) return false;
+            if (context?.EnterpriseData == null || !context.HasEnterprisePrivilege("RUN_COMPLIANCE_REPORTS")) return false;
 
             var license = context.EnterpriseData.EnterpriseLicense;
             return license?.AddOns?.Any(a =>
@@ -3985,9 +3992,8 @@ namespace Commander
                 }
             }
 
-            // Compliance data is optional enrichment (as in Python Commander, where it is only used to
-            // resolve record details that are not in the local cache). The compliance report pipeline
-            // is used only when the user explicitly asks for compliance output.
+            // Compliance data enriches record details absent from the local cache.
+            // Run the compliance report pipeline only when explicitly requested.
             var complianceRequested = options.IncludeCompliance || options.IncludeAging || options.RebuildCompliance;
             if (complianceRequested)
             {
@@ -4170,6 +4176,7 @@ namespace Commander
                     Columns = dimColumns
                 };
                 var dimRs = await context.Enterprise.Auth.ExecuteAuthCommand<GetAuditEventDimensionsCommand, GetAuditEventDimensionsResponse>(dimRq);
+                AuditLogExtensions.EnsureAuditReportSuccess(dimRs, "Audit dimensions request");
 
                 bool hasData = false;
                 int limit = options.Limit;

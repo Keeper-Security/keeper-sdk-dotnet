@@ -441,12 +441,8 @@ function Get-KeeperComplianceSnapshot {
             Sort-Object
     )
     $fullComplianceFailures = 0
-    $stopFullCompliance = $false
 
     for ($userIndex = 0; $userIndex -lt $userIdList.Count; $userIndex += $maxUsersPerRequest) {
-        if ($stopFullCompliance) {
-            break
-        }
         $userChunk = @($userIdList | Select-Object -Skip $userIndex -First $maxUsersPerRequest)
         if ($userChunk.Count -eq 0) {
             continue
@@ -461,9 +457,6 @@ function Get-KeeperComplianceSnapshot {
 
         $chunkRecordList = @($chunkRecordSet)
         for ($recordIndex = 0; $recordIndex -lt $chunkRecordList.Count; $recordIndex += $maxRecordsPerRequest) {
-            if ($stopFullCompliance) {
-                break
-            }
             $recordChunk = @($chunkRecordList | Select-Object -Skip $recordIndex -First $maxRecordsPerRequest)
             if ($recordChunk.Count -eq 0) {
                 continue
@@ -494,16 +487,16 @@ function Get-KeeperComplianceSnapshot {
                 )
             }
             catch {
-                $fullComplianceFailures++
-                $message = [string]$_.Exception.Message
-                if ($message.IndexOf('required privilege', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-                    $message.IndexOf('access_denied', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                    Write-Warning "Full compliance request was denied by Keeper. Continuing with the preliminary snapshot only."
-                    $stopFullCompliance = $true
-                    break
+                $apiError = $_.Exception
+                if ($apiError -isnot [KeeperSecurity.Authentication.KeeperApiException]) {
+                    $apiError = $apiError.InnerException
                 }
-
-                Write-Warning "Full compliance request failed for users=$($userChunk.Count), records=$($recordChunk.Count): $message"
+                if ($apiError -is [KeeperSecurity.Authentication.KeeperApiException] -and
+                    $apiError.Code -ieq 'access_denied') {
+                    throw
+                }
+                $fullComplianceFailures++
+                Write-Warning "Full compliance request failed for users=$($userChunk.Count), records=$($recordChunk.Count): $($_.Exception.Message)"
                 continue
             }
 
@@ -515,15 +508,11 @@ function Get-KeeperComplianceSnapshot {
     if ($snapshot.Diagnostics.RecordDataFailures -gt 0) {
         Write-Warning "Failed to decrypt or parse compliance metadata for $($snapshot.Diagnostics.RecordDataFailures) record payload(s). Some title/type/url fields may be blank."
     }
-    if ($fullComplianceFailures -gt 0) {
-        Write-Warning "$fullComplianceFailures full compliance request batch(es) failed. Results may be incomplete."
-    }
-
     $recordDecryptFails = [int]$snapshot.Diagnostics.RecordDataFailures
-    $incomplete = ($problemUserIds.Count -gt 0) -or ($fullComplianceFailures -gt 0) -or $stopFullCompliance -or ($recordDecryptFails -gt 0)
+    $incomplete = ($problemUserIds.Count -gt 0) -or ($fullComplianceFailures -gt 0) -or ($recordDecryptFails -gt 0)
     Set-KeeperComplianceLastSnapshotStatus -FromCache $false -Incomplete $incomplete `
-        -PreliminaryUsersSkipped $problemUserIds.Count -FullComplianceFailures $fullComplianceFailures `
-        -PrivilegeDeniedStoppedFullFetch $stopFullCompliance -RecordMetadataDecryptFailures $recordDecryptFails
+        -PreliminaryUsersSkipped $problemUserIds.Count `
+        -RecordMetadataDecryptFailures $recordDecryptFails
 
     $snapshot.PSObject.Properties.Remove('EcPrivateKey')
     $snapshot.PSObject.Properties.Remove('Diagnostics')
@@ -778,6 +767,7 @@ function Get-KeeperComplianceAgingData {
                 [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse],
                 $true
             ).GetAwaiter().GetResult()
+            [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($response, 'compliance aging audit request')
 
             if ($response -and $response.Events) {
                 foreach ($auditRow in $response.Events) {
