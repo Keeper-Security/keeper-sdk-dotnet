@@ -111,7 +111,6 @@ function ConvertTo-KeeperNSFRecord {
 }
 
 New-Alias -Name nsf-convert-record -Value ConvertTo-KeeperNSFRecord
-New-Alias -Name nsf-convert -Value ConvertTo-KeeperNSFRecord
 
 function script:Resolve-ClassicRecordForNSFConversion {
     Param(

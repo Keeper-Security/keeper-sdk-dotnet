@@ -47,8 +47,13 @@ namespace KeeperSecurity.Vault
                 return ksma;
             }
 
-            var applications = await GetSecretManagerApplicationsBatch(new[] { ar }).ConfigureAwait(false);
-            return applications.TryGetValue(recordUid, out var application) ? application : null;
+            var applicationUid = ar.Uid.Base64UrlDecode();
+            var request = new AuthProto.GetAppInfoRequest();
+            request.AppRecordUid.Add(ByteString.CopyFrom(applicationUid));
+            var response = await Auth.ExecuteAuthRest<AuthProto.GetAppInfoRequest, AuthProto.GetAppInfoResponse>(
+                "vault/get_app_info", request).ConfigureAwait(false);
+            var appInfo = response.AppInfo.FirstOrDefault(x => x.AppRecordUid.SequenceEqual(applicationUid));
+            return appInfo == null ? null : CacheSecretManagerApplication(ar, appInfo);
         }
 
         internal async Task<IReadOnlyDictionary<string, SecretsManagerApplication>> GetSecretManagerApplicationsBatch(
@@ -86,17 +91,28 @@ namespace KeeperSecurity.Vault
                 {
                     var uid = appInfo.AppRecordUid.ToByteArray().Base64UrlEncode();
                     if (!byUid.TryGetValue(uid, out var ar)) continue;
-                    var application = new SecretsManagerApplication
-                    {
-                Uid = ar.Uid,
-                Revision = ar.Revision,
-                ClientModified = ar.ClientModified,
-                Title = ar.Title,
-                Type = ar.Type,
-                Version = ar.Version,
-                Owner = ar.Owner,
-                Shared = ar.Shared,
-                RecordKey = ar.RecordKey,
+                    var application = CacheSecretManagerApplication(ar, appInfo);
+                    applications[uid] = application;
+                }
+                foreach (var missing in batch.Where(x => !applications.ContainsKey(x.Uid)))
+                    Trace.TraceWarning($"KSM application {missing.Uid} returned no details and could not be inspected.");
+            }
+            return applications;
+        }
+
+        private SecretsManagerApplication CacheSecretManagerApplication(ApplicationRecord record, AuthProto.AppInfo appInfo)
+        {
+            var application = new SecretsManagerApplication
+            {
+                Uid = record.Uid,
+                Revision = record.Revision,
+                ClientModified = record.ClientModified,
+                Title = record.Title,
+                Type = record.Type,
+                Version = record.Version,
+                Owner = record.Owner,
+                Shared = record.Shared,
+                RecordKey = record.RecordKey,
                 IsExternalShare = appInfo.IsExternalShare,
                 Devices = appInfo.Clients.Select(x => new SecretsManagerDevice
                 {
@@ -111,22 +127,16 @@ namespace KeeperSecurity.Vault
                     FirstAccessExpireOn = x.FirstAccessExpireOn > 0 ? DateTimeOffsetExtensions.FromUnixTimeMilliseconds(x.FirstAccessExpireOn) : (DateTimeOffset?)null,
                     AccessExpireOn = x.AccessExpireOn > 0 ? DateTimeOffsetExtensions.FromUnixTimeMilliseconds(x.AccessExpireOn) : (DateTimeOffset?)null,
                 }).ToArray(),
-                Shares = appInfo.Shares
-                .Select(x => new SecretManagerShare
+                Shares = appInfo.Shares.Select(x => new SecretManagerShare
                 {
                     SecretUid = x.SecretUid.ToByteArray().Base64UrlEncode(),
                     SecretType = (SecretManagerSecretType)x.ShareType,
                     Editable = x.Editable,
                     CreatedOn = DateTimeOffsetExtensions.FromUnixTimeMilliseconds(x.CreatedOn)
                 }).ToArray()
-                    };
-                    applications[uid] = application;
-                    _keeperRecords.TryAdd(application.Uid, application);
-                }
-                foreach (var missing in batch.Where(x => !applications.ContainsKey(x.Uid)))
-                    Trace.TraceWarning($"KSM application {missing.Uid} returned no details and could not be inspected.");
-            }
-            return applications;
+            };
+            _keeperRecords.TryAdd(application.Uid, application);
+            return application;
         }
 
         /// <inheritdoc/>

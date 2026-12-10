@@ -210,7 +210,7 @@ Export-ModuleMember -Function Add-KeeperNSFRecord, Add-KeeperNSFRecords, Edit-Ke
 Remove-KeeperNSFRecord, Remove-KeeperNSFRecords, Link-KeeperNSFRecord, Link-KeeperNSFRecords, Unlink-KeeperNSFRecords, Move-KeeperNSFRecords, Transfer-KeeperNSFRecordOwnership,
 Get-KeeperNSFShortcut, Set-KeeperNSFShortcutKeep
 Export-ModuleMember -Alias nsf-record-add, nsf-records-add, nsf-record-update, nsf-records-update, nsf-share-record, nsf-share-records, nsf-unshare-records, nsf-record-permission,
-nsf-convert-record, nsf-convert, nsf-rm, nsf-records-rm, nsf-ln, nsf-lns, nsf-unln, nsf-move-records, nsf-transfer-record,
+nsf-convert-record, nsf-rm, nsf-records-rm, nsf-ln, nsf-lns, nsf-unln, nsf-move-records, nsf-transfer-record,
 nsf-shortcut-list, nsf-shortcut-keep
 
 Export-ModuleMember -Function Sync-KeeperEpm,
