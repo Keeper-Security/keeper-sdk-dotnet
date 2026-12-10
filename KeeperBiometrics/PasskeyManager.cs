@@ -500,9 +500,10 @@ namespace KeeperBiometrics
                 var credentialId = CredentialStorage.GetCredentialId(username);
                 if (string.IsNullOrEmpty(credentialId))
                 {
-                    // No credential is registered on this device, so keep server-side passkeys enabled and clear the local flag.
+                    // No credential is registered on this device, so keep server-side passkeys enabled and
+                    // record the opt-out so the post-login sync does not turn biometric login back on.
                     if (!CredentialStorage.HasCredential(username)) return false;
-                    return CredentialStorage.RemoveCredentialId(username);
+                    return CredentialStorage.SetOptOut(username);
                 }
                 
                 var credentials = await ListPasskeysAsync(auth);

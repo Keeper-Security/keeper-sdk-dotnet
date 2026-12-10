@@ -30,6 +30,7 @@ namespace KeeperBiometrics
         {
             var username = auth?.Username;
             if (string.IsNullOrEmpty(username) || !PasskeyManager.IsAvailable()) return;
+            if (CredentialStorage.IsOptedOut(username)) return;
 
             List<PasskeyInfo> passkeys;
             try

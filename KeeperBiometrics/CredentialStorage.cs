@@ -138,6 +138,9 @@ namespace KeeperBiometrics
                 return false;
             }
 
+            // The user turned biometric login off; do not turn it back on automatically.
+            if (IsOptedOut(username)) return false;
+
             try
             {
                 if (HasCredential(username)) return true;
@@ -151,6 +154,49 @@ namespace KeeperBiometrics
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"Error setting biometric flag for username {username}: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// True when the user explicitly disabled biometric login for this username (registry value 0).
+        /// </summary>
+        public static bool IsOptedOut(string username)
+        {
+            if (string.IsNullOrWhiteSpace(username)) return false;
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
+                {
+                    return key?.GetValue(username) is int i && i == 0;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Error reading biometric opt-out for username {username}: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Records that the user disabled biometric login (registry value 0), so the post-login passkey sync
+        /// does not enable it again. Registering a passkey again stores a credential ID over it.
+        /// </summary>
+        public static bool SetOptOut(string username)
+        {
+            if (string.IsNullOrWhiteSpace(username)) return false;
+            try
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
+                {
+                    if (key == null) return false;
+                    key.SetValue(username, 0, RegistryValueKind.DWord);
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Error setting biometric opt-out for username {username}: {ex.Message}");
                 return false;
             }
         }
