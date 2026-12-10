@@ -654,7 +654,22 @@ namespace Commander
                 }
             }
 
+            // Not a classic record: try Keeper Drive (NSF) records by UID or title.
+            KeeperNSFRecord nsfRecord = null;
             if (record == null)
+            {
+                try
+                {
+                    nsfRecord = context.Vault.ResolveKeeperNSFRecordStrict(options.RecordName);
+                }
+                catch (AmbiguousNsfRecordException e)
+                {
+                    Console.WriteLine(e.Message);
+                    return;
+                }
+            }
+
+            if (record == null && nsfRecord == null)
             {
                 Console.WriteLine($"Cannot resolve record {options.RecordName}");
                 return;
@@ -670,7 +685,10 @@ namespace Commander
                 options.OutputDirectory = dirEntry.FullName;
             }
 
-            var attas = context.Vault.RecordAttachments(record)
+            var allAttas = nsfRecord != null
+                ? context.Vault.RecordAttachments(nsfRecord)
+                : context.Vault.RecordAttachments(record);
+            var attas = allAttas
                 .Where(x =>
                 {
                     if (string.IsNullOrEmpty(options.FileName))
@@ -726,6 +744,9 @@ namespace Commander
                                     break;
                                 case FileRecord fr:
                                     await context.Vault.DownloadFile(fr, stream);
+                                    break;
+                                case KeeperNSFAttachment na:
+                                    await context.Vault.DownloadAttachment(nsfRecord, na.Id, stream);
                                     break;
                             }
                         }

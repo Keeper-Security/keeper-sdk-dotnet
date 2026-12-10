@@ -4,7 +4,7 @@
 function Copy-KeeperFileAttachment {
     <#
 	.Synopsis
-	Download record attachments
+	Download record attachments (classic and NSF records)
 
     .Folder
     Keeper Folder
@@ -45,7 +45,8 @@ function Copy-KeeperFileAttachment {
             }
             if ($r) {
                 $records = @()
-                $records += $r.Uid
+                # Classic records expose Uid, Keeper Drive (NSF) records expose RecordUid.
+                $records += $(if ($r.Uid) { $r.Uid } else { $r.RecordUid })
             }
 
         } elseif ($Folder) {
@@ -68,6 +69,10 @@ function Copy-KeeperFileAttachment {
         [KeeperSecurity.Vault.IAttachment]$atta
         foreach($recordUid in $records) {
             $keeperRecord = Get-KeeperRecordByUid -Uid $recordUid -Vault $vault
+            if (-not $keeperRecord) {
+                # Not a classic record: try Keeper Drive (NSF) records.
+                $keeperRecord = resolveKeeperNSFRecord -Identifier $recordUid -Vault $vault
+            }
             if (-not $keeperRecord) {
                 continue
             }
