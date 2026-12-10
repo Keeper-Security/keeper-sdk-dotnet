@@ -117,12 +117,20 @@ namespace Commander
                     Action = context.NsfRecordUpdateCommand
                 });
 
-            cli.Commands.Add("nsf-convert",
+            cli.Commands.Add("nsf-convert-record",
                 new ParseableCommand<NsfConvertOptions>
                 {
                     Order = 47,
                     Description = "Convert classic records to Keeper NSF records. Conversion is permanent.",
                     Action = context.NsfConvertCommand
+                });
+
+            cli.Commands.Add("nsf-convert-folder",
+                new ParseableCommand<NsfConvertFolderOptions>
+                {
+                    Order = 48,
+                    Description = "Convert a Classic folder tree to Keeper NSF with preview and optional source deletion.",
+                    Action = context.NsfConvertFolderCommand
                 });
 
             cli.Commands.Add("nsf-share-record",

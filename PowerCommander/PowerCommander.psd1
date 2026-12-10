@@ -76,7 +76,7 @@
         'ReportCommands\AgingReport.ps1', 'ReportCommands\ComplianceDetailReports.ps1',
         'ReportCommands\ExternalSharesReport.ps1','ReportCommands\ActionReport.ps1','ReportCommands\ShareReport.ps1',
         'SkipSyncCommands.ps1',  'ReportCommands\RiskManagement.ps1', 'ReportCommands\AuditAlert.ps1',
-        'KeeperNSF.ps1','NsfFolderCommands.ps1','NsfRecordCommands.ps1',
+        'KeeperNSF.ps1','NsfFolderCommands.ps1','NsfRecordCommands.ps1','NsfFolderConversion.ps1',
         'PAM\SyncDown.ps1', 'PAM\PamCommon.ps1', 'PAM\Gateway.ps1', 'PAM\Rotation.ps1', 'PAM\Config.ps1',
         'PAM\Action.ps1', 'PAM\Connection.ps1', 'PAM\Rbi.ps1', 'PAM\Launch.ps1', 'PAM\Workflow.ps1'
         )
@@ -138,7 +138,7 @@
         'Remove-KeeperEpmCollectionsByType','Get-KeeperEpmPolicyList', 'Get-KeeperEpmPolicy', 'Add-KeeperEpmPolicy',
         'Update-KeeperEpmPolicy', 'Remove-KeeperEpmPolicy', 'Get-KeeperEpmPolicyAgent', 'Add-KeeperEpmPolicyCollection',
         'Get-KeeperNSFList', 'Get-KeeperNSFFolderList', 'Get-KeeperNSFRecordList', 'Get-KeeperNSFRecord', 'Get-KeeperNSFRecordDetails',
-        'New-KeeperNSFFolder', 'New-KeeperNSFFolders', 'Set-KeeperNSFFolderAccess', 'Share-KeeperNSFFolderAccesses', 'Update-KeeperNSFFolderAccesses', 'Unshare-KeeperNSFFolderAccesses', 'Set-KeeperNSFFolder', 'Set-KeeperNSFFolders', 'Remove-KeeperNSFFolder', 'Remove-KeeperNSFFolders', 'Move-KeeperNSFItem', 'Move-KeeperNSFFolders',
+        'New-KeeperNSFFolder', 'New-KeeperNSFFolders', 'ConvertTo-KeeperNSFFolder', 'Set-KeeperNSFFolderAccess', 'Share-KeeperNSFFolderAccesses', 'Update-KeeperNSFFolderAccesses', 'Unshare-KeeperNSFFolderAccesses', 'Set-KeeperNSFFolder', 'Set-KeeperNSFFolders', 'Remove-KeeperNSFFolder', 'Remove-KeeperNSFFolders', 'Move-KeeperNSFItem', 'Move-KeeperNSFFolders',
         'Add-KeeperNSFRecord', 'Add-KeeperNSFRecords', 'Edit-KeeperNSFRecord', 'Edit-KeeperNSFRecords', 'Set-KeeperNSFRecordAccess', 'Share-KeeperNSFRecords', 'Unshare-KeeperNSFRecords', 'Set-KeeperNSFRecordPermission', 'ConvertTo-KeeperNSFRecord',
         'Remove-KeeperNSFRecord', 'Remove-KeeperNSFRecords', 'Link-KeeperNSFRecord', 'Link-KeeperNSFRecords', 'Unlink-KeeperNSFRecords', 'Move-KeeperNSFRecords', 'Transfer-KeeperNSFRecordOwnership',
         'Get-KeeperNSFShortcut', 'Set-KeeperNSFShortcutKeep',
@@ -181,8 +181,8 @@
         'kepm-collection-list', 'kepm-collection-view', 'kepm-collection-add', 'kepm-collection-edit',
         'kepm-collection-delete', 'kepm-collection-connect', 'kepm-collection-disconnect', 'kepm-collection-wipeout',
         'nsf-list', 'nsf-folders', 'nsf-records', 'nsf-get', 'nsf-record-details',
-        'nsf-mkdir', 'nsf-mkdirs', 'nsf-share-folder', 'nsf-share-folders', 'nsf-update-folder-access', 'nsf-unshare-folders', 'nsf-rndir', 'nsf-folders-update', 'nsf-rmdir', 'nsf-rmdirs', 'nsf-move', 'nsf-move-folders',
-        'nsf-record-add', 'nsf-records-add', 'nsf-record-update', 'nsf-records-update', 'nsf-share-record', 'nsf-share-records', 'nsf-unshare-records', 'nsf-record-permission', 'nsf-convert',
+        'nsf-mkdir', 'nsf-mkdirs', 'nsf-convert-folder', 'nsf-share-folder', 'nsf-share-folders', 'nsf-update-folder-access', 'nsf-unshare-folders', 'nsf-rndir', 'nsf-folders-update', 'nsf-rmdir', 'nsf-rmdirs', 'nsf-move', 'nsf-move-folders',
+        'nsf-record-add', 'nsf-records-add', 'nsf-record-update', 'nsf-records-update', 'nsf-share-record', 'nsf-share-records', 'nsf-unshare-records', 'nsf-record-permission', 'nsf-convert-record',
         'nsf-rm', 'nsf-records-rm', 'nsf-ln', 'nsf-lns', 'nsf-unln', 'nsf-move-records', 'nsf-transfer-record',
         'nsf-shortcut-list', 'nsf-shortcut-keep',
         'pam-sync', 'pam-gateway-list', 'pam-gw-list', 'pam-gateway-new', 'pam-gw-new',
@@ -232,7 +232,8 @@
                     - Folder and record name ambiguity is reported instead of picking an arbitrary match.
                     Keeper NSF:
                     - Move-KeeperNSFItem (nsf-move), Move-KeeperNSFFolders (nsf-move-folders), and Move-KeeperNSFRecords (nsf-move-records) move NSF folders and records.
-                    - ConvertTo-KeeperNSFRecord (nsf-convert) converts classic records to NSF records.
+                    - ConvertTo-KeeperNSFRecord (nsf-convert-record) converts classic records to NSF records.
+                    - ConvertTo-KeeperNSFFolder (nsf-convert-folder) previews and converts Classic folder trees to NSF.
                     - Trash commands support NSF records and folders.
                     - nsf-get adds -ShowInherited and -ShowDenied; access changes no longer alter folder inheritance.
                     - NSF record fields can generate passwords; empty folder names and record titles are rejected.

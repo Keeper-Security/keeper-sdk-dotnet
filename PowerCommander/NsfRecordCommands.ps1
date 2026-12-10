@@ -1,6 +1,7 @@
 #requires -Version 5.1
 
 . "$PSScriptRoot/NsfBatchSampleData.ps1"
+. "$PSScriptRoot/NsfConversionHelpers.ps1"
 
 $script:KdNsfGenerateFieldValueToken = '$GEN'
 
@@ -69,11 +70,9 @@ function ConvertTo-KeeperNSFRecord {
         }
         $destinationFolderUid = $null
         if ($PSBoundParameters.ContainsKey('FolderUid')) {
-            [KeeperSecurity.Vault.FolderNode]$destinationFolder = $null
-            if (-not $vault.TryResolveKeeperNSFFolderReference($FolderUid, [ref]$destinationFolder)) {
-                throw "Keeper NSF folder '$FolderUid' was not found or is ambiguous. Specify its UID or full path."
-            }
-            $destinationFolderUid = $destinationFolder.FolderUid
+            $cancelled = $false
+            $destinationFolderUid = Resolve-KeeperNSFConversionDestination -Vault $vault -Identifier $FolderUid -Force $Force.IsPresent -Cancelled ([ref]$cancelled)
+            if ($cancelled) { return }
         }
 
         [string[]]$recordUids = @($classicRecords | ForEach-Object { $_.Uid })
@@ -111,7 +110,7 @@ function ConvertTo-KeeperNSFRecord {
     }
 }
 
-New-Alias -Name nsf-convert -Value ConvertTo-KeeperNSFRecord
+New-Alias -Name nsf-convert-record -Value ConvertTo-KeeperNSFRecord
 
 function script:Resolve-ClassicRecordForNSFConversion {
     Param(
@@ -124,7 +123,7 @@ function script:Resolve-ClassicRecordForNSFConversion {
         return $record
     }
 
-    $matches = @()
+    $nameMatches = @()
     if ($Identifier.Contains('/') -or $Identifier.Contains('\')) {
         # Classic record paths are relative to the current classic folder unless rooted.
         $path = $Identifier.Replace('/', [string]$Script:PathDelimiter).Replace('\', [string]$Script:PathDelimiter)
@@ -137,7 +136,7 @@ function script:Resolve-ClassicRecordForNSFConversion {
             -not ([string]$resolved[1]).Contains([string]$Script:PathDelimiter)) {
             $folder = $resolved[0]
             $title = [string]$resolved[1]
-            $matches = @($folder.Records | ForEach-Object {
+            $nameMatches = @($folder.Records | ForEach-Object {
                 [KeeperSecurity.Vault.KeeperRecord]$candidate = $null
                 if ($Vault.TryGetKeeperRecord($_, [ref]$candidate) -and $candidate.Title -ieq $title) {
                     $candidate
@@ -146,13 +145,13 @@ function script:Resolve-ClassicRecordForNSFConversion {
         }
     }
     else {
-        $matches = @($Vault.KeeperRecords | Where-Object { $_.Title -ieq $Identifier } | Select-Object -First 2)
+        $nameMatches = @($Vault.KeeperRecords | Where-Object { $_.Title -ieq $Identifier } | Select-Object -First 2)
     }
 
-    if ($matches.Count -ne 1) {
+    if ($nameMatches.Count -ne 1) {
         throw "Classic record '$Identifier' was not found or is ambiguous. Specify its UID or full path."
     }
-    return $matches[0]
+    return $nameMatches[0]
 }
 
 function Script:ConvertTo-NSFJsonValue {
