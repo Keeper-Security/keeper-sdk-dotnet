@@ -182,7 +182,7 @@
         'kepm-collection-delete', 'kepm-collection-connect', 'kepm-collection-disconnect', 'kepm-collection-wipeout',
         'nsf-list', 'nsf-folders', 'nsf-records', 'nsf-get', 'nsf-record-details',
         'nsf-mkdir', 'nsf-mkdirs', 'nsf-convert-folder', 'nsf-share-folder', 'nsf-share-folders', 'nsf-update-folder-access', 'nsf-unshare-folders', 'nsf-rndir', 'nsf-folders-update', 'nsf-rmdir', 'nsf-rmdirs', 'nsf-move', 'nsf-move-folders',
-        'nsf-record-add', 'nsf-records-add', 'nsf-record-update', 'nsf-records-update', 'nsf-share-record', 'nsf-share-records', 'nsf-unshare-records', 'nsf-record-permission', 'nsf-convert-record', 'nsf-convert',
+        'nsf-record-add', 'nsf-records-add', 'nsf-record-update', 'nsf-records-update', 'nsf-share-record', 'nsf-share-records', 'nsf-unshare-records', 'nsf-record-permission', 'nsf-convert-record',
         'nsf-rm', 'nsf-records-rm', 'nsf-ln', 'nsf-lns', 'nsf-unln', 'nsf-move-records', 'nsf-transfer-record',
         'nsf-shortcut-list', 'nsf-shortcut-keep',
         'pam-sync', 'pam-gateway-list', 'pam-gw-list', 'pam-gateway-new', 'pam-gw-new',

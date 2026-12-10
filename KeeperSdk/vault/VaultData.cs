@@ -873,7 +873,6 @@ namespace KeeperSecurity.Vault
                         using var stream = new MemoryStream(data);
                         var folderData = serializer.ReadObject(stream) as FolderData;
                         node.Name = folderData?.name;
-                        node.Color = folderData?.color;
                     }
                 }
                 catch (Exception e)

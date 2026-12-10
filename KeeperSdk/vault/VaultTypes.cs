@@ -1708,6 +1708,9 @@ namespace KeeperSecurity.Vault
         /// <summary>Email of the user to grant access.</summary>
         public string UserEmail { get; set; }
 
+        /// <summary>Team UID to grant access. Set either this or UserEmail.</summary>
+        public string TeamUid { get; set; }
+
         /// <summary>Access role: viewer, share-manager, content-manager, content-share-manager, full-manager. Default is viewer.</summary>
         public string Role { get; set; } = "viewer";
 
@@ -1725,6 +1728,9 @@ namespace KeeperSecurity.Vault
 
         /// <summary>User email from the request.</summary>
         public string UserEmail { get; set; }
+
+        /// <summary>Team UID from the request, when sharing with a team.</summary>
+        public string TeamUid { get; set; }
 
         /// <summary>Role that was requested.</summary>
         public string Role { get; set; }
@@ -3472,9 +3478,6 @@ namespace KeeperSecurity.Vault
         /// </summary>
         public string Name { get; internal set; }
 
-        /// <summary>Classic folder color, when one is stored.</summary>
-        public string Color { get; internal set; }
-
         /// <summary>
         /// A UID list of subfolders
         /// </summary>
@@ -3563,6 +3566,5 @@ namespace KeeperSecurity.Vault
     public class FolderData
     {
         [DataMember(Name = "name")] public string name;
-        [DataMember(Name = "color", EmitDefaultValue = false)] public string color;
     }
 }

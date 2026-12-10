@@ -104,7 +104,6 @@ namespace KeeperSecurity.Vault
     {
         public string SourceUid { get; internal set; }
         public string Name { get; internal set; }
-        public string Color { get; internal set; }
         public string SourceParentUid { get; internal set; }
         public string TargetParentSourceUid { get; internal set; }
         public int SourceDepth { get; internal set; }
@@ -170,7 +169,6 @@ namespace KeeperSecurity.Vault
         internal bool AsTeam;
         internal string Role;
         internal DateTimeOffset? Expiration;
-        internal bool VerifyExpiration = true;
     }
 
     public partial class VaultOnline : IKeeperNSFFolderConversion
@@ -262,7 +260,7 @@ namespace KeeperSecurity.Vault
                 }
                 var entry = new KeeperNSFFolderConversionEntry
                 {
-                    SourceUid = node.FolderUid, Name = node.Name, Color = node.Color, SourceParentUid = node.ParentUid,
+                    SourceUid = node.FolderUid, Name = node.Name, SourceParentUid = node.ParentUid,
                     SourceDepth = item.Depth, TargetDepth = destinationDepth + targetDepth,
                     TargetParentSourceUid = targetParent, RecordUids = node.Records.Distinct(StringComparer.Ordinal).ToArray(),
                     CandidateFolderUids = Array.Empty<string>()
@@ -506,12 +504,12 @@ namespace KeeperSecurity.Vault
                         if (remaining.Length == 0) break;
                         var nextRole = MergeRecordRoles(remaining.Select(x => x.RecordRole));
                         if (nextRole != currentRole)
-                            throw new InvalidOperationException($"Classic record {placement.Key} access for {key.Uid} changes role before all access expires.");
+                            throw new InvalidOperationException($"Classic record {placement.Key} access for {key.Uid} changes role before all access expires. Align the Classic share expirations and retry.");
                         currentRole = nextRole;
                     }
                     if (desired != classicRole && destinationRows?.Any(x =>
                         x.TlaProperties?.Expiration > now.ToUnixTimeMilliseconds()) == true)
-                        throw new InvalidOperationException($"Expiring destination access for {key.Uid} on record {placement.Key} cannot be preserved.");
+                        throw new InvalidOperationException($"Expiring destination access for {key.Uid} on record {placement.Key} cannot be preserved. Remove the destination expiration or convert at NSF root.");
                     grants.Add(new KeeperNSFConversionRecordGrant
                     {
                         RecordUid = placement.Key, AccessorUid = key.Uid, AsTeam = key.Team,
@@ -612,7 +610,7 @@ namespace KeeperSecurity.Vault
                     }
                     else
                     {
-                        var created = await CreateKeeperNSFFolder(entry.Name, parentUid, entry.Color,
+                        var created = await CreateKeeperNSFFolder(entry.Name, parentUid, null,
                             !string.IsNullOrEmpty(parentUid)).ConfigureAwait(false);
                         targetUids[entry.SourceUid] = entry.TargetUid = created;
                     }
@@ -860,9 +858,8 @@ namespace KeeperSecurity.Vault
                         if (matching.Length != 1 ||
                             MergeRecordRoles(new[] { RoleFromAccessType((int)matching[0].AccessRoleType), grant.Role }) !=
                             RoleFromAccessType((int)matching[0].AccessRoleType) ||
-                            (grant.VerifyExpiration && grant.Expiration.HasValue &&
-                                Math.Abs((matching[0].TlaProperties?.Expiration ?? 0) -
-                                    grant.Expiration.Value.ToUnixTimeMilliseconds()) > 1000))
+                            !ConversionExpirationMatches(matching[0].TlaProperties?.Expiration ?? 0,
+                                grant.Expiration))
                             plan.Issues.Add($"Record access {grant.RecordUid}/{grant.AccessorUid} was not verified.");
                     }
                 }
@@ -974,6 +971,11 @@ namespace KeeperSecurity.Vault
         private static bool IsConversionFailure(Exception exception) =>
             exception is KeeperApiException || exception is VaultException || exception is InvalidOperationException ||
             exception is KeyNotFoundException || exception is ArgumentException;
+
+        internal static bool ConversionExpirationMatches(long actualMilliseconds, DateTimeOffset? expected) =>
+            expected.HasValue
+                ? Math.Abs(actualMilliseconds - expected.Value.ToUnixTimeMilliseconds()) <= 1000
+                : actualMilliseconds <= 0;
 
         private KeeperNSFFolderConversionEntry[] GetConvertedApplicationFolderTargets(
             KeeperNSFFolderConversionPlan plan, string sourceScopeUid)
