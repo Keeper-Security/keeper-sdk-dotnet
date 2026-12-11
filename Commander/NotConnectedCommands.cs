@@ -411,6 +411,26 @@ namespace Commander
             }
         }
 
+#if NET472_OR_GREATER
+        /// <summary>
+        /// sync_biometric_passkey_status: after a successful login, register the
+        /// data key for this device so passkey (biometric) login does not require the master password.
+        /// Failures are ignored; the login itself has already succeeded.
+        /// </summary>
+        internal static async Task SyncBiometricDeviceKey(IAuthentication auth, string username)
+        {
+            try
+            {
+                if (!KeeperBiometrics.CredentialStorage.HasCredential(username)) return;
+                await new KeeperBiometrics.BiometricLoginProviderAdapter().SyncAccountPasskeyStatusAsync(auth);
+            }
+            catch (Exception e)
+            {
+                System.Diagnostics.Debug.WriteLine($"Sync biometric device key: {e.Message}");
+            }
+        }
+#endif
+
         public override string GetPrompt()
         {
             return "Not logged in";

@@ -1069,6 +1069,7 @@ namespace Commander
                             {
                                 Console.WriteLine($"Provider: {regResult.Provider}");
                             }
+                            await NotConnectedCliContext.SyncBiometricDeviceKey(_auth, _auth.Username);
                             Console.WriteLine("\nYou can now use Windows Hello to log in to Keeper.");
                         }
                         else

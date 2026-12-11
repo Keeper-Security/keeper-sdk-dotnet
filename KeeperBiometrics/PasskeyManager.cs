@@ -68,7 +68,7 @@ namespace KeeperBiometrics
                 
                 var request = new PasskeyRegistrationRequest
                 {
-                    AuthenticatorAttachment = AuthenticatorAttachment.Platform
+                    AuthenticatorAttachment = AuthenticatorAttachment.AllSupported
                 };
                 
                 var response = await auth.ExecuteAuthRest<PasskeyRegistrationRequest, PasskeyRegistrationResponse>(
@@ -98,10 +98,10 @@ namespace KeeperBiometrics
                 
                 var username = creationOptions.user.name;
                 
-                if (!force && CredentialStorage.HasCredential(username))
+                var existingCredId = CredentialStorage.GetCredentialId(username);
+                if (!force && !string.IsNullOrEmpty(existingCredId))
                 {
-                    var existingCredId = CredentialStorage.GetCredentialId(username);
-                    
+
                     if (creationOptions.excludeCredentials != null)
                     {
                         foreach (var excluded in creationOptions.excludeCredentials)
@@ -128,7 +128,8 @@ namespace KeeperBiometrics
                     RpName = creationOptions.rp.name,
                     UserId = FromBase64Url(creationOptions.user.id),
                     UserName = username,
-                    UserDisplayName = friendlyName ?? creationOptions.user.displayName ?? username
+                    UserDisplayName = friendlyName ?? creationOptions.user.displayName ?? username,
+                    AuthenticatorAttachment = "any"
                 };
                 
                 var credResult = await WindowsHelloApi.CreateCredentialAsync(regOptions, excludeCredentials);
@@ -231,8 +232,9 @@ namespace KeeperBiometrics
                     };
                 }
                 
-                var storedCredId = CredentialStorage.GetCredentialId(username);
-                if (string.IsNullOrEmpty(storedCredId))
+                // A locally registered credential ID or an account-level passkey flag both enable login;
+                // the server supplies the allowed credentials.
+                if (!CredentialStorage.HasCredential(username))
                 {
                     return new PasskeyAuthenticationResult
                     {
@@ -243,7 +245,7 @@ namespace KeeperBiometrics
                 
                 var request = new PasskeyAuthenticationRequest
                 {
-                    AuthenticatorAttachment = AuthenticatorAttachment.Platform,
+                    AuthenticatorAttachment = AuthenticatorAttachment.AllSupported,
                     ClientVersion = auth.Endpoint.ClientVersion,
                     Username = username,
                     PasskeyPurpose = purpose == Purpose.Vault ? PasskeyPurpose.PkReauth : PasskeyPurpose.PkLogin
@@ -425,6 +427,21 @@ namespace KeeperBiometrics
         {
             try
             {
+                return await ListPasskeysOrThrowAsync(auth, includeDisabled);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Failed to list passkeys: {ex.Message}");
+                return new List<PasskeyInfo>();
+            }
+        }
+
+        /// <summary>
+        /// Lists passkeys and lets request failures propagate, so callers can tell "no passkeys" from "lookup failed".
+        /// </summary>
+        internal static async Task<List<PasskeyInfo>> ListPasskeysOrThrowAsync(IAuthentication auth, bool includeDisabled = false)
+        {
+            {
                 var request = new PasskeyListRequest
                 {
                     IncludeDisabled = includeDisabled
@@ -461,11 +478,6 @@ namespace KeeperBiometrics
                     };
                 }).ToList();
             }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"Failed to list passkeys: {ex.Message}");
-                return new List<PasskeyInfo>();
-            }
         }
         
         /// <summary>
@@ -488,7 +500,10 @@ namespace KeeperBiometrics
                 var credentialId = CredentialStorage.GetCredentialId(username);
                 if (string.IsNullOrEmpty(credentialId))
                 {
-                    return false;
+                    // No credential is registered on this device, so keep server-side passkeys enabled and
+                    // record the opt-out so the post-login sync does not turn biometric login back on.
+                    if (!CredentialStorage.HasCredential(username)) return false;
+                    return CredentialStorage.SetOptOut(username);
                 }
                 
                 var credentials = await ListPasskeysAsync(auth);

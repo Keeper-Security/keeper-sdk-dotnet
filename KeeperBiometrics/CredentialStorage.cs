@@ -102,13 +102,110 @@ namespace KeeperBiometrics
         }
         
         /// <summary>
-        /// Checks if a credential ID is stored for a username
+        /// Checks if biometric login is enabled for a username: either a locally registered credential ID
+        /// (string value) or an account-level flag is stored.
         /// </summary>
         /// <param name="username">The username</param>
-        /// <returns>True if credential exists, false otherwise</returns>
+        /// <returns>True if biometric login is enabled for the user, false otherwise</returns>
         public static bool HasCredential(string username)
         {
-            return !string.IsNullOrEmpty(GetCredentialId(username));
+            if (string.IsNullOrWhiteSpace(username)) return false;
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
+                {
+                    return IsEnabledValue(key?.GetValue(username));
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Error reading biometric state for username {username}: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Stores an account-level "passkey available" flag without inventing a credential ID.
+        /// An existing credential ID or flag is preserved.
+        /// </summary>
+        /// <param name="username">The username</param>
+        /// <returns>True if the flag (or an existing credential) is present afterwards</returns>
+        public static bool SetBiometricFlag(string username)
+        {
+            if (string.IsNullOrWhiteSpace(username)
+                || username.IndexOfAny(new[] { '\\', '/', ':', '*', '?', '"', '<', '>', '|' }) >= 0)
+            {
+                return false;
+            }
+
+            // The user turned biometric login off; do not turn it back on automatically.
+            if (IsOptedOut(username)) return false;
+
+            try
+            {
+                if (HasCredential(username)) return true;
+                using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
+                {
+                    if (key == null) return false;
+                    key.SetValue(username, 1, RegistryValueKind.DWord);
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Error setting biometric flag for username {username}: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// True when the user explicitly disabled biometric login for this username (registry value 0).
+        /// </summary>
+        public static bool IsOptedOut(string username)
+        {
+            if (string.IsNullOrWhiteSpace(username)) return false;
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
+                {
+                    return key?.GetValue(username) is int i && i == 0;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Error reading biometric opt-out for username {username}: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Records that the user disabled biometric login (registry value 0), so the post-login passkey sync
+        /// does not enable it again. Registering a passkey again stores a credential ID over it.
+        /// </summary>
+        public static bool SetOptOut(string username)
+        {
+            if (string.IsNullOrWhiteSpace(username)) return false;
+            try
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
+                {
+                    if (key == null) return false;
+                    key.SetValue(username, 0, RegistryValueKind.DWord);
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Error setting biometric opt-out for username {username}: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static bool IsEnabledValue(object value)
+        {
+            if (value is string s) return !string.IsNullOrEmpty(s);
+            if (value is int i) return i == 1;
+            return false;
         }
     }
 }

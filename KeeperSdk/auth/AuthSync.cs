@@ -308,6 +308,19 @@ namespace KeeperSecurity.Authentication.Sync
             throw new KeeperStartLoginException(response.LoginState, response.Message);
         }
 
+        private async Task SyncBiometricPasskeyStatusAsync()
+        {
+            if (BiometricLoginProvider is not IBiometricPasskeySync sync) return;
+            try
+            {
+                await sync.SyncAccountPasskeyStatusAsync(this);
+            }
+            catch (Exception e)
+            {
+                Trace.TraceWarning($"Biometric passkey sync failed: {e.Message}");
+            }
+        }
+
         private async Task<AuthStep> OnConnected(AuthContext context)
         {
             authContext = context;
@@ -323,9 +336,13 @@ namespace KeeperSecurity.Authentication.Sync
             try
             {
                 await PostLogin();
-                return authContext.SessionTokenRestriction == 0
-                    ? new ConnectedStep()
-                    : new RestrictedConnectionStep();
+                if (authContext.SessionTokenRestriction == 0)
+                {
+                    await SyncBiometricPasskeyStatusAsync();
+                    return new ConnectedStep();
+                }
+
+                return new RestrictedConnectionStep();
             }
             catch (KeeperApiException kae)
             {
@@ -717,6 +734,12 @@ namespace KeeperSecurity.Authentication.Sync
             Step = await this.ResumeLogin(_loginContext, StartLoginSync, encryptedLoginToken);
         }
 
+        private async Task ResumeBiometricLoginWithToken(ByteString encryptedLoginToken)
+        {
+            Step = await this.ResumeLogin(_loginContext, StartLoginSync, encryptedLoginToken,
+                LoginMethod.ExistingAccount, LoginType.PasskeyBio);
+        }
+
         /// <summary>
         /// Attempts to complete login using the configured <see cref="BiometricLoginProvider"/>.
         /// </summary>
@@ -738,7 +761,7 @@ namespace KeeperSecurity.Authentication.Sync
                 if (result != null && result.Success && result.IsValid &&
                     result.EncryptedLoginToken != null && result.EncryptedLoginToken.Length > 0)
                 {
-                    await ResumeLoginWithToken(ByteString.CopyFrom(result.EncryptedLoginToken));
+                    await ResumeBiometricLoginWithToken(ByteString.CopyFrom(result.EncryptedLoginToken));
                     return BiometricLoginAttemptResult.Completed;
                 }
                 return BiometricLoginAttemptResult.Failed(result?.ErrorMessage);
@@ -752,11 +775,17 @@ namespace KeeperSecurity.Authentication.Sync
         /// <summary>
         /// Attempts to complete login using the configured <see cref="BiometricLoginProvider"/>.
         /// </summary>
-        /// <returns>true if login completed successfully; false if biometric was not used or failed to authenticate (<see cref="BiometricLoginAttemptResult"/>).</returns>
+        /// <returns>
+        /// <c>true</c> only if the passkey login succeeded and the session is connected
+        /// (<see cref="ConnectedStep"/> or <see cref="RestrictedConnectionStep"/>) with a session token.
+        /// Previously this returned <c>true</c> for any successful passkey result, so callers on a session
+        /// that still needs another step now get <c>false</c>.
+        /// </returns>
         public async Task<bool> TryLoginWithBiometricsAsync()
         {
             var result = await TryBiometricLoginAsync();
-            return result.Success;
+            if (!result.Success) return false;
+            return (Step is ConnectedStep || Step is RestrictedConnectionStep) && this.IsAuthenticated();
         }
     }
 }
