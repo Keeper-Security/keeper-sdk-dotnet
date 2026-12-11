@@ -296,7 +296,8 @@ namespace KeeperSecurity.Authentication
             LoginContext v3,
             Func<StartLoginRequest, Task<T>> onContinue,
             ByteString loginToken,
-            LoginMethod method = LoginMethod.ExistingAccount)
+            LoginMethod method = LoginMethod.ExistingAccount,
+            LoginType loginType = LoginType.Normal)
         {
             var request = new StartLoginRequest
             {
@@ -306,6 +307,7 @@ namespace KeeperSecurity.Authentication
                 MessageSessionUid = ByteString.CopyFrom(v3.MessageSessionUid),
                 Username = auth.Username,
                 LoginMethod = method,
+                LoginType = loginType,
             };
             if (auth.ResumeSession && v3.CloneCode != null)
             {

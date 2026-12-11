@@ -491,7 +491,7 @@ namespace KeeperBiometrics
                             cExtensions = 0,
                             pExtensions = IntPtr.Zero
                         },
-                        dwAuthenticatorAttachment = NativeWebAuthn.WEBAUTHN_AUTHENTICATOR_ATTACHMENT_PLATFORM,
+                        dwAuthenticatorAttachment = NativeWebAuthn.WEBAUTHN_AUTHENTICATOR_ATTACHMENT_ANY,
                         dwUserVerificationRequirement = options.UserVerification == "required"
                             ? NativeWebAuthn.WEBAUTHN_USER_VERIFICATION_REQUIREMENT_REQUIRED
                             : NativeWebAuthn.WEBAUTHN_USER_VERIFICATION_REQUIREMENT_PREFERRED,
