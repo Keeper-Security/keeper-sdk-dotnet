@@ -412,6 +412,22 @@ namespace KeeperSecurity.Vault
 
         private async Task UploadTypedAttachment(TypedRecord record, IAttachmentUploadTask uploadTask)
         {
+            var (fileUid, fileKey) = await UploadTypedFileAsync(uploadTask);
+            if (record.LinkedKeys == null)
+            {
+                record.LinkedKeys = new Dictionary<string, byte[]>();
+            }
+            record.LinkedKeys[fileUid] = fileKey;
+
+            AddFileRef(record, fileUid);
+
+            await UpdateRecord(record);
+        }
+
+        // Encrypts the file, registers it with vault/files_add and uploads the data.
+        // Returns the new file record UID and its key; the caller links the file to a record.
+        private async Task<(string FileUid, byte[] FileKey)> UploadTypedFileAsync(IAttachmentUploadTask uploadTask)
+        {
             var fileStream = uploadTask.Stream;
             if (fileStream == null)
             {
@@ -489,12 +505,6 @@ namespace KeeperSecurity.Vault
                 SuccessStatusCode = uploadRs.SuccessStatusCode,
                 Parameters = JsonUtils.ParseJson<Dictionary<string, string>>(Encoding.UTF8.GetBytes(uploadRs.Parameters))
             };
-            if (record.LinkedKeys == null)
-            {
-                record.LinkedKeys = new Dictionary<string, byte[]>();
-            }
-            record.LinkedKeys[fileUid] = fileKey;
-
             try
             {
                 await UploadSingleFile(fileUpload, encryptedData, Auth.Endpoint.WebProxy);
@@ -523,6 +533,11 @@ namespace KeeperSecurity.Vault
                 }
             }
 
+            return (fileUid, fileKey);
+        }
+
+        private static void AddFileRef(TypedRecord record, string fileUid)
+        {
             var facade = new TypedRecordFacade<TypedRecordFileRef>(record);
             if (facade.Fields.FileRef != null)
             {
@@ -536,8 +551,6 @@ namespace KeeperSecurity.Vault
                     uids.Add(fileUid);
                 }
             }
-
-            await UpdateRecord(record);
         }
     }
 }

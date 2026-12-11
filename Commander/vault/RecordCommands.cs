@@ -782,7 +782,22 @@ namespace Commander
                 }
             }
 
+            // Not a classic record: try Keeper Drive (NSF) records by UID or title.
+            KeeperNSFRecord nsfRecord = null;
             if (record == null)
+            {
+                try
+                {
+                    nsfRecord = context.Vault.ResolveKeeperNSFRecordStrict(options.RecordName);
+                }
+                catch (AmbiguousNsfRecordException e)
+                {
+                    Console.WriteLine(e.Message);
+                    return;
+                }
+            }
+
+            if (record == null && nsfRecord == null)
             {
                 Console.WriteLine($"Cannot resolve record {options.RecordName}");
                 return;
@@ -794,8 +809,28 @@ namespace Commander
                 return;
             }
 
-            var uploadTask = new FileAttachmentUploadTask(options.FileName);
-            await context.Vault.UploadAttachment(record, uploadTask);
+            var recordTitle = nsfRecord != null ? nsfRecord.Title : record.Title;
+            try
+            {
+                using (var uploadTask = new FileAttachmentUploadTask(options.FileName))
+                {
+                    Console.Write($"Uploading {Path.GetFileName(options.FileName)} ...");
+                    if (nsfRecord != null)
+                    {
+                        await context.Vault.UploadAttachment(nsfRecord, uploadTask);
+                    }
+                    else
+                    {
+                        await context.Vault.UploadAttachment(record, uploadTask);
+                    }
+                }
+
+                Console.WriteLine($" Done. Attached to record \"{recordTitle}\".");
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine($" Failed: {e.Message}");
+            }
         }
 
         public static async Task DeleteAttachmentCommand(this VaultContext context, DeleteAttachmentOptions options)
@@ -815,13 +850,35 @@ namespace Commander
                 }
             }
 
+            // Not a classic record: try Keeper Drive (NSF) records by UID or title.
+            KeeperNSFRecord nsfRecord = null;
             if (record == null)
+            {
+                try
+                {
+                    nsfRecord = context.Vault.ResolveKeeperNSFRecordStrict(options.RecordName);
+                }
+                catch (AmbiguousNsfRecordException e)
+                {
+                    Console.WriteLine(e.Message);
+                    return;
+                }
+            }
+
+            if (record == null && nsfRecord == null)
             {
                 Console.WriteLine($"Cannot resolve record {options.RecordName}");
                 return;
             }
 
-            var attachments = context.Vault.RecordAttachments(record).ToArray();
+            IAttachment[] ListAttachments() => (nsfRecord != null
+                ? context.Vault.RecordAttachments(nsfRecord)
+                : context.Vault.RecordAttachments(record)).ToArray();
+            Task<bool> DeleteRecordAttachment(string attachmentId) => nsfRecord != null
+                ? context.Vault.DeleteAttachment(nsfRecord, attachmentId)
+                : context.Vault.DeleteAttachment(record, attachmentId);
+
+            var attachments = ListAttachments();
 
             if (attachments.Length == 0)
             {
@@ -838,7 +895,7 @@ namespace Commander
                 if (exactIdMatch != null)
                 {
                     Console.WriteLine($"Deleting attachment by ID '{fileName}':");
-                    var deleteSuccess = await context.Vault.DeleteAttachment(record, exactIdMatch.Id);
+                    var deleteSuccess = await DeleteRecordAttachment(exactIdMatch.Id);
 
                     if (deleteSuccess)
                     {
@@ -877,7 +934,7 @@ namespace Commander
                 var attachmentToDelete = attachmentsByName[0];
                 Console.WriteLine($"Deleting attachment '{fileName}':");
 
-                var deleteResult = await context.Vault.DeleteAttachment(record, attachmentToDelete.Id);
+                var deleteResult = await DeleteRecordAttachment(attachmentToDelete.Id);
 
                 if (deleteResult)
                 {
@@ -894,7 +951,7 @@ namespace Commander
                 Console.WriteLine($"  Files not found: {string.Join(", ", notFoundFiles)}");
 
                 // Refresh the array since there is a chance that some of the attachments are removed in earlier delete attachments call
-                attachments = context.Vault.RecordAttachments(record).ToArray();
+                attachments = ListAttachments();
                 Console.WriteLine("\nAvailable attachments:");
                 
                 foreach (var att in attachments)

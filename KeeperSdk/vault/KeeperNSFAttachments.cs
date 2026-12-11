@@ -48,10 +48,21 @@ namespace KeeperSecurity.Vault
         {
             if (record == null) yield break;
 
+            // Stored links update during sync-down. The fileRef field contains the current attachments,
+            // so removed files are hidden even before the next sync.
+            var fileRefUids = record.Data?.Fields?
+                .Where(f => string.Equals(f?.Type, "fileRef", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            var referenced = fileRefUids is { Count: > 0 }
+                ? new HashSet<string>(fileRefUids.SelectMany(f => f.Value ?? Array.Empty<object>())
+                    .Select(v => v as string).Where(v => !string.IsNullOrEmpty(v)), StringComparer.Ordinal)
+                : null;
+
             var links = Storage.KdRecordLinks.GetLinksForSubject(record.RecordUid);
             foreach (var link in links)
             {
                 if (string.IsNullOrEmpty(link.ChildRecordUid)) continue;
+                if (referenced != null && !referenced.Contains(link.ChildRecordUid)) continue;
                 if (!TryGetKeeperNSFRecord(link.ChildRecordUid, out var child)) continue;
                 if (child.RecordKey == null) continue;
                 if (!string.Equals(child.Type, "file", StringComparison.OrdinalIgnoreCase) && child.FileSize <= 0) continue;
@@ -139,6 +150,71 @@ namespace KeeperSecurity.Vault
             }
 
             await destination.WriteAsync(plainData, 0, plainData.Length);
+        }
+
+        /// <summary>
+        /// Encrypts and uploads a file, and attaches it to a Keeper NSF record.
+        /// </summary>
+        /// <param name="record">Keeper NSF record. The user needs edit access to it.</param>
+        /// <param name="uploadTask">Upload task.</param>
+        /// <remarks>
+        /// The file is uploaded first, then the record is updated with the new <c>fileRef</c> and a link
+        /// that carries the file key encrypted with the record key. If the record update fails, the uploaded
+        /// file stays on the server unlinked.
+        /// </remarks>
+        public async Task UploadAttachment(KeeperNSFRecord record, IAttachmentUploadTask uploadTask)
+        {
+            if (record == null) throw new ArgumentNullException(nameof(record));
+            if (uploadTask == null) throw new ArgumentNullException(nameof(uploadTask));
+            if (uploadTask.Stream == null)
+            {
+                throw new KeeperInvalidParameter("Vault::UploadAttachment", "uploadTask", "GetStream()", "null");
+            }
+
+            // Check the record before uploading anything, so a record that cannot be edited does not leave an orphan file.
+            if (!VaultExtensions.TryConvertKeeperNSFRecordToTypedRecord(record, out var typed) || typed == null)
+            {
+                throw new VaultException($"Keeper NSF record '{record.RecordUid}' cannot be edited: record key or data is not available");
+            }
+
+            var (fileUid, fileKey) = await UploadTypedFileAsync(uploadTask).ConfigureAwait(false);
+            typed.LinkedKeys ??= new Dictionary<string, byte[]>();
+            typed.LinkedKeys[fileUid] = fileKey;
+            AddFileRef(typed, fileUid);
+
+            await UpdateRecord(typed, false).ConfigureAwait(false);
+
+            // Stored record links refresh on sync-down; the new file shows in RecordAttachments after it.
+            await ScheduleSyncDown(TimeSpan.FromMilliseconds(100)).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Removes a file attachment from a Keeper NSF record by dropping its <c>fileRef</c> reference and
+        /// updating the record, like <see cref="DeleteAttachment(KeeperRecord, string)"/> does for classic records.
+        /// </summary>
+        /// <param name="record">Keeper NSF record.</param>
+        /// <param name="attachmentId">Attachment ID (the file record UID).</param>
+        /// <returns><c>true</c> if the attachment was removed; <c>false</c> if the record does not reference it.</returns>
+        public async Task<bool> DeleteAttachment(KeeperNSFRecord record, string attachmentId)
+        {
+            if (record == null) throw new ArgumentNullException(nameof(record));
+            if (string.IsNullOrEmpty(attachmentId)) return false;
+
+            if (!VaultExtensions.TryConvertKeeperNSFRecordToTypedRecord(record, out var typed) || typed == null)
+            {
+                throw new VaultException($"Keeper NSF record '{record.RecordUid}' cannot be edited: record key or data is not available");
+            }
+
+            var fileRef = typed.Fields
+                .Where(x => x.FieldName == "fileRef")
+                .OfType<TypedField<string>>().FirstOrDefault();
+            if (fileRef == null || !fileRef.Values.Remove(attachmentId))
+            {
+                return false;
+            }
+
+            await UpdateRecord(typed, false).ConfigureAwait(false);
+            return true;
         }
     }
 }
