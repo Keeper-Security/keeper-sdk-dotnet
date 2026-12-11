@@ -4,7 +4,7 @@
 function Copy-KeeperFileAttachment {
     <#
 	.Synopsis
-	Download record attachments
+	Download record attachments (classic and NSF records)
 
     .Folder
     Keeper Folder
@@ -45,7 +45,8 @@ function Copy-KeeperFileAttachment {
             }
             if ($r) {
                 $records = @()
-                $records += $r.Uid
+                # Classic records expose Uid, Keeper Drive (NSF) records expose RecordUid.
+                $records += $(if ($r.Uid) { $r.Uid } else { $r.RecordUid })
             }
 
         } elseif ($Folder) {
@@ -68,6 +69,10 @@ function Copy-KeeperFileAttachment {
         [KeeperSecurity.Vault.IAttachment]$atta
         foreach($recordUid in $records) {
             $keeperRecord = Get-KeeperRecordByUid -Uid $recordUid -Vault $vault
+            if (-not $keeperRecord) {
+                # Not a classic record: try Keeper Drive (NSF) records.
+                $keeperRecord = resolveKeeperNSFRecord -Identifier $recordUid -Vault $vault
+            }
             if (-not $keeperRecord) {
                 continue
             }
@@ -220,7 +225,7 @@ function Copy-KeeperFileAttachmentToStream {
 function Copy-FileToKeeperRecord {
     <#
     .Synopsis
-    Upload file attachment to a record
+    Upload file attachment to a record (classic or Keeper Drive record)
 
     .Record
     Keeper Record Uid
@@ -250,14 +255,23 @@ function Copy-FileToKeeperRecord {
 
     $path = Resolve-Path $Filename -ErrorAction Stop
     $uploadTask  = New-Object -TypeName KeeperSecurity.Vault.FileAttachmentUploadTask -ArgumentList $path.Path, $null
-
-    $vault.UploadAttachment($keeperRecord, $uploadTask).GetAwaiter().GetResult() | Out-Null
+    try {
+        # Classic and Keeper Drive (NSF) records have separate UploadAttachment overloads; PowerShell picks by type.
+        $vault.UploadAttachment($keeperRecord, $uploadTask).GetAwaiter().GetResult() | Out-Null
+        Write-Host "Uploaded '$([System.IO.Path]::GetFileName($path.Path))' to record '$($keeperRecord.Title)'" -ForegroundColor Green
+    }
+    catch {
+        Write-Error "Failed to upload '$([System.IO.Path]::GetFileName($path.Path))' to record '$($keeperRecord.Title)': $($_.Exception.Message)" -ErrorAction Stop
+    }
+    finally {
+        $uploadTask.Dispose()
+    }
 }
 
 function Remove-KeeperFileAttachment {
     <#
     .Synopsis
-    Remove file attachments from a record
+    Remove file attachments from a record (classic or Keeper Drive record)
 
     .Parameter Record
     Keeper Record Uid or Name
@@ -316,8 +330,8 @@ function Remove-KeeperFileAttachment {
                 ($_.Id -eq $file) -or
                 ($_.Title -eq $file) -or
                 ($_.Name -eq $file) -or
-                ($_.Title.ToLower().Trim() -eq $file.ToLower().Trim()) -or
-                ($_.Name.ToLower().Trim() -eq $file.ToLower().Trim())
+                ($_.Title -and ($_.Title.ToLower().Trim() -eq $file.ToLower().Trim())) -or
+                ($_.Name -and ($_.Name.ToLower().Trim() -eq $file.ToLower().Trim()))
             }
 
             if (-not $matchingAttachments) {
@@ -378,7 +392,7 @@ function Remove-KeeperFileAttachment {
                 Write-Host "Available attachments:"
                 foreach ($attachment in $attachments) {
                     $displayName = if ($attachment.Title) { $attachment.Title } elseif ($attachment.Name) { $attachment.Name } else { $attachment.Id }
-                    Write-Host "  - $displayName (ID: $($att.Id))"
+                    Write-Host "  - $displayName (ID: $($attachment.Id))"
                 }
             }
         }
