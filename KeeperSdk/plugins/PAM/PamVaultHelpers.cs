@@ -76,7 +76,8 @@ namespace KeeperSecurity.Plugins.PAM
     internal static bool EnsureRemoteBrowserSettings(
       VaultOnline vault, TypedRecord record,
       out TypedField<FieldPamRemoteBrowserSettings> settingsField,
-      out FieldPamRemoteBrowserConnectionSettings connection)
+      out FieldPamRemoteBrowserConnectionSettings connection,
+      bool ensureProtocol = true)
     {
       var dirty = false;
       if (record.FindTypedField("pamRemoteBrowserSettings", null, out var field))
@@ -97,10 +98,13 @@ namespace KeeperSecurity.Plugins.PAM
 
         if (settings.Connection == null)
         {
-          settings.Connection = new FieldPamRemoteBrowserConnectionSettings { Protocol = "http" };
+          settings.Connection = new FieldPamRemoteBrowserConnectionSettings
+          {
+            Protocol = ensureProtocol ? "http" : null,
+          };
           dirty = true;
         }
-        else if (string.IsNullOrEmpty(settings.Connection.Protocol))
+        else if (ensureProtocol && string.IsNullOrEmpty(settings.Connection.Protocol))
         {
           settings.Connection.Protocol = "http";
           dirty = true;
@@ -112,8 +116,8 @@ namespace KeeperSecurity.Plugins.PAM
 
       connection = new FieldPamRemoteBrowserConnectionSettings
       {
-        Protocol = "http",
-        HttpCredentialsUid = "",
+        Protocol = ensureProtocol ? "http" : null,
+        HttpCredentialsUid = ensureProtocol ? "" : null,
       };
       settingsField = new TypedField<FieldPamRemoteBrowserSettings>("pamRemoteBrowserSettings")
       {
