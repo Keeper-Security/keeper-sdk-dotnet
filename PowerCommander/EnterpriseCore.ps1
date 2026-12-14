@@ -1110,7 +1110,7 @@ function Get-KeeperAuditReport {
         }
         else {
             $apiError = $_.Exception
-            if ($apiError -isnot [KeeperSecurity.Authentication.KeeperApiException]) {
+            while ($apiError -and $apiError -isnot [KeeperSecurity.Authentication.KeeperApiException]) {
                 $apiError = $apiError.InnerException
             }
             if ($apiError -is [KeeperSecurity.Authentication.KeeperApiException] -and
