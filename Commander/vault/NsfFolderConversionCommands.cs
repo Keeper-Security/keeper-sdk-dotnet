@@ -12,6 +12,7 @@ namespace Commander
         internal static async Task NsfConvertFolderCommand(this VaultContext context, NsfConvertFolderOptions options)
         {
             KeeperNSFFolderConversionPlan plan = null;
+            Task<KeeperNSFFolderConversionPlan> conversion = null;
             var deletionStarted = false;
             try
             {
@@ -43,7 +44,7 @@ namespace Commander
                     return;
                 }
 
-                var conversion = vault.ConvertClassicFolderToKeeperNSF(plan);
+                conversion = vault.ConvertClassicFolderToKeeperNSF(plan);
                 var lastStage = 1;
                 while (!conversion.IsCompleted)
                 {
@@ -93,6 +94,10 @@ namespace Commander
                     PrintIncomplete(plan);
                 else
                     Console.WriteLine("Conversion was not started; no NSF changes were made.");
+            }
+            finally
+            {
+                if (conversion?.IsCompleted != false) plan?.Dispose();
             }
         }
 

@@ -2348,6 +2348,11 @@ namespace KeeperSecurity.Vault
                     issues.Add($"Record {grant.RecordUid} has multiple direct permissions for {grant.AccessorUid}.");
                     continue;
                 }
+                if (direct.Length == 1 && direct[0].AccessRoleType == FolderProto.AccessRoleType.Unresolved)
+                {
+                    issues.Add($"Record {grant.RecordUid} access for {grant.AccessorUid} has an unresolved role.");
+                    continue;
+                }
                 if (direct.Length == 1 && !VaultOnline.ConversionExpirationMatches(
                         direct[0].TlaProperties?.Expiration ?? 0, grant.Expiration))
                 {

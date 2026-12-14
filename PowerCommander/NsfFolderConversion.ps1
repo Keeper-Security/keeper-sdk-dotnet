@@ -18,6 +18,8 @@ function ConvertTo-KeeperNSFFolder {
         [Parameter()][switch]$Retry,
         [Parameter()][switch]$Force
     )
+    $plan = $null
+    $conversionTask = $null
     try {
         if ($Retry -and $Force) { throw '-Retry cannot be combined with -Force.' }
         [KeeperSecurity.Vault.VaultOnline]$vault = getVault
@@ -152,6 +154,11 @@ function ConvertTo-KeeperNSFFolder {
         return $result
     }
     catch { $PSCmdlet.ThrowTerminatingError($_) }
+    finally {
+        if ($null -ne $plan -and ($null -eq $conversionTask -or $conversionTask.IsCompleted)) {
+            $plan.Dispose()
+        }
+    }
 }
 
 New-Alias -Name nsf-convert-folder -Value ConvertTo-KeeperNSFFolder
