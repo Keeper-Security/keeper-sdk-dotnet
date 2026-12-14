@@ -416,10 +416,13 @@ namespace KeeperSecurity.Vault
             if (parent != null && parent.ReuseFolderUid == null)
                 return entry.CandidateFolderUids = Array.Empty<string>();
             var parentUid = parent == null ? plan.DestinationUid : parent.ReuseFolderUid;
+            var selectedElsewhere = new HashSet<string>(plan.Folders
+                .Where(x => x.SourceUid != sourceUid && x.ReuseFolderUid != null)
+                .Select(x => x.ReuseFolderUid), StringComparer.Ordinal);
             return entry.CandidateFolderUids = KeeperNSFFolderNodes
                 .Where(x => HasConversionParent(x, parentUid)
                     && string.Equals(x.Name, entry.Name, StringComparison.Ordinal)
-                    && x.FolderKey?.Length == 32)
+                    && x.FolderKey?.Length == 32 && !selectedElsewhere.Contains(x.FolderUid))
                 .Select(x => x.FolderUid).ToArray();
         }
 
@@ -555,8 +558,8 @@ namespace KeeperSecurity.Vault
                 throw new ArgumentException("A conversion plan is required.", nameof(plan));
             if (plan.Stage != 1)
                 throw new InvalidOperationException("This conversion plan was already started; create a new plan to retry.");
-            if (plan.Folders.Where(x => x.ReuseFolderUid != null).GroupBy(x => x.ReuseFolderUid, StringComparer.Ordinal).Any(x => x.Count() > 1))
-                throw new InvalidOperationException("The same NSF folder cannot be reused for multiple Classic folders.");
+            if (!plan.Retry && plan.Folders.Any(x => x.ReuseFolderUid != null))
+                throw new InvalidOperationException("An NSF folder can be reused only with a retry plan.");
             await SyncDown().ConfigureAwait(false);
             if (plan.Retry)
             {
