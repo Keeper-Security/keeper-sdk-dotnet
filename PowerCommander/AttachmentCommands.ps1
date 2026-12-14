@@ -71,7 +71,14 @@ function Copy-KeeperFileAttachment {
             $keeperRecord = Get-KeeperRecordByUid -Uid $recordUid -Vault $vault
             if (-not $keeperRecord) {
                 # Not a classic record: try Keeper Drive (NSF) records.
-                $keeperRecord = resolveKeeperNSFRecord -Identifier $recordUid -Vault $vault
+                try {
+                    $keeperRecord = resolveKeeperNSFRecord -Identifier $recordUid -Vault $vault
+                }
+                catch {
+                    # An ambiguous title must not stop the remaining records.
+                    Write-Warning "Skipping record `"$recordUid`": $($_.Exception.Message)"
+                    continue
+                }
             }
             if (-not $keeperRecord) {
                 continue

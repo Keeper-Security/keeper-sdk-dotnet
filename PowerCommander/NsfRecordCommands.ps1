@@ -802,6 +802,13 @@ function Edit-KeeperNSFRecord {
 	  nsf-record-update <UID> -RecordType databaseCredentials 'host=$JSON:{"hostName":"1.2.3.4","port":"1234"}'
 	NOTE: single-quote the spec so PowerShell does not parse $JSON: as a drive-qualified variable.
 
+	File attachments (same as classic record-update):
+	  file=@<path>              uploads a file
+	  file.<title>=@<path>      uploads a file and sets the attachment title
+	  file.<name or ID>=        (empty value) removes an attachment by ID, name or title
+	Removals run before uploads. Missing files, unknown or ambiguous attachment names stop the
+	command before anything is changed.
+
 	.Parameter GeneratePassword
 	When present, generates a random password via CryptoUtils.GeneratePassword and stores it on the
 	'password' field, overriding any explicit password=... value supplied in -Fields.
@@ -823,6 +830,10 @@ function Edit-KeeperNSFRecord {
 	  -PassphraseRuleValues 7,-,false,false
 	  -PassphraseRuleValues "5, ,true,false"
 	  -PassphraseRuleValues 5,' ',true,false
+
+	.EXAMPLE
+	PS> Edit-KeeperNSFRecord <recordUid> file=@C:\temp\a.pdf 'file.old.pdf='
+	Removes the attachment old.pdf and uploads a.pdf.
 
 	.EXAMPLE
 	PS> Edit-KeeperNSFRecord <recordUid> -GeneratePassphrase
@@ -868,7 +879,31 @@ function Edit-KeeperNSFRecord {
     $hasTitle = $PSBoundParameters.ContainsKey('Title')
     $hasType  = $PSBoundParameters.ContainsKey('RecordType')
     $hasNotes = $PSBoundParameters.ContainsKey('Notes')
+    # file=@path / file.<title>=@path add an attachment; file.<name or ID>= (empty value) removes one.
+    $plainSpecs = New-Object System.Collections.Generic.List[string]
+    $addAttachments = New-Object System.Collections.Generic.List[object]
+    $removeAttachments = New-Object System.Collections.Generic.List[string]
+    foreach ($spec in @($Fields)) {
+        if ([string]::IsNullOrWhiteSpace($spec)) { continue }
+        $eq = $spec.IndexOf('=')
+        $key = if ($eq -gt 0) { $spec.Substring(0, $eq).Trim() } else { $spec.Trim() }
+        $isFile = $eq -gt 0 -and ($key -ieq 'file' -or $key -like 'file.*' -or $key -like 'file:*')
+        if (-not $isFile) {
+            $plainSpecs.Add($spec)
+            continue
+        }
+        $label = if ($key.Length -gt 5) { $key.Substring(5).Trim() } else { $null }
+        $value = $spec.Substring($eq + 1).Trim()
+        if ($value.Length -eq 0) {
+            if ($label) { $removeAttachments.Add($label) }
+            continue
+        }
+        if ($value.StartsWith('@')) { $value = $value.Substring(1) }
+        $addAttachments.Add([pscustomobject]@{ Path = $value; Title = $label })
+    }
+    $Fields = $plainSpecs.ToArray()
     $hasFields = $Fields -and $Fields.Count -gt 0
+    $hasAttachments = $addAttachments.Count -gt 0 -or $removeAttachments.Count -gt 0
     $generatePassphrase = $GeneratePassphrase.IsPresent -or ($PassphraseRuleValues -and $PassphraseRuleValues.Count -gt 0)
 
     if ($hasTitle -and [string]::IsNullOrWhiteSpace($Title)) {
@@ -881,7 +916,7 @@ function Edit-KeeperNSFRecord {
         return
     }
 
-    if (-not $hasTitle -and -not $hasType -and -not $hasNotes -and -not $hasFields -and -not $GeneratePassword.IsPresent -and -not $generatePassphrase) {
+    if (-not $hasTitle -and -not $hasType -and -not $hasNotes -and -not $hasFields -and -not $hasAttachments -and -not $GeneratePassword.IsPresent -and -not $generatePassphrase) {
         Write-Host "Error: At least one of -Title, -RecordType, -Notes, -GeneratePassword, -GeneratePassphrase, or field values must be specified." -ForegroundColor Red
         return
     }
@@ -906,6 +941,35 @@ function Edit-KeeperNSFRecord {
         return
     }
     $RecordUid = [string]$resolvedRecord.RecordUid
+
+    # Validate attachment changes before modifying anything.
+    $findAttachment = {
+        param($attachments, [string]$name)
+        $byId = @($attachments | Where-Object { $_.Id -ceq $name })
+        if ($byId.Count -gt 0) { return $byId }
+        return @($attachments | Where-Object { $_.Name -ieq $name -or $_.Title -ieq $name })
+    }
+    if ($hasAttachments) {
+        foreach ($add in $addAttachments) {
+            $add.Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($add.Path)
+            if (-not (Test-Path -LiteralPath $add.Path -PathType Leaf)) {
+                Write-Host "Error: Upload attachment: file `"$($add.Path)`" not found." -ForegroundColor Red
+                return
+            }
+        }
+        $existing = @($vault.RecordAttachments($resolvedRecord))
+        foreach ($name in $removeAttachments) {
+            $found = @(& $findAttachment $existing $name)
+            if ($found.Count -gt 1) {
+                Write-Host "Error: There are multiple file attachments with name `"$name`". Use attachment ID." -ForegroundColor Red
+                return
+            }
+            if ($found.Count -eq 0) {
+                Write-Host "Error: Attachment `"$name`" not found on record '$RecordUid'." -ForegroundColor Red
+                return
+            }
+        }
+    }
 
     $titleParam = if ($hasTitle) { $Title }      else { [NullString]::Value }
     $typeParam  = if ($hasType)  { $RecordType } else { [NullString]::Value }
@@ -939,12 +1003,56 @@ function Edit-KeeperNSFRecord {
     }
 
     try {
-        [void]$vault.UpdateKeeperNSFRecord($RecordUid, $titleParam, $typeParam, $notesParam, $fieldDict).GetAwaiter().GetResult()
-        Write-Host "Record '$RecordUid' updated successfully." -ForegroundColor Green
+        if ($hasTitle -or $hasType -or $hasNotes -or $null -ne $fieldDict) {
+            [void]$vault.UpdateKeeperNSFRecord($RecordUid, $titleParam, $typeParam, $notesParam, $fieldDict).GetAwaiter().GetResult()
+        }
     }
     catch {
         Write-Host "Error updating record: $($_.Exception.Message)" -ForegroundColor Red
+        return
     }
+
+    if ($hasAttachments) {
+        try {
+            # Each attachment change rewrites the record from the local copy, so refresh it between steps.
+            foreach ($name in $removeAttachments) {
+                [void]$vault.SyncDown($false).GetAwaiter().GetResult()
+                [KeeperSecurity.Vault.KeeperNSFRecord]$nsfRecord = $null
+                [void]$vault.TryGetKeeperNSFRecord($RecordUid, [ref]$nsfRecord)
+                $match = @(& $findAttachment @($vault.RecordAttachments($nsfRecord)) $name) | Select-Object -First 1
+                if (-not $match) {
+                    Write-Host "Warning: Attachment `"$name`" not found; skipped." -ForegroundColor Yellow
+                    continue
+                }
+                Write-Host "Removing $(if ($match.Name) { $match.Name } else { $match.Title }) ..."
+                if (-not $vault.DeleteAttachment($nsfRecord, $match.Id).GetAwaiter().GetResult()) {
+                    Write-Host "Warning: Failed to remove attachment `"$name`"." -ForegroundColor Yellow
+                }
+            }
+
+            foreach ($add in $addAttachments) {
+                [void]$vault.SyncDown($false).GetAwaiter().GetResult()
+                [KeeperSecurity.Vault.KeeperNSFRecord]$nsfRecord = $null
+                [void]$vault.TryGetKeeperNSFRecord($RecordUid, [ref]$nsfRecord)
+                $uploadTask = New-Object -TypeName KeeperSecurity.Vault.FileAttachmentUploadTask -ArgumentList $add.Path, $null
+                try {
+                    if (-not [string]::IsNullOrWhiteSpace($add.Title)) { $uploadTask.Title = $add.Title }
+                    Write-Host "Uploading $($uploadTask.Name) ..."
+                    [void]$vault.UploadAttachment($nsfRecord, $uploadTask).GetAwaiter().GetResult()
+                }
+                finally {
+                    $uploadTask.Dispose()
+                }
+            }
+            [void]$vault.SyncDown($false).GetAwaiter().GetResult()
+        }
+        catch {
+            Write-Host "Error updating attachments: $($_.Exception.Message)" -ForegroundColor Red
+            return
+        }
+    }
+
+    Write-Host "Record '$RecordUid' updated successfully." -ForegroundColor Green
 }
 
 New-Alias -Name nsf-record-update -Value Edit-KeeperNSFRecord

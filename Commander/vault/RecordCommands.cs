@@ -827,9 +827,11 @@ namespace Commander
 
                 Console.WriteLine($" Done. Attached to record \"{recordTitle}\".");
             }
-            catch (Exception e)
+            catch (Exception)
             {
-                Console.WriteLine($" Failed: {e.Message}");
+                Console.WriteLine(" Failed.");
+                // Let the command shell report the error, so scripts see a failed command.
+                throw;
             }
         }
 

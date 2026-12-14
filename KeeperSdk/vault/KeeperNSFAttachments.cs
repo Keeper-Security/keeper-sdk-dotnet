@@ -48,22 +48,45 @@ namespace KeeperSecurity.Vault
         {
             if (record == null) yield break;
 
-            // Stored links update during sync-down. The fileRef field contains the current attachments,
-            // so removed files are hidden even before the next sync.
-            var fileRefUids = record.Data?.Fields?
+            // Stored links update during sync-down, but the fileRef field holds the current attachments.
+            // Only files listed there are attachments, so a removed file stays hidden before the next sync,
+            // and a record without a fileRef field has none (old links are ignored).
+            var referenced = new HashSet<string>(
+                (record.Data?.Fields ?? Enumerable.Empty<NsfRecordFieldData>())
                 .Where(f => string.Equals(f?.Type, "fileRef", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            var referenced = fileRefUids is { Count: > 0 }
-                ? new HashSet<string>(fileRefUids.SelectMany(f => f.Value ?? Array.Empty<object>())
-                    .Select(v => v as string).Where(v => !string.IsNullOrEmpty(v)), StringComparer.Ordinal)
-                : null;
+                .SelectMany(f => f.Value ?? Array.Empty<object>())
+                .Select(v => v as string)
+                .Where(v => !string.IsNullOrEmpty(v)),
+                StringComparer.Ordinal);
+            if (referenced.Count == 0) yield break;
 
             var links = Storage.KdRecordLinks.GetLinksForSubject(record.RecordUid);
             foreach (var link in links)
             {
                 if (string.IsNullOrEmpty(link.ChildRecordUid)) continue;
-                if (referenced != null && !referenced.Contains(link.ChildRecordUid)) continue;
-                if (!TryGetKeeperNSFRecord(link.ChildRecordUid, out var child)) continue;
+                if (!referenced.Contains(link.ChildRecordUid)) continue;
+
+                // Files uploaded through vault/files_add may sync back as classic file records.
+                if (!TryGetKeeperNSFRecord(link.ChildRecordUid, out var child))
+                {
+                    if (TryGetKeeperRecord(link.ChildRecordUid, out var classic) &&
+                        classic is FileRecord file && file.RecordKey != null)
+                    {
+                        yield return new KeeperNSFAttachment
+                        {
+                            Id = file.Uid,
+                            Name = file.Name ?? file.Title,
+                            Title = file.Title ?? file.Name,
+                            MimeType = file.MimeType,
+                            Size = file.FileSize,
+                            LastModified = file.LastModified,
+                            AttachmentKey = file.RecordKey,
+                        };
+                    }
+
+                    continue;
+                }
+
                 if (child.RecordKey == null) continue;
                 if (!string.Equals(child.Type, "file", StringComparison.OrdinalIgnoreCase) && child.FileSize <= 0) continue;
 
