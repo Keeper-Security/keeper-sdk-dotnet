@@ -138,6 +138,8 @@ namespace KeeperSecurity.Plugins.PAM
     {
       var recordType = record.TypeName ?? "";
       var isRemoteBrowser = string.Equals(recordType, PamRecordTypes.RemoteBrowser, StringComparison.Ordinal);
+      var isCloudResource = string.Equals(recordType, "pamCloudResource", StringComparison.Ordinal);
+      var browserKeyEvents = isRemoteBrowser || isCloudResource;
       var connectionsEnabled = string.Equals(options.Connections, "on", StringComparison.OrdinalIgnoreCase);
       var connectionsTri = PamRotationGraph.ConvertAllowedSetting(options.Connections);
 
@@ -177,18 +179,33 @@ namespace KeeperSecurity.Plugins.PAM
       }
 
       var adminUid = ResolveAdminUid(vault, options.AdminUser, recordType);
+      var dagAffecting = !string.IsNullOrWhiteSpace(options.Configuration)
+                        || !string.IsNullOrWhiteSpace(options.AdminUser)
+                        || !string.IsNullOrWhiteSpace(options.LaunchUser)
+                        || options.ClearLaunchUser
+                        || options.Connections != null
+                        || options.ConnectionsRecording != null
+                        || options.TypescriptRecording != null
+                        || options.RotateOnTermination != null;
+      var cloudKeyEventsOnly = isCloudResource && options.KeyEvents != null
+                               && !dagAffecting
+                               && options.Protocol == null
+                               && options.ConnectionsOverridePort == null
+                               && options.Scrollback == null;
 
       bool recordDirty;
       try
       {
-        recordDirty = PamVaultHelpers.EnsureTrafficEncryptionSeed(vault, record);
-        // pamRemoteBrowser uses pamRemoteBrowserSettings for recordingIncludeKeys.
-        if (isRemoteBrowser && options.KeyEvents != null)
+        recordDirty = !cloudKeyEventsOnly && PamVaultHelpers.EnsureTrafficEncryptionSeed(vault, record);
+        if (browserKeyEvents && options.KeyEvents != null)
         {
-          recordDirty |= ApplyRemoteBrowserKeyEvents(vault, record, options.KeyEvents);
+          recordDirty |= ApplyRemoteBrowserKeyEvents(vault, record, options.KeyEvents, isCloudResource);
         }
 
-        recordDirty |= ApplyPamSettings(record, options, connectionsEnabled, isRemoteBrowser);
+        if (!cloudKeyEventsOnly)
+        {
+          recordDirty |= ApplyPamSettings(record, options, connectionsEnabled, browserKeyEvents);
+        }
       }
       catch (InvalidOperationException ex)
       {
@@ -200,21 +217,13 @@ namespace KeeperSecurity.Plugins.PAM
         await vault.UpdateRecord(record);
         result.RecordUpdated = true;
 
-        if (!record.FindTypedField("trafficEncryptionSeed", null, out _))
+        if (!cloudKeyEventsOnly && !record.FindTypedField("trafficEncryptionSeed", null, out _))
         {
           throw new PamConnectionException(
             $"Unable to add Seed to record {record.Uid}. Please make sure you have edit rights to the record.");
         }
       }
 
-      var dagAffecting = !string.IsNullOrWhiteSpace(options.Configuration)
-                        || !string.IsNullOrWhiteSpace(options.AdminUser)
-                        || !string.IsNullOrWhiteSpace(options.LaunchUser)
-                        || options.ClearLaunchUser
-                        || options.Connections != null
-                        || options.ConnectionsRecording != null
-                        || options.TypescriptRecording != null
-                        || options.RotateOnTermination != null;
       if (!dagAffecting)
       {
         return;
@@ -484,14 +493,13 @@ namespace KeeperSecurity.Plugins.PAM
       }
     }
 
-    private static bool ApplyPamSettings(
-      TypedRecord record, PamConnectionEditOptions options, bool connectionsOn, bool isRemoteBrowser)
+    internal static bool ApplyPamSettings(
+      TypedRecord record, PamConnectionEditOptions options, bool connectionsOn, bool browserKeyEvents)
     {
       var dirty = false;
       var protocolRequested = options.Protocol != null;
       var portRequested = options.ConnectionsOverridePort != null;
-      // Key-events for pamRemoteBrowser are applied via ApplyRemoteBrowserKeyEvents.
-      var keyEventsRequested = options.KeyEvents != null && !isRemoteBrowser;
+      var keyEventsRequested = options.KeyEvents != null && !browserKeyEvents;
       var scrollbackRequested = options.Scrollback != null;
 
       if (!protocolRequested && !portRequested && !keyEventsRequested && !scrollbackRequested && !connectionsOn)
@@ -578,9 +586,29 @@ namespace KeeperSecurity.Plugins.PAM
     /// <summary>
     /// Apply --key-events to pamRemoteBrowserSettings.connection.
     /// </summary>
-    private static bool ApplyRemoteBrowserKeyEvents(VaultOnline vault, TypedRecord record, string keyEvents)
+    internal static bool ApplyRemoteBrowserKeyEvents(
+      VaultOnline vault, TypedRecord record, string keyEvents, bool isCloudResource)
     {
-      var dirty = PamVaultHelpers.EnsureRemoteBrowserSettings(vault, record, out var settingsField, out var connection);
+      if (isCloudResource)
+      {
+        record.FindTypedField("pamRemoteBrowserSettings", null, out var existing);
+        if (existing is TypedField<FieldPamRemoteBrowserSettings> typed
+            && typed.Values.FirstOrDefault()?.Connection?.RecordingIncludeKeys
+            == PamRotationGraph.ConvertAllowedSetting(keyEvents))
+        {
+          return false;
+        }
+
+        if (string.Equals(keyEvents, "default", StringComparison.OrdinalIgnoreCase)
+            && !(existing is TypedField<FieldPamRemoteBrowserSettings> current
+                 && current.Values.FirstOrDefault()?.Connection?.RecordingIncludeKeys != null))
+        {
+          return false;
+        }
+      }
+
+      var dirty = PamVaultHelpers.EnsureRemoteBrowserSettings(
+        vault, record, out var settingsField, out var connection, ensureProtocol: !isCloudResource);
       dirty |= ApplyKeyEvents(connection, keyEvents);
       if (!dirty)
       {
