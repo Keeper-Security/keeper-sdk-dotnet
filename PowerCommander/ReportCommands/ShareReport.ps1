@@ -338,10 +338,33 @@ function Script:Write-ShareReportOutput {
         [string] $Format,
 
         [Parameter()]
-        [string] $Output
+        [string] $Output,
+
+        [Parameter()]
+        [string[]] $EmptyColumns
     )
 
     if (-not $Rows -or $Rows.Count -eq 0) {
+        if ($EmptyColumns -and $EmptyColumns.Count -gt 0) {
+            switch ($Format) {
+                'json' { $emptyText = '[]' }
+                'csv' {
+                    $emptyText = (@($EmptyColumns | ForEach-Object { '"' + $_.Replace('"', '""') + '"' }) -join ',')
+                }
+                default {
+                    $emptyText = ($EmptyColumns -join '    ') + [Environment]::NewLine +
+                        ((@($EmptyColumns | ForEach-Object { '-' * $_.Length })) -join '    ')
+                }
+            }
+            if ($Output) {
+                Set-Content -Path $Output -Value $emptyText -Encoding utf8
+                Write-Host "Output written to $Output"
+            }
+            else {
+                Write-Output $emptyText
+            }
+            return
+        }
         Write-Warning 'No data to display.'
         return
     }
@@ -1313,8 +1336,10 @@ function Get-KeeperSharedRecordsReport {
         $records = $ownedOnly
     }
 
+    $emptyColumns = @('Record UID', 'Title', 'Share Type', 'Shared To', 'Permissions', 'Folder Path')
+    if ($AllRecords) { $emptyColumns = @('Owner') + $emptyColumns }
     if ($records.Count -eq 0) {
-        Write-Warning 'No shared records found.'
+        Write-ShareReportOutput -Rows @() -Title 'Shared Records Report' -Format $Format -Output $Output -EmptyColumns $emptyColumns
         return
     }
 
@@ -1410,7 +1435,7 @@ function Get-KeeperSharedRecordsReport {
         }
     }
 
-    Write-ShareReportOutput -Rows $table -Title 'Shared Records Report' -Format $Format -Output $Output
+    Write-ShareReportOutput -Rows $table -Title 'Shared Records Report' -Format $Format -Output $Output -EmptyColumns $emptyColumns
 }
 
 New-Alias -Name ksrr -Value Get-KeeperSharedRecordsReport

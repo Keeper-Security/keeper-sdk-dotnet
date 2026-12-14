@@ -911,12 +911,18 @@ function Get-KeeperUserReport {
                 }
             } catch {
                 $apiError = $_.Exception
-                if ($apiError -isnot [KeeperSecurity.Authentication.KeeperApiException]) {
+                while ($apiError -and $apiError -isnot [KeeperSecurity.Authentication.KeeperApiException]) {
                     $apiError = $apiError.InnerException
                 }
-                if ($apiError -is [KeeperSecurity.Authentication.KeeperApiException] -and
-                    $apiError.Code -ieq 'access_denied') {
-                    throw
+                $failureMessage = Get-KeeperReportFailureMessage -Exception $_.Exception
+                if (($apiError -is [KeeperSecurity.Authentication.KeeperApiException] -and
+                        $apiError.Code -ieq 'access_denied') -or
+                    $failureMessage -match 'filter: no rows to be returned') {
+                    if ($failureMessage -match 'filter: no rows to be returned') {
+                        $failureMessage = 'filter: no rows to be returned'
+                    }
+                    $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message $failureMessage))
+                    return
                 }
                 Write-Warning "Failed to query audit events: $($_.Exception.Message)"
             }

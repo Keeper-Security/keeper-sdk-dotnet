@@ -1281,6 +1281,14 @@ function Get-KeeperComplianceReport {
         Write-Error "-DeletedItems and -ActiveItems cannot be used together." -ErrorAction Stop
     }
 
+    try {
+        Assert-KeeperComplianceReportAccess
+    }
+    catch {
+        $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message (Get-KeeperReportFailureMessage -Exception $_.Exception)))
+        return
+    }
+
     $reportRows = Invoke-KeeperComplianceReportSession -NoCache:$NoCache -ScriptBlock {
         Write-Host ""
         Write-Host "================================ COMPLIANCE REPORT ================================" -ForegroundColor White -BackgroundColor DarkBlue

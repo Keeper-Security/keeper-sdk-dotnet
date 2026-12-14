@@ -428,39 +428,12 @@ function Script:Test-KeeperRunReportsPrivilege {
         [Enterprise] $Enterprise
     )
 
-    if ($Script:Context.ManagedCompanyId -gt 0) {
-        return $true
-    }
-
-    $enterpriseData = $Enterprise.enterpriseData
-    $roleData = $Enterprise.roleData
-    if ($null -eq $enterpriseData -or $null -eq $roleData) {
+    if ($null -eq $Enterprise.enterpriseData -or $null -eq $Enterprise.roleData -or
+        $null -eq $Enterprise.loader -or $null -eq $Enterprise.loader.Auth) {
         return $false
     }
-
-    $currentUser = $null
-    if (-not $enterpriseData.TryGetUserByEmail($Enterprise.loader.Auth.Username, [ref]$currentUser)) {
-        return $false
-    }
-
-    $userRoleIds = [System.Collections.Generic.HashSet[long]]::new()
-    foreach ($roleId in $roleData.GetRolesForUser($currentUser.Id)) {
-        [void]$userRoleIds.Add($roleId)
-    }
-
-    foreach ($managedNode in @($roleData.GetManagedNodes())) {
-        if (-not $userRoleIds.Contains($managedNode.RoleId)) {
-            continue
-        }
-
-        foreach ($privilege in @($roleData.GetPrivilegesForRoleAndNode($managedNode.RoleId, $managedNode.ManagedNodeId))) {
-            if ([string]::Equals($privilege.PrivilegeType, 'RUN_REPORTS', [System.StringComparison]::OrdinalIgnoreCase)) {
-                return $true
-            }
-        }
-    }
-
-    return $false
+    return [KeeperSecurity.Enterprise.RoleDataExtensions]::HasPrivilege(
+        $Enterprise.roleData, $Enterprise.enterpriseData, $Enterprise.loader.Auth.Username, 'RUN_REPORTS')
 }
 
 function Script:Test-KeeperEnterpriseAddonEnabled {
@@ -631,6 +604,10 @@ function Get-KeeperSecurityAuditReport {
     }
 
     [Enterprise]$enterprise = getEnterprise
+    if (-not (Test-KeeperRunReportsPrivilege -Enterprise $enterprise)) {
+        $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message 'You do not have the required privilege to perform this operation.'))
+        return
+    }
     if ($null -eq $enterprise.enterpriseData) {
         Write-Warning "Enterprise data is not available."
         return
@@ -877,7 +854,8 @@ function Get-KeeperBreachWatchReport {
 
     [Enterprise]$enterprise = getEnterprise
     if (-not (Test-KeeperRunReportsPrivilege -Enterprise $enterprise)) {
-        throw "You do not have the required privilege to run a BreachWatch report"
+        $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message 'You do not have the required privilege to run a BreachWatch report'))
+        return
     }
 
     if (-not (Test-KeeperEnterpriseAddonEnabled -Enterprise $enterprise -AddonName 'enterprise_breach_watch')) {

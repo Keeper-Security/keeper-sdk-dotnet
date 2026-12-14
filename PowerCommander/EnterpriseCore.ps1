@@ -492,23 +492,78 @@ function ConvertTo-KeeperAuditCreatedFilter {
 }
 
 function Assert-KeeperEnterpriseReportPrivilege {
-    param([Parameter(Mandatory = $true)]$Enterprise, [Parameter(Mandatory = $true)][string]$Privilege)
+    param([Parameter(Mandatory = $true)]$Enterprise, [Parameter(Mandatory = $true)][string]$Privilege,
+        [Parameter()][switch]$RootNode)
+    $missingPrivilegeMessage = if ($Privilege -ieq 'RUN_COMPLIANCE_REPORTS') {
+        'You do not have the required privilege to run a Compliance Report.'
+    } else {
+        'You do not have the required privilege to perform this operation.'
+    }
     $data = $Enterprise.enterpriseData
     $roles = $Enterprise.roleData
-    $username = [string]$Enterprise.loader.Auth.Username
-    if (-not $data -or -not $roles) {
-        throw "Access denied: the $Privilege privilege is required."
+    if (-not $data -or -not $roles -or -not $Enterprise.loader -or -not $Enterprise.loader.Auth) {
+        throw $missingPrivilegeMessage
     }
+    $username = [string]$Enterprise.loader.Auth.Username
     if ([string]::IsNullOrWhiteSpace($username)) {
-        throw 'Access denied: unable to resolve the current enterprise user.'
+        throw $missingPrivilegeMessage
     }
     $user = $null
     if (-not $data.TryGetUserByEmail($username, [ref]$user) -or -not $user) {
-        throw 'Access denied: unable to resolve the current enterprise user.'
+        throw $missingPrivilegeMessage
     }
     if (-not [KeeperSecurity.Enterprise.RoleDataExtensions]::HasPrivilege($roles, $data, $username, $Privilege)) {
-        throw "Access denied: the $Privilege privilege is required."
+        throw $missingPrivilegeMessage
     }
+    if ($RootNode) {
+        if (-not $data.RootNode) {
+            throw 'You do not have the required privilege to perform this operation.'
+        }
+        $rootNodeId = $data.RootNode.Id
+        $hasRootGrant = $false
+        foreach ($roleId in @($roles.GetRolesForUser($user.Id))) {
+            foreach ($grant in @($roles.GetPrivilegesForRoleAndNode($roleId, $rootNodeId))) {
+                if ($grant -and [string]::Equals([string]$grant.PrivilegeType, $Privilege,
+                    [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $hasRootGrant = $true
+                    break
+                }
+            }
+            if ($hasRootGrant) { break }
+        }
+        if (-not $hasRootGrant) {
+            throw 'You do not have the required privilege to perform this operation.'
+        }
+    }
+}
+
+function Get-KeeperReportFailureMessage {
+    param([Parameter(Mandatory = $true)][System.Exception]$Exception)
+    $current = $Exception
+    while ($current) {
+        if (($current -is [KeeperSecurity.Authentication.KeeperApiException] -and $current.Code -ieq 'access_denied') -or
+            $current.Message -match 'You do not have the required privilege to perform this operation') {
+            return 'You do not have the required privilege to perform this operation.'
+        }
+        if (-not $current.InnerException) { return $current.Message }
+        $current = $current.InnerException
+    }
+}
+
+function New-KeeperReportErrorRecord {
+    param([Parameter(Mandatory = $true)][string]$Message)
+    $isAccessDenied = $Message -match 'required privilege|Access denied'
+    $exception = if ($isAccessDenied) {
+        [System.UnauthorizedAccessException]::new($Message)
+    } else {
+        [System.InvalidOperationException]::new($Message)
+    }
+    $category = if ($isAccessDenied) {
+        [System.Management.Automation.ErrorCategory]::PermissionDenied
+    } else {
+        [System.Management.Automation.ErrorCategory]::InvalidOperation
+    }
+    return [System.Management.Automation.ErrorRecord]::new($exception, 'KeeperReportError', $category, $null)
 }
 
 function Assert-KeeperAuditComplianceAccess {
@@ -530,7 +585,7 @@ function Assert-KeeperAuditComplianceAccess {
         throw "The compliance_report add-on is not enabled or included in the enterprise license."
     }
 
-    Assert-KeeperEnterpriseReportPrivilege -Enterprise $Enterprise -Privilege 'RUN_COMPLIANCE_REPORTS'
+    Assert-KeeperEnterpriseReportPrivilege -Enterprise $Enterprise -Privilege 'RUN_COMPLIANCE_REPORTS' -RootNode
 }
 
 function Ensure-KeeperAuditComplianceCache {
@@ -1449,7 +1504,8 @@ function Get-KeeperAuditReport {
         $rs = [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse]$response
         [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($rs, 'audit-report')
     } catch {
-        throw
+        $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message (Get-KeeperReportFailureMessage -Exception $_.Exception)))
+        return
     }
 
     if (-not $rs.Events -or $rs.Events.Count -eq 0) {
@@ -1759,10 +1815,11 @@ function Export-KeeperAuditLog {
         Write-Error "Failed to load Keeper context: $($_.Exception.Message)" -ErrorAction Stop
     }
     try {
-        [KeeperSecurity.Enterprise.AuditLogExtensions]::ValidateAuditReportAccess($auth).GetAwaiter().GetResult()
+        [KeeperSecurity.Enterprise.AuditLogExtensions]::ValidateAuditReportAccess($auth).GetAwaiter().GetResult() | Out-Null
     }
     catch {
-        Write-Error "Audit log access check failed: $($_.Exception.Message)" -ErrorAction Stop
+        $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message (Get-KeeperReportFailureMessage -Exception $_.Exception)))
+        return
     }
 
     function getDefaultRecordTitle([string] $exportTarget) {

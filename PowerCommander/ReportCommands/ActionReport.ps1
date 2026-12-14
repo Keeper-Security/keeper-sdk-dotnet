@@ -8,12 +8,12 @@ function Get-KeeperActionReport {
     .DESCRIPTION
     Generates a report of enterprise users based on their activity (or lack thereof)
     and can optionally apply administrative actions (lock, delete, transfer) to those users.
-    Mirrors the Commander 'action-report' command.
 
     Alias: action-report
 
     .PARAMETER Target
     Target user status to filter by:
+      all         - All active, locked, and invited users (default)
       no-logon    - Users who haven't logged in within the specified period
       no-update   - Users who haven't added or updated records
       locked      - Users who have been locked for the specified period
@@ -58,7 +58,7 @@ function Get-KeeperActionReport {
 
     .EXAMPLE
     Get-KeeperActionReport
-    Shows users who haven't logged in for 30 days (default).
+    Shows all active, locked, and invited users.
 
     .EXAMPLE
     Get-KeeperActionReport -Target no-logon -DaysSince 60
@@ -83,8 +83,8 @@ function Get-KeeperActionReport {
     [CmdletBinding()]
     Param(
         [Parameter(Position = 0)]
-        [ValidateSet('no-logon', 'no-update', 'locked', 'invited', 'no-recovery')]
-        [string] $Target = 'no-logon',
+        [ValidateSet('all', 'no-logon', 'no-update', 'locked', 'invited', 'no-recovery')]
+        [string] $Target = 'all',
 
         [Parameter()]
         [int] $DaysSince,
@@ -138,6 +138,7 @@ function Get-KeeperActionReport {
     }
 
     $allowedActionsMap = @{
+        'all'         = @('none')
         'no-logon'    = @('none', 'lock')
         'no-update'   = @('none')
         'locked'      = @('none', 'delete', 'transfer')
@@ -153,6 +154,7 @@ function Get-KeeperActionReport {
     }
 
     $targetStatusMap = @{
+        'all'         = [KeeperSecurity.Enterprise.ActionReportTargetStatus]::All
         'no-logon'    = [KeeperSecurity.Enterprise.ActionReportTargetStatus]::NoLogon
         'no-update'   = [KeeperSecurity.Enterprise.ActionReportTargetStatus]::NoUpdate
         'locked'      = [KeeperSecurity.Enterprise.ActionReportTargetStatus]::Locked
@@ -179,7 +181,7 @@ function Get-KeeperActionReport {
     }
 
     $effectiveDays = if ($PSBoundParameters.ContainsKey('DaysSince')) { $DaysSince } else {
-        if ($Target -eq 'locked') { 90 } else { 30 }
+        if ($Target -eq 'locked') { 90 } elseif ($Target -eq 'all') { 0 } else { 30 }
     }
 
     $needsConfirmation = $ApplyAction -in @('delete', 'transfer') -and -not $Force -and -not $DryRun
@@ -212,7 +214,8 @@ function Get-KeeperActionReport {
         $result = & $invokeReport $options
     }
     catch {
-        Write-Error "Failed to run action report: $($_.Exception.Message)" -ErrorAction Stop
+        $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message (Get-KeeperReportFailureMessage -Exception $_.Exception)))
+        return
     }
 
     if (-not [string]::IsNullOrEmpty($result.ErrorMessage)) {
@@ -263,6 +266,7 @@ function Get-KeeperActionReport {
     }
 
     $statusDescMap = @{
+        'all'         = 'All'
         'no-logon'    = 'No-logon'
         'no-update'   = 'No-update'
         'locked'      = 'Locked'
@@ -441,6 +445,9 @@ This command generates a report of users based on their activity (or lack thereo
 and can optionally apply administrative actions to those users.
 
 Target Statuses (-Target):
+  all           All active, locked, and invited users
+                Allowed actions: none
+
   no-logon      Users who haven't logged in within the specified period
                 Allowed actions: none, lock
 
@@ -457,8 +464,8 @@ Target Statuses (-Target):
                 Allowed actions: none
 
 Options:
-  -Target <status>          Target user status (default: no-logon)
-  -DaysSince <days>         Number of days since event (default: 30, or 90 for locked)
+  -Target <status>          Target user status (default: all)
+  -DaysSince <days>         Number of days since event (default: 0 for all, 30 otherwise, 90 for locked)
   -Node <name|id>           Filter users by node (includes child nodes)
   -ApplyAction <action>     Admin action: none, lock, delete, transfer
   -TargetUser <email>       Target user for transfer action
@@ -470,7 +477,7 @@ Options:
 
 Examples:
   Get-KeeperActionReport
-      Users who haven't logged in (30 days)
+      All active, locked, and invited users
 
   Get-KeeperActionReport -Target no-logon -DaysSince 60
       Users inactive for 60 days

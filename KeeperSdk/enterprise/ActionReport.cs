@@ -18,7 +18,8 @@ namespace KeeperSecurity.Enterprise
         NoUpdate,
         Locked,
         Invited,
-        NoRecovery
+        NoRecovery,
+        All
     }
 
     /// <summary>
@@ -37,7 +38,7 @@ namespace KeeperSecurity.Enterprise
     /// </summary>
     public class ActionReportOptions
     {
-        public ActionReportTargetStatus TargetStatus { get; set; } = ActionReportTargetStatus.NoLogon;
+        public ActionReportTargetStatus TargetStatus { get; set; } = ActionReportTargetStatus.All;
         public int? DaysSince { get; set; }
         public string Node { get; set; }
         public ActionReportAdminAction ApplyAction { get; set; } = ActionReportAdminAction.None;
@@ -178,7 +179,12 @@ namespace KeeperSecurity.Enterprise
         {
             var result = new ActionReportResult();
             
-            var daysSince = options.DaysSince ?? (options.TargetStatus == ActionReportTargetStatus.Locked ? 90 : 30);
+            var daysSince = options.DaysSince ?? (options.TargetStatus switch
+            {
+                ActionReportTargetStatus.Locked => 90,
+                ActionReportTargetStatus.All => 0,
+                _ => 30
+            });
             
             var activeUsers = enterpriseData.Users.Where(u => u.UserStatus == UserStatus.Active).ToList();
             var lockedUsers = enterpriseData.Users.Where(u => u.UserStatus == UserStatus.Locked).ToList();
@@ -205,6 +211,10 @@ namespace KeeperSecurity.Enterprise
 
             switch (options.TargetStatus)
             {
+                case ActionReportTargetStatus.All:
+                    candidateUsers = activeUsers.Concat(lockedUsers).Concat(invitedUsers).ToList();
+                    eventTypes = new List<string>();
+                    break;
                 case ActionReportTargetStatus.NoLogon:
                     candidateUsers = activeUsers;
                     eventTypes = new List<string> { "login", "login_console", "chat_login", "accept_invitation" };
@@ -235,6 +245,7 @@ namespace KeeperSecurity.Enterprise
 
             if (candidateUsers.Count == 0)
             {
+                await auth.ValidateAuditReportAccess();
                 Trace.TraceInformation("No candidate users found for the specified criteria");
                 return result;
             }

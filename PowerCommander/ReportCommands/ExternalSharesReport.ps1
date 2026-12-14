@@ -199,6 +199,13 @@ function Get-KeeperExternalSharesReport {
     )
 
     Write-KeeperComplianceStatus "Starting external-shares-report. Format=$Format RefreshData=$RefreshData ShareType=$ShareType Action=$Action."
+    try {
+        Assert-KeeperComplianceReportAccess
+    }
+    catch {
+        $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message (Get-KeeperReportFailureMessage -Exception $_.Exception)))
+        return
+    }
     $snapshot = Get-KeeperComplianceSnapshot -Rebuild:$RefreshData -NoRebuild:([bool](-not $RefreshData)) -SharedOnly
     $externalShareData = Get-KeeperExternalSharesData -Snapshot $snapshot -ShareType $ShareType
 

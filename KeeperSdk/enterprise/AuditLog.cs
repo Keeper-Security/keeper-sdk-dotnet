@@ -606,7 +606,9 @@ namespace KeeperSecurity
                     rs = await auth.ExecuteAuthCommand<GetAuditEventReportsCommand, GetAuditEventReportsResponse>(rq);
                     EnsureAuditReportSuccess(rs, "User report audit request");
                 }
-                catch (KeeperApiException ex) when (string.Equals(ex.Code, "access_denied", StringComparison.OrdinalIgnoreCase))
+                catch (KeeperApiException ex) when (
+                    string.Equals(ex.Code, "access_denied", StringComparison.OrdinalIgnoreCase) ||
+                    ex.Message.IndexOf("filter: no rows to be returned", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     throw;
                 }

@@ -1369,7 +1369,7 @@ function Assert-KeeperComplianceReportAccess {
     if (-not $enterprise -or -not $enterprise.loader -or -not $enterprise.roleData) {
         Write-Error "Enterprise connection is required for compliance reports." -ErrorAction Stop
     }
-    Assert-KeeperEnterpriseReportPrivilege -Enterprise $enterprise -Privilege 'RUN_COMPLIANCE_REPORTS'
+    Assert-KeeperEnterpriseReportPrivilege -Enterprise $enterprise -Privilege 'RUN_COMPLIANCE_REPORTS' -RootNode
     $license = $enterprise.enterpriseData.EnterpriseLicense
     $addonOk = $false
     if ($license -and $license.AddOns) {
