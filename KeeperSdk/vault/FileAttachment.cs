@@ -511,7 +511,9 @@ namespace KeeperSecurity.Vault
             }
             catch (Exception e)
             {
-                Trace.TraceError("Upload Thumbnail: {0}: \"{1}\"", e.GetType().Name, e.Message);
+                // Don't link a file record whose content never uploaded (only the thumbnail upload is best-effort).
+                Trace.TraceError("Upload File: {0}: \"{1}\"", e.GetType().Name, e.Message);
+                throw new Exception($"Uploading file {uploadTask.Name}: {e.Message}", e);
             }
 
             if (encryptedThumb != null && !string.IsNullOrEmpty(uploadRs.ThumbnailParameters))
