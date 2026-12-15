@@ -208,7 +208,7 @@ namespace Tests
         public const string UserName = "some_fake_user@company.com";
 
         public static string UserPassword = CryptoUtils.GetRandomBytes(8).Base64UrlEncode();
-        public static int UserIterations = 1000;
+        public static int UserIterations = 100000;
         public static byte[] UserSalt = CryptoUtils.GetRandomBytes(16);
         public static byte[] UserDataKey = CryptoUtils.GetRandomBytes(32);
         public static byte[] UserClientKey = CryptoUtils.GetRandomBytes(32);
