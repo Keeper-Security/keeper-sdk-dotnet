@@ -950,12 +950,25 @@ namespace KeeperSecurity.Vault
                         };
                         var rs = await vault.Auth.ExecuteAuthCommand<RecordUpdateCommand, RecordUpdateResponse>(command);
                         var statuses = rs.DeleteRecords ?? Array.Empty<RecordUpdateStatus>();
-                        results.AddRange(statuses);
-                        foreach (var status in statuses.Where(x => x.Status == "success"))
+                        var requested = new HashSet<string>(chunk, StringComparer.Ordinal);
+                        var reported = new HashSet<string>(StringComparer.Ordinal);
+                        foreach (var status in statuses)
                         {
-                            anySucceeded = true;
-                            vault.ScheduleForAudit(status.RecordUid);
+                            if (status == null || !requested.Contains(status.RecordUid) ||
+                                !reported.Add(status.RecordUid)) continue;
+                            results.Add(status);
+                            if (status.Status == "success")
+                            {
+                                anySucceeded = true;
+                                vault.ScheduleForAudit(status.RecordUid);
+                            }
                         }
+                        results.AddRange(chunk.Where(uid => !reported.Contains(uid)).Select(uid => new RecordUpdateStatus
+                        {
+                            RecordUid = uid,
+                            Status = "no_response",
+                            Message = "The server did not return a deletion result.",
+                        }));
                     }
                     catch (Exception e)
                     {

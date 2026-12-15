@@ -776,16 +776,12 @@ namespace KeeperSecurity.Authentication.Sync
         /// Attempts to complete login using the configured <see cref="BiometricLoginProvider"/>.
         /// </summary>
         /// <returns>
-        /// <c>true</c> only if the passkey login succeeded and the session is connected
-        /// (<see cref="ConnectedStep"/> or <see cref="RestrictedConnectionStep"/>) with a session token.
-        /// Previously this returned <c>true</c> for any successful passkey result, so callers on a session
-        /// that still needs another step now get <c>false</c>.
+        /// <c>true</c> if the biometric login attempt succeeded.
         /// </returns>
         public async Task<bool> TryLoginWithBiometricsAsync()
         {
             var result = await TryBiometricLoginAsync();
-            if (!result.Success) return false;
-            return (Step is ConnectedStep || Step is RestrictedConnectionStep) && this.IsAuthenticated();
+            return result.Success;
         }
     }
 }

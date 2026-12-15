@@ -143,8 +143,7 @@ function ConvertTo-KeeperNSFFolder {
             Write-Warning 'Classic source retained because PAM records were skipped.'
             return $result
         }
-        $delete = $Force.IsPresent
-        if (-not $delete) { $delete = (Read-Host 'Conversion succeeded. Delete the Classic source tree? (yes/No)') -eq 'yes' }
+        $delete = (Read-Host 'Conversion succeeded. Delete the Classic source tree? (yes/No)') -eq 'yes'
         if ($delete) {
             Write-Host '[6/6] Deleting the Classic source after final verification...'
             $result = $vault.DeleteClassicFolderAfterKeeperNSFConversionForPowerCommander($plan)
@@ -153,7 +152,18 @@ function ConvertTo-KeeperNSFFolder {
         else { Write-Host '[6/6] Classic source retained.' }
         return $result
     }
-    catch { $PSCmdlet.ThrowTerminatingError($_) }
+    catch {
+        if ($null -ne $plan -and $null -ne $conversionTask -and $plan.Stage -ge 2) {
+            Write-Warning 'Conversion stopped before final verification. The Classic source was retained.'
+            Write-Host ('Records confirmed in NSF: {0}; still placed in Classic: {1}; unconfirmed: {2}.' -f
+                $plan.ConfirmedRecordUids.Count, $plan.ClassicRecordUids.Count, $plan.UnconfirmedRecordUids.Count)
+            $createdCount = @($plan.Folders | Where-Object { $_.TargetUid -and -not $_.ReuseFolderUid }).Count
+            Write-Host ('Folders created: {0}; folders reused: {1}.' -f $createdCount, $plan.ReusedFolders)
+            foreach ($issue in $plan.Issues) { Write-Warning (Format-KeeperConversionLabel $issue) }
+            Write-Host ('Retry: ConvertTo-KeeperNSFFolder "{0}" -Retry{1}' -f $plan.SourceUid, $(if ($plan.DestinationUid) { ' -FolderUid "' + $plan.DestinationUid + '"' } else { '' }))
+        }
+        $PSCmdlet.ThrowTerminatingError($_)
+    }
     finally {
         if ($null -ne $plan -and ($null -eq $conversionTask -or $conversionTask.IsCompleted)) {
             $plan.Dispose()

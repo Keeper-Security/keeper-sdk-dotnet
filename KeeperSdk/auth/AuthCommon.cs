@@ -852,12 +852,11 @@ namespace KeeperSecurity.Authentication
             var accountSettings = authContext.Settings;
             var accountShareDeadline = accountSettings?.MustPerformAccountShareBy;
             var hasPendingAccountShare = accountShareDeadline.HasValue &&
-                accountShareDeadline.Value > 0 &&
+                accountShareDeadline.Value > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() &&
                 accountSettings.ShareAccountTo?.Length > 0;
 
-            // Commander checks account_summary settings for a pending transfer consent. Do
-            // the same here instead of relying exclusively on the ShareAccount session-token
-            // restriction, which is not present on every login flow.
+            // A future account-summary deadline can request consent even when the login token
+            // has no ShareAccount restriction. Expired summary data must not repeat the prompt.
             if (authContext.SessionTokenRestriction != 0 || hasPendingAccountShare)
             {
                 var postUi = AuthCallback as IPostLoginTaskUI ?? PostLoginTaskUI;

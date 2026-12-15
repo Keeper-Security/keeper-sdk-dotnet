@@ -221,14 +221,10 @@ namespace KeeperSecurity.Enterprise
                 .ToArray();
             if (restricted.Length == 0) return;
 
-            // Commander only runs enterprise-role after loading enterprise data. Keep the
-            // same fail-closed behavior for SDK callers that have not supplied that context;
-            // otherwise a RoleData instance with no AuthorizationData would silently bypass
-            // this client-side check.
+            // Without enterprise data, leave authorization to the server for SDK callers.
             if (data == null)
             {
-                throw new KeeperApiException("access_denied",
-                    "Cannot authorize this privilege change: enterprise authorization data is unavailable.");
+                return;
             }
 
             // Fails closed: an unresolvable current user holds no privileges.
@@ -251,18 +247,14 @@ namespace KeeperSecurity.Enterprise
             var data = GetAuthorizationData();
             if (data == null)
             {
-                throw new KeeperApiException("access_denied",
-                    "Cannot authorize enforcement 'require_account_share': enterprise authorization data is unavailable.");
+                return;
             }
 
-            // Only enterprise root administrators may point the account-transfer policy at a role.
-            // a root admin has a role that manages the root node with cascade.
-            // An unresolvable current user is treated as the main admin.
+            // Only an identified enterprise root administrator may set account transfer policy.
             var rootNode = data.RootNode;
-            var isRootAdmin = rootNode != null &&
-                (!TryGetCurrentUserId(data, out var userId) ||
-                 GetRolesForUser(userId).ToArray()
-                     .Any(r => GetRolePermissions(r).Any(rp => rp.NodeId == rootNode.Id && rp.Cascade)));
+            var isRootAdmin = rootNode != null && TryGetCurrentUserId(data, out var userId) &&
+                GetRolesForUser(userId).ToArray()
+                    .Any(r => GetRolePermissions(r).Any(rp => rp.NodeId == rootNode.Id && rp.Cascade));
             if (!isRootAdmin)
             {
                 throw new KeeperApiException("access_denied",
@@ -689,7 +681,7 @@ namespace KeeperSecurity.Enterprise
         {
             if (role == null) throw new ArgumentNullException(nameof(role));
             if (enforcements == null) throw new ArgumentNullException(nameof(enforcements));
-            EnsureCallerMayModifyEnforcements(enforcements); 
+            EnsureCallerMayModifyEnforcements(enforcements);
 
             var commands = new List<KeeperApiCommand>();
             foreach (var enforcement in enforcements)

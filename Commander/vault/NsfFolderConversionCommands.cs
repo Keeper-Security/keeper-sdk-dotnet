@@ -71,7 +71,7 @@ namespace Commander
                     Console.WriteLine("[6/6] Classic source retained because PAM records were skipped.");
                     return;
                 }
-                if (!options.Force && !await NsfHelpers.ConfirmAsync(
+                if (!await NsfHelpers.ConfirmAsync(
                         "Conversion succeeded. Delete the Classic source tree? (yes/No) ").ConfigureAwait(false))
                 {
                     Console.WriteLine("[6/6] Classic source retained.");
@@ -255,7 +255,7 @@ namespace Commander
         [Option("retry", Required = false, HelpText = "Offer matching NSF folders from an earlier partial conversion")]
         public bool Retry { get; set; }
 
-        [Option('f', "force", Required = false, HelpText = "Skip conversion and source-deletion confirmations")]
+        [Option('f', "force", Required = false, HelpText = "Skip conversion confirmation")]
         public bool Force { get; set; }
     }
 }
