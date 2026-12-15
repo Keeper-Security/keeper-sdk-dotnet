@@ -314,7 +314,16 @@ namespace KeeperSecurity
 
                 if (value is string str && field is ISerializeTypedField sf)
                 {
-                    sf.ImportTypedField(str);
+                    try
+                    {
+                        sf.ImportTypedField(str);
+                    }
+                    catch (ArgumentException e) when (field is TypedField<FieldTypeKeyValuePairs> inlineKeyValueField)
+                    {
+                        inlineKeyValueField.Values.Clear();
+                        Trace.TraceWarning(
+                            $"Field \"${field.FieldName}.{field.FieldLabel}\": invalid inline key/value pairs were skipped: {e.Message}");
+                    }
                 }
                 else
                 {

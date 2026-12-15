@@ -587,7 +587,9 @@ namespace KeeperSecurity.Vault
                 {
                     using var ms = new MemoryStream(xb);
                     var f = (RecordTypeDataFieldBase) serializer.ReadObject(ms);
-                    return f?.CreateTypedField();
+                    var typedField = f?.CreateTypedField();
+                    NormalizeLegacyKeyValuePairs(typedField);
+                    return typedField;
                 }
 
                 Debug.WriteLine($"Unsupported field type: {field.Type}");
@@ -598,6 +600,72 @@ namespace KeeperSecurity.Vault
             }
 
             return new UnsupportedField(field);
+        }
+
+        /// <summary>
+        /// Converts legacy propertyFile values (flat {key,value,notes} objects) into the
+        /// unnamed group format used by current records. Unknown legacy object properties
+        /// are preserved by DataContractJsonSerializer as extension data.
+        /// </summary>
+        private static void NormalizeLegacyKeyValuePairs(ITypedField field)
+        {
+            if (field is not TypedField<FieldTypeKeyValuePairs> keyValuePairs
+                || keyValuePairs.Values == null
+                || keyValuePairs.Values.Count == 0)
+            {
+                return;
+            }
+
+            var groups = new List<FieldTypeKeyValuePairs>();
+            var legacyPairs = new List<KeyValuePairEntry>();
+            var legacyGroupIndex = -1;
+            foreach (var group in keyValuePairs.Values)
+            {
+                if (group == null || group.Pairs?.Count > 0)
+                {
+                    groups.Add(group);
+                    continue;
+                }
+
+                // Legacy flat pair properties live in ExtensionData. Serialize the value
+                // so the JSON reader can inspect them without depending on serializer internals.
+                var raw = JsonUtils.ParseJson<Dictionary<string, object>>(JsonUtils.DumpJson(group));
+                if (raw == null || !raw.TryGetValue("key", out var keyValue))
+                {
+                    groups.Add(group);
+                    continue;
+                }
+
+                var key = Convert.ToString(keyValue, System.Globalization.CultureInfo.InvariantCulture)?.Trim();
+                if (string.IsNullOrEmpty(key))
+                {
+                    groups.Add(group);
+                    continue;
+                }
+
+                raw.TryGetValue("value", out var pairValue);
+                raw.TryGetValue("notes", out var pairNotes);
+                legacyPairs.Add(KeyValuePairsUtils.NewPair(
+                    key,
+                    Convert.ToString(pairValue, System.Globalization.CultureInfo.InvariantCulture),
+                    Convert.ToString(pairNotes, System.Globalization.CultureInfo.InvariantCulture)));
+
+                if (legacyGroupIndex < 0)
+                {
+                    legacyGroupIndex = groups.Count;
+                    groups.Add(null);
+                }
+            }
+
+            if (legacyGroupIndex < 0)
+            {
+                return;
+            }
+
+            var unnamedGroup = KeyValuePairsUtils.NewGroup(legacyPairs);
+            groups[legacyGroupIndex] = unnamedGroup;
+            keyValuePairs.Values.Clear();
+            keyValuePairs.Values.AddRange(groups);
         }
 
         public static TypedRecord LoadV3(this IStorageRecord r, byte[] key)

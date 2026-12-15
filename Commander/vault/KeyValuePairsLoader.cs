@@ -396,10 +396,16 @@ namespace Commander
         public static List<FieldTypeKeyValuePairs> ParseFile(string fileName, string name)
         {
             var path = fileName;
-            if (path.StartsWith("~", StringComparison.Ordinal))
+            if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal)
+                            || path.StartsWith("~\\", StringComparison.Ordinal))
             {
                 path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                     path.Substring(1).TrimStart('/', '\\'));
+            }
+            else if (path.StartsWith("~", StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    $"Property file \"{fileName}\": named-user home expansion (~username) is not supported.");
             }
 
             if (!File.Exists(path))
