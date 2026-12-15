@@ -1875,8 +1875,19 @@ function Add-KeeperRecord {
                 $folderUid = $folderNode.FolderUid
             }
 
-            $task = $vault.CreateRecord($record, $folderUid)
-            $createdRecord = $task.GetAwaiter().GetResult()
+            try {
+                $createdRecord = $vault.CreateRecord($record, $folderUid).GetAwaiter().GetResult()
+            }
+            catch {
+                $message = $_.Exception.GetBaseException().Message
+                if ($Format -eq 'json') {
+                    [PSCustomObject]@{ status = 'error'; message = $message } | ConvertTo-Json -Compress
+                }
+                else {
+                    Write-Warning $message
+                }
+                return
+            }
             
             if (-not [string]::IsNullOrEmpty($SelfDestruct)) {
                 try {
