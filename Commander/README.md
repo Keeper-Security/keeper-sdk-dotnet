@@ -214,6 +214,26 @@ For JSON search results, use `search --format json database` or `list --format j
 | `nsf-record-add` | | Add an NSF record (`--folder`, `-t/--type`, `--title`, optional fields) |
 | `nsf-share-record` | | Grant or revoke NSF record access (`-e`, `-a`, `-r`, `-R`, `--dry-run`, expiration options) |
 
+Property-file (`keyValuePairs`) fields can be supplied manually or loaded from a file:
+
+```text
+add-record -t propertyFile --title "App config" -k "PORT=443; APP_ENV=prod"
+add-record -t propertyFile --title "App config" "f.keyValuePairs.Overrides=KEY_EVENTS=off; PORT=443"
+add-record -t propertyFile --title "App config" --key-value-file Overrides=./overrides.env
+update-record <record-uid> "f.keyValuePairs.Overrides=PORT=8443; APP_ENV=staging"
+```
+
+Put multiple assignments in one `-k` value, separated by semicolons. Repeat
+`--key-value-file` to load additional files. `-k` supplies pairs to the unnamed group;
+`f.keyValuePairs.NAME=...` adds or replaces the named standard group `NAME` while
+preserving other groups. `keyValuePairs.LABEL=...` addresses a custom key/value-pairs field
+labeled `LABEL`. Files support `.env`, `.properties`, `.json`, `.yaml`, `.yml`, and `.toml`;
+the file name is used as the group name unless `[NAME=]FILE` is specified. By default,
+password-like keys (for example `API_KEY`, `password`, and `token`) are stored as masked
+password fields; use `--no-auto-mask` to retain them as plain pairs. `add-record --syntax-help`
+prints this syntax in Commander. Python's `-kv` and `-kvf` short options are not available in
+this CLI; use `-k` and `--key-value-file`.
+
 NSF CLI compatibility: `nsf-record-add` now requires `--title` and `-t/--type` instead of a positional title and an implicit `login` type. `nsf-share-record` requires `-r/--role` for grants instead of defaulting to `viewer`; existing scripts should add `-r viewer` where appropriate. Sharing also accepts `--contacts-only` and `--rotate-on-expiration`.
 
 For NSF field updates, the first dot or colon after `c.` or `f.` separates the field type from its label. Use `c.text.Environment.Name=value` for a custom text field labeled `Environment.Name`. The shorthand `c.Environment=value` creates a custom text field, but shorthand labels cannot contain dots or colons. There is no escape syntax for the separator; use an explicit field type when the label contains one.

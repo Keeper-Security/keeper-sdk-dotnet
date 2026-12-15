@@ -26,10 +26,12 @@ namespace Commander
     {
 
         private const string FieldPattern = @"^([^\[\.=]+)(\.[^\[=]+)?(\[.*\])?\s*=\s*(.*)$";
+        private const string LabeledFieldPattern = @"^([^\[\.]+)(\.[^\[]+)?(\[.*\])?\s*=\s*(.*)$";
 
         public static IEnumerable<CmdLineRecordField> ParseRecordFields(IEnumerable<string> inputs)
         {
             var rx = new Regex(FieldPattern);
+            var labeledFieldRx = new Regex(LabeledFieldPattern);
             foreach (var f in inputs)
             {
                 var field = f;
@@ -44,7 +46,14 @@ namespace Commander
                         throw new ArgumentException("Missing field type or label.");
                     }
                 }
-                var match = rx.Match(field);
+                var isKeyValuePairsField = field.StartsWith("keyValuePairs=", StringComparison.OrdinalIgnoreCase)
+                    || field.StartsWith("keyValuePairs.", StringComparison.OrdinalIgnoreCase)
+                    || field.StartsWith("f.keyValuePairs=", StringComparison.OrdinalIgnoreCase)
+                    || field.StartsWith("f.keyValuePairs.", StringComparison.OrdinalIgnoreCase)
+                    || field.StartsWith("c.keyValuePairs=", StringComparison.OrdinalIgnoreCase)
+                    || field.StartsWith("c.keyValuePairs.", StringComparison.OrdinalIgnoreCase);
+                var hasLabeledField = equals >= 0 && field.Substring(0, equals).IndexOf('.') >= 0;
+                var match = (hasLabeledField && !isKeyValuePairsField ? labeledFieldRx : rx).Match(field);
                 if (!match.Success || match.Groups.Count < 5)
                 {
                     throw new ArgumentException("Invalid field parameter. Expected key=value.");
@@ -194,7 +203,14 @@ namespace Commander
                     }
                     else if (string.Equals(field.FieldName, "keyValuePairs", StringComparison.InvariantCultureIgnoreCase))
                     {
-                        AssignKeyValuePairs(typed, field, autoMaskPairs);
+                        try
+                        {
+                            AssignKeyValuePairs(typed, field, autoMaskPairs);
+                        }
+                        catch (ArgumentException e)
+                        {
+                            Console.WriteLine($"Error: Field \"keyValuePairs\": {e.Message}");
+                        }
                     }
                     else
                     {
@@ -602,6 +618,12 @@ namespace Commander
 
         public static async Task AddRecordCommand(this VaultContext context, AddRecordOptions options)
         {
+            if (options.SyntaxHelp)
+            {
+                DisplayKeyValuePairsSyntaxHelp();
+                return;
+            }
+
             if (!string.IsNullOrEmpty(options.Format)
                 && !string.Equals(options.Format, "table", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(options.Format, "json", StringComparison.OrdinalIgnoreCase))
@@ -718,6 +740,30 @@ namespace Commander
                 }
             }
 
+        }
+
+        private static void DisplayKeyValuePairsSyntaxHelp()
+        {
+            Console.WriteLine(@"keyValuePairs syntax (add-record and update-record):
+
+  -k, --key-value-pairs ""KEY=VALUE; KEY2=VALUE2""
+      Add key/value pairs to the default unnamed group. Separate multiple pairs with ';'.
+      A JSON object can also be supplied with the $JSON:<json> prefix.
+
+  f.keyValuePairs.NAME=""KEY=VALUE; KEY2=VALUE2""
+      Add or replace the named standard-field group NAME. Other named groups are preserved.
+
+  keyValuePairs.LABEL=""KEY=VALUE; KEY2=VALUE2""
+      Set a custom key/value-pairs field labeled LABEL.
+
+  --key-value-file [NAME=]FILE
+      Load a .env, .properties, .json, .yaml, .yml, or .toml file. The file name
+      is used as the group name unless NAME is provided. Repeatable.
+
+  --no-auto-mask
+      Keep password-like keys as ordinary pairs. By default, keys such as password,
+      secret, and token are stored as masked password fields. To set one explicitly,
+      use c.password.LABEL=VALUE.");
         }
 
 
@@ -2121,13 +2167,16 @@ namespace Commander
 
     class AddRecordOptions : KeyValuePairsOptions
     {
+        [Option("syntax-help", Required = false, Default = false, HelpText = "Show keyValuePairs field syntax")]
+        public bool SyntaxHelp { get; set; }
+
         [Option("folder", Required = false, HelpText = "folder")]
         public string Folder { get; set; }
 
-        [Option('t', "type", Required = true, HelpText = "record type.")]
+        [Option('t', "type", Required = false, Default = "login", HelpText = "record type (default: login).")]
         public string RecordType { get; set; }
 
-        [Option("title", Required = true, HelpText = "record title.")]
+        [Option("title", Required = false, HelpText = "record title.")]
         public string Title { get; set; }
 
         [Option('g', "generate", Required = false, Default = false, HelpText = "generate random password")]
