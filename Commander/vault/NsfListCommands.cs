@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -749,6 +750,20 @@ namespace Commander
                             continue;
                         }
 
+                        if (string.Equals(f.Type, "keyValuePairs", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (TryParseKeyValuePairsValue(v, out var parsed))
+                            {
+                                values.Add(unmask ? parsed : MaskNsfKeyValuePairs(parsed));
+                            }
+                            else
+                            {
+                                values.Add(unmask ? v : RecordSecurity.MaskedValue);
+                            }
+
+                            continue;
+                        }
+
                         if (RecordSecurity.IsSensitive(f.Type, f.Label) && !unmask && !string.IsNullOrEmpty(v))
                         {
                             values.Add(RecordSecurity.MaskedValue);
@@ -798,6 +813,17 @@ namespace Commander
             if (RecordSecurity.IsSensitive(fieldType, label) && !unmask)
             {
                 return RecordSecurity.MaskedValue;
+            }
+
+            if (string.Equals(fieldType, "keyValuePairs", StringComparison.OrdinalIgnoreCase))
+            {
+                var parsed = rawValue;
+                if (rawValue is string pairJson && !TryParseKeyValuePairsValue(pairJson, out parsed))
+                {
+                    return unmask ? rawValue.ToString() : RecordSecurity.MaskedValue;
+                }
+
+                return Json.Serialize(unmask ? parsed : MaskNsfKeyValuePairs(parsed));
             }
 
             if (fieldType == "host")
@@ -966,6 +992,66 @@ namespace Commander
             {
                 return rawValue;
             }
+        }
+
+        private static bool TryParseKeyValuePairsValue(string rawValue, out object parsed)
+        {
+            parsed = null;
+            if (string.IsNullOrWhiteSpace(rawValue)) return false;
+
+            var trimmed = rawValue.Trim();
+            if (!trimmed.StartsWith("{", StringComparison.Ordinal)
+                && !trimmed.StartsWith("[", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            try
+            {
+                parsed = Json.Deserialize(trimmed);
+                return parsed is IDictionary
+                       || parsed is IList items && items.Cast<object>().All(x => x is IDictionary);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static object MaskNsfKeyValuePairs(object value)
+        {
+            if (value is IDictionary dictionary)
+            {
+                var pairObject = dictionary.Contains("key") && dictionary.Contains("value");
+                var key = pairObject ? dictionary["key"]?.ToString() : null;
+                var result = new Dictionary<string, object>();
+                foreach (DictionaryEntry entry in dictionary)
+                {
+                    if (entry.Key is not string property) continue;
+                    if (pairObject && string.Equals(property, "value", StringComparison.Ordinal)
+                        && KeyValuePairsUtils.IsPasswordKey(key))
+                    {
+                        result[property] = RecordSecurity.Mask(entry.Value?.ToString(), false);
+                    }
+                    else if (!pairObject && KeyValuePairsUtils.IsPasswordKey(property))
+                    {
+                        result[property] = RecordSecurity.Mask(entry.Value?.ToString(), false);
+                    }
+                    else
+                    {
+                        result[property] = MaskNsfKeyValuePairs(entry.Value);
+                    }
+                }
+
+                return result;
+            }
+
+            if (value is IEnumerable enumerable && value is not string)
+            {
+                return enumerable.Cast<object>().Select(MaskNsfKeyValuePairs).ToArray();
+            }
+
+            return value;
         }
 
         private class NsfAccessView

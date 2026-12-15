@@ -56,6 +56,9 @@ namespace KeeperSecurity
             /// <summary>Object-style value (host, address, etc.).</summary>
             public ImportCustomFieldElement[] Elements { get; set; }
 
+            /// <summary>Structured JSON value for fields whose payload is an array or nested object.</summary>
+            public ImportJsonValue JsonValue { get; set; }
+
             /// <summary>
             /// True if this field has something to write.
             /// Text that is not null counts (use "" to clear a field on update).
@@ -66,6 +69,11 @@ namespace KeeperSecurity
                 get
                 {
                     if (TextValue != null)
+                    {
+                        return true;
+                    }
+
+                    if (JsonValue != null && JsonValue.Kind != ImportJsonValue.JsonKind.Null)
                     {
                         return true;
                     }
@@ -294,8 +302,16 @@ namespace KeeperSecurity
             }
 
             /// <summary>Sets a typed field from a string, array, or dictionary value.</summary>
-            static void AssignValueToField(this ITypedField field, object value)
+            internal static void AssignValueToField(this ITypedField field, object value)
             {
+                if (field is TypedField<FieldTypeKeyValuePairs> keyValuePairsField
+                    && (value is IDictionary || value is IList || value is Array))
+                {
+                    keyValuePairsField.Values.Clear();
+                    keyValuePairsField.Values.AddRange(ParseImportedKeyValueGroups(value));
+                    return;
+                }
+
                 if (value is string str && field is ISerializeTypedField sf)
                 {
                     sf.ImportTypedField(str);
@@ -387,6 +403,89 @@ namespace KeeperSecurity
                         }
                     }
                 }
+            }
+
+            private static string GetImportedString(IDictionary value, string key)
+            {
+                if (value == null || !value.Contains(key) || value[key] == null) return "";
+                var item = value[key];
+                if (item is bool b) return b ? "true" : "false";
+                return item is IFormattable formattable
+                    ? formattable.ToString(null, CultureInfo.InvariantCulture)
+                    : item.ToString();
+            }
+
+            private static KeyValuePairEntry ParseImportedPair(IDictionary value)
+            {
+                if (value == null || !value.Contains("key"))
+                {
+                    throw new ArgumentException("Invalid key/value pair in import: expected an object with a \"key\" property.");
+                }
+
+                var key = GetImportedString(value, "key").Trim();
+                if (key.Length == 0)
+                {
+                    throw new ArgumentException("Invalid key/value pair in import: key cannot be empty.");
+                }
+
+                return KeyValuePairsUtils.NewPair(
+                    key,
+                    GetImportedString(value, "value"),
+                    GetImportedString(value, "notes"));
+            }
+
+            private static bool IsImportedPair(IDictionary value)
+            {
+                return value != null && value.Contains("key") && !value.Contains("pairs");
+            }
+
+            private static bool IsImportedGroup(IDictionary value)
+            {
+                return value != null && value.Contains("pairs")
+                       && value["pairs"] is IList pairs
+                       && !(value["pairs"] is string)
+                       && pairs.Cast<object>().All(x => x is IDictionary pair && IsImportedPair(pair));
+            }
+
+            private static List<FieldTypeKeyValuePairs> ParseImportedKeyValueGroups(object value)
+            {
+                var items = value is IDictionary
+                    ? new[] { value }
+                    : ((IEnumerable)value).Cast<object>().ToArray();
+                if (items.Length == 0)
+                {
+                    return new List<FieldTypeKeyValuePairs>();
+                }
+
+                if (items.All(x => x is IDictionary pair && IsImportedPair(pair)))
+                {
+                    return new List<FieldTypeKeyValuePairs>
+                    {
+                        KeyValuePairsUtils.NewGroup(items.Cast<IDictionary>().Select(ParseImportedPair).ToList())
+                    };
+                }
+
+                if (items.All(x => x is IDictionary group && IsImportedGroup(group)))
+                {
+                    return items.Cast<IDictionary>().Select(ParseImportedGroup).ToList();
+                }
+
+                throw new ArgumentException(
+                    "Invalid key/value pairs import: expected an array of {key,value,notes} pairs or named groups with a pairs array.");
+            }
+
+            private static FieldTypeKeyValuePairs ParseImportedGroup(IDictionary value)
+            {
+                if (!IsImportedGroup(value))
+                {
+                    throw new ArgumentException("Invalid key/value group in import: expected a \"pairs\" array.");
+                }
+
+                var pairs = ((IEnumerable)value["pairs"]).Cast<IDictionary>().Select(ParseImportedPair).ToList();
+                return KeyValuePairsUtils.NewGroup(
+                    pairs,
+                    GetImportedString(value, "name"),
+                    GetImportedString(value, "id"));
             }
 
             /// <summary>
@@ -1455,6 +1554,17 @@ namespace KeeperSecurity
                         continue;
                     }
 
+                    if ((pair.Value.Kind == ImportJsonValue.JsonKind.Object || pair.Value.Kind == ImportJsonValue.JsonKind.Array)
+                        && string.Equals(SplitFieldKey(pair.Key).Item1, "keyValuePairs", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fields.Add(new ImportCustomField
+                        {
+                            Name = pair.Key,
+                            JsonValue = pair.Value,
+                        });
+                        continue;
+                    }
+
                     if (pair.Value.Kind == ImportJsonValue.JsonKind.Object)
                     {
                         var elements = new List<ImportCustomFieldElement>();
@@ -1524,6 +1634,17 @@ namespace KeeperSecurity
                         name += ":" + label;
                     }
 
+                    if ((valueNode.Kind == ImportJsonValue.JsonKind.Object || valueNode.Kind == ImportJsonValue.JsonKind.Array)
+                        && string.Equals(type.TrimStart('$'), "keyValuePairs", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fields.Add(new ImportCustomField
+                        {
+                            Name = name,
+                            JsonValue = valueNode,
+                        });
+                        continue;
+                    }
+
                     if (valueNode.Kind == ImportJsonValue.JsonKind.Object && valueNode.ObjectValue != null)
                     {
                         fields.Add(new ImportCustomField
@@ -1564,6 +1685,11 @@ namespace KeeperSecurity
                     return null;
                 }
 
+                if (field.JsonValue != null && field.JsonValue.Kind != ImportJsonValue.JsonKind.Null)
+                {
+                    return field.JsonValue.ToLegacyObject();
+                }
+
                 if (field.Elements != null)
                 {
                     var dict = new Dictionary<string, object>();
@@ -1587,7 +1713,7 @@ namespace KeeperSecurity
             }
 
             /// <summary>Builds the Fields map for an NSF create/update, skipping empty fields.</summary>
-            private static IDictionary<string, object> ToNsfRequestFields(IEnumerable<ImportCustomField> fields)
+            internal static IDictionary<string, object> ToNsfRequestFields(IEnumerable<ImportCustomField> fields)
             {
                 var result = new Dictionary<string, object>();
                 if (fields == null)
@@ -1606,6 +1732,16 @@ namespace KeeperSecurity
                     if (value == null)
                     {
                         continue;
+                    }
+
+                    var fieldKey = SplitFieldKey(field.Name);
+                    if (string.Equals(fieldKey.Item1, "keyValuePairs", StringComparison.OrdinalIgnoreCase)
+                        && (value is IDictionary || value is IList || value is Array))
+                    {
+                        var typedField = (TypedField<FieldTypeKeyValuePairs>)new RecordTypeField(
+                            fieldKey.Item1, fieldKey.Item2).CreateTypedField();
+                        typedField.AssignValueToField(value);
+                        value = typedField.Values.Cast<object>().ToArray();
                     }
 
                     result[field.Name] = value;

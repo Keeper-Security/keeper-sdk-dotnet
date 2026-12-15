@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using KeeperSecurity.Utils;
 
 namespace KeeperSecurity.Vault
@@ -30,7 +31,13 @@ namespace KeeperSecurity.Vault
             fieldTypeOrName != null && SensitiveFieldTypes.Contains(fieldTypeOrName);
 
         public static bool IsPassword(ITypedField field) =>
-            field != null && IsPassword(field.FieldName, field.FieldLabel);
+            field != null && (IsPassword(field.FieldName, field.FieldLabel) || ContainsPasswordPair(field));
+
+        /// <summary>True when a key/value-pairs field contains a non-empty password-like pair.</summary>
+        public static bool ContainsPasswordPair(ITypedField field) =>
+            field is TypedField<FieldTypeKeyValuePairs> pairs
+            && pairs.Values?.Any(group => group?.Pairs?.Any(pair =>
+                KeyValuePairsUtils.IsPasswordKey(pair?.Key) && !string.IsNullOrEmpty(pair.Value)) == true) == true;
 
         public static bool IsPassword(string fieldTypeOrName, string label = null) =>
             string.Equals(fieldTypeOrName, "password", StringComparison.OrdinalIgnoreCase) ||
@@ -61,7 +68,35 @@ namespace KeeperSecurity.Vault
         }
 
         public static bool HasPassword(KeeperNSFRecord record) => record?.Fields?.Any(field =>
-            IsPassword(field.Type, field.Label) &&
+            (IsPassword(field.Type, field.Label) || ContainsPasswordPair(field)) &&
             field.Value?.Any(value => !string.IsNullOrEmpty(value)) == true) == true;
+
+        private static bool ContainsPasswordPair(KeeperNSFField field)
+        {
+            if (field == null || !string.Equals(field.Type, "keyValuePairs", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            foreach (var value in field.Value ?? Array.Empty<string>())
+            {
+                if (string.IsNullOrEmpty(value)) continue;
+                try
+                {
+                    var group = JsonUtils.ParseJson<FieldTypeKeyValuePairs>(Encoding.UTF8.GetBytes(value));
+                    if (group?.Pairs?.Any(pair =>
+                            KeyValuePairsUtils.IsPasswordKey(pair?.Key) && !string.IsNullOrEmpty(pair.Value)) == true)
+                    {
+                        return true;
+                    }
+                }
+                catch
+                {
+                    // Ignore malformed cached values; the record rendering path handles those as raw data.
+                }
+            }
+
+            return false;
+        }
     }
 }
