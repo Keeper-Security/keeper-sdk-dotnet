@@ -231,8 +231,6 @@ labeled `LABEL`. Files support `.env`, `.properties`, `.json`, `.yaml`, `.yml`, 
 the file name is used as the group name unless `[NAME=]FILE` is specified. By default,
 password-like keys (for example `API_KEY`, `password`, and `token`) are stored as masked
 password fields; use `--no-auto-mask` to retain them as plain pairs. `add-record --syntax-help`
-prints this syntax in Commander. Python's `-kv` and `-kvf` short options are not available in
-this CLI; use `-k` and `--key-value-file`.
 
 NSF CLI compatibility: `nsf-record-add` now requires `--title` and `-t/--type` instead of a positional title and an implicit `login` type. `nsf-share-record` requires `-r/--role` for grants instead of defaulting to `viewer`; existing scripts should add `-r viewer` where appropriate. Sharing also accepts `--contacts-only` and `--rotate-on-expiration`.
 
