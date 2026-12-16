@@ -806,8 +806,9 @@ function Edit-KeeperNSFRecord {
 	  file=@<path>              uploads a file
 	  file.<title>=@<path>      uploads a file and sets the attachment title
 	  file.<name or ID>=        (empty value) removes an attachment by ID, name or title
-	Removals run before uploads. Missing files, unknown or ambiguous attachment names stop the
-	command before anything is changed.
+	Missing files, unknown or ambiguous attachment names stop the command before anything is changed.
+	Uploads run before removals. A failed step stops the command with an error that lists the completed steps.
+	Only file=@<path> uploads; file.<label>=<text> without '@' is an ordinary field.
 
 	.Parameter GeneratePassword
 	When present, generates a random password via CryptoUtils.GeneratePassword and stores it on the
@@ -895,10 +896,19 @@ function Edit-KeeperNSFRecord {
         $label = if ($key.Length -gt 5) { $key.Substring(5).Trim() } else { $null }
         $value = $spec.Substring($eq + 1).Trim()
         if ($value.Length -eq 0) {
-            if ($label) { $removeAttachments.Add($label) }
+            if (-not $label) {
+                Write-Host 'Error: "file=" needs an attachment name or ID to remove (file.<name or ID>=) or a path to upload (file=@<path>).' -ForegroundColor Red
+                return
+            }
+            $removeAttachments.Add($label)
             continue
         }
-        if ($value.StartsWith('@')) { $value = $value.Substring(1) }
+        if (-not $value.StartsWith('@')) {
+            # Only file=@<path> uploads; any other value belongs to an ordinary field such as a custom "file.x" text field.
+            $plainSpecs.Add($spec)
+            continue
+        }
+        $value = $value.Substring(1)
         $addAttachments.Add([pscustomobject]@{ Path = $value; Title = $label })
     }
     $Fields = $plainSpecs.ToArray()
@@ -949,6 +959,8 @@ function Edit-KeeperNSFRecord {
         if ($byId.Count -gt 0) { return $byId }
         return @($attachments | Where-Object { $_.Name -ieq $name -or $_.Title -ieq $name })
     }
+    # Removals are resolved to attachment IDs now, so uploading a file with the same name cannot change what is removed.
+    $removeTargets = New-Object System.Collections.Generic.List[object]
     if ($hasAttachments) {
         foreach ($add in $addAttachments) {
             $add.Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($add.Path)
@@ -968,6 +980,7 @@ function Edit-KeeperNSFRecord {
                 Write-Host "Error: Attachment `"$name`" not found on record '$RecordUid'." -ForegroundColor Red
                 return
             }
+            $removeTargets.Add([pscustomobject]@{ Name = $name; Id = $found[0].Id })
         }
     }
 
@@ -1013,23 +1026,11 @@ function Edit-KeeperNSFRecord {
     }
 
     if ($hasAttachments) {
+        # Uploads run first and removals last, so a failed upload never leaves the record without its old file.
+        # Every step is committed on its own; the steps that completed are reported if one fails.
+        $completed = New-Object System.Collections.Generic.List[string]
+        $attachmentError = $null
         try {
-            # Each attachment change rewrites the record from the local copy, so refresh it between steps.
-            foreach ($name in $removeAttachments) {
-                [void]$vault.SyncDown($false).GetAwaiter().GetResult()
-                [KeeperSecurity.Vault.KeeperNSFRecord]$nsfRecord = $null
-                [void]$vault.TryGetKeeperNSFRecord($RecordUid, [ref]$nsfRecord)
-                $match = @(& $findAttachment @($vault.RecordAttachments($nsfRecord)) $name) | Select-Object -First 1
-                if (-not $match) {
-                    Write-Host "Warning: Attachment `"$name`" not found; skipped." -ForegroundColor Yellow
-                    continue
-                }
-                Write-Host "Removing $(if ($match.Name) { $match.Name } else { $match.Title }) ..."
-                if (-not $vault.DeleteAttachment($nsfRecord, $match.Id).GetAwaiter().GetResult()) {
-                    Write-Host "Warning: Failed to remove attachment `"$name`"." -ForegroundColor Yellow
-                }
-            }
-
             foreach ($add in $addAttachments) {
                 [void]$vault.SyncDown($false).GetAwaiter().GetResult()
                 [KeeperSecurity.Vault.KeeperNSFRecord]$nsfRecord = $null
@@ -1039,16 +1040,33 @@ function Edit-KeeperNSFRecord {
                     if (-not [string]::IsNullOrWhiteSpace($add.Title)) { $uploadTask.Title = $add.Title }
                     Write-Host "Uploading $($uploadTask.Name) ..."
                     [void]$vault.UploadAttachment($nsfRecord, $uploadTask).GetAwaiter().GetResult()
+                    $completed.Add("uploaded `"$($uploadTask.Name)`"")
                 }
                 finally {
                     $uploadTask.Dispose()
                 }
             }
+
+            foreach ($target in $removeTargets) {
+                [void]$vault.SyncDown($false).GetAwaiter().GetResult()
+                [KeeperSecurity.Vault.KeeperNSFRecord]$nsfRecord = $null
+                [void]$vault.TryGetKeeperNSFRecord($RecordUid, [ref]$nsfRecord)
+                Write-Host "Removing $($target.Name) ..."
+                if (-not $vault.DeleteAttachment($nsfRecord, $target.Id).GetAwaiter().GetResult()) {
+                    throw "Attachment `"$($target.Name)`" (ID: $($target.Id)) could not be removed."
+                }
+                $completed.Add("removed `"$($target.Name)`"")
+            }
             [void]$vault.SyncDown($false).GetAwaiter().GetResult()
         }
         catch {
-            Write-Host "Error updating attachments: $($_.Exception.Message)" -ForegroundColor Red
-            return
+            $attachmentError = $_.Exception.Message
+        }
+        if ($attachmentError) {
+            Write-Host "Error updating attachments: $attachmentError" -ForegroundColor Red
+            Write-Host $(if ($completed.Count -gt 0) { "Completed before the error: $($completed -join ', ')." } else { 'No attachment changes were completed.' })
+            # Terminating error, so scripts see a failed command instead of "updated successfully".
+            Write-Error "Updating attachments of record '$RecordUid' failed: $attachmentError" -ErrorAction Stop
         }
     }
 

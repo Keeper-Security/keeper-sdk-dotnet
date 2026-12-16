@@ -491,11 +491,11 @@ namespace KeeperSecurity.Vault
             {
                 if (isScript)
                 {
-                    throw new Exception(
+                    throw new VaultException(
                         $"Uploading rotation script {uploadTask.Name}: only the record owner can attach post-rotation scripts.");
                 }
 
-                throw new Exception($"Uploading file {uploadTask.Name}: Get upload URL error ({uploadRs.Status}).");
+                throw new VaultException($"Uploading file {uploadTask.Name}: Get upload URL error ({uploadRs.Status}).");
             }
 
             var fileUpload = new UploadParameters
@@ -513,7 +513,7 @@ namespace KeeperSecurity.Vault
             {
                 // Don't link a file record whose content never uploaded (only the thumbnail upload is best-effort).
                 Trace.TraceError("Upload File: {0}: \"{1}\"", e.GetType().Name, e.Message);
-                throw new Exception($"Uploading file {uploadTask.Name}: {e.Message}", e);
+                throw new VaultException($"Uploading file {uploadTask.Name}: {e.Message}", e);
             }
 
             if (encryptedThumb != null && !string.IsNullOrEmpty(uploadRs.ThumbnailParameters))

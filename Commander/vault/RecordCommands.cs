@@ -637,12 +637,18 @@ namespace Commander
             await context.Vault.UpdateRecord(record);
         }
 
-        public static async Task DownloadAttachmentCommand(this VaultContext context, DownloadAttachmentOptions options)
+        /// <summary>
+        /// Finds the classic record (by UID, path or title) or, failing that, the Keeper Drive (NSF) record
+        /// that an attachment command works on. Prints the reason and returns <c>false</c> when none is found.
+        /// </summary>
+        private static bool TryResolveAttachmentRecord(VaultContext context, string recordName,
+            out KeeperRecord record, out KeeperNSFRecord nsfRecord)
         {
-            if (context.Vault.TryGetKeeperRecord(options.RecordName, out var record))
+            nsfRecord = null;
+            if (context.Vault.TryGetKeeperRecord(recordName, out record))
             {
             }
-            else if (context.ResolvePath(options.RecordName, out var node, out var title))
+            else if (context.ResolvePath(recordName, out var node, out var title))
             {
                 foreach (var uid in node.Records)
                 {
@@ -655,23 +661,32 @@ namespace Commander
             }
 
             // Not a classic record: try Keeper Drive (NSF) records by UID or title.
-            KeeperNSFRecord nsfRecord = null;
             if (record == null)
             {
                 try
                 {
-                    nsfRecord = context.Vault.ResolveKeeperNSFRecordStrict(options.RecordName);
+                    nsfRecord = context.Vault.ResolveKeeperNSFRecordStrict(recordName);
                 }
                 catch (AmbiguousNsfRecordException e)
                 {
                     Console.WriteLine(e.Message);
-                    return;
+                    return false;
                 }
             }
 
             if (record == null && nsfRecord == null)
             {
-                Console.WriteLine($"Cannot resolve record {options.RecordName}");
+                Console.WriteLine($"Cannot resolve record {recordName}");
+                return false;
+            }
+
+            return true;
+        }
+
+        public static async Task DownloadAttachmentCommand(this VaultContext context, DownloadAttachmentOptions options)
+        {
+            if (!TryResolveAttachmentRecord(context, options.RecordName, out var record, out var nsfRecord))
+            {
                 return;
             }
 
@@ -767,39 +782,8 @@ namespace Commander
 
         public static async Task UploadAttachmentCommand(this VaultContext context, UploadAttachmentOptions options)
         {
-            if (context.Vault.TryGetKeeperRecord(options.RecordName, out var record))
+            if (!TryResolveAttachmentRecord(context, options.RecordName, out var record, out var nsfRecord))
             {
-            }
-            else if (context.ResolvePath(options.RecordName, out var node, out var title))
-            {
-                foreach (var uid in node.Records)
-                {
-                    if (!context.Vault.TryGetKeeperRecord(uid, out var r)) continue;
-                    if (string.CompareOrdinal(title, r.Title) != 0) continue;
-
-                    record = r;
-                    break;
-                }
-            }
-
-            // Not a classic record: try Keeper Drive (NSF) records by UID or title.
-            KeeperNSFRecord nsfRecord = null;
-            if (record == null)
-            {
-                try
-                {
-                    nsfRecord = context.Vault.ResolveKeeperNSFRecordStrict(options.RecordName);
-                }
-                catch (AmbiguousNsfRecordException e)
-                {
-                    Console.WriteLine(e.Message);
-                    return;
-                }
-            }
-
-            if (record == null && nsfRecord == null)
-            {
-                Console.WriteLine($"Cannot resolve record {options.RecordName}");
                 return;
             }
 
@@ -837,39 +821,8 @@ namespace Commander
 
         public static async Task DeleteAttachmentCommand(this VaultContext context, DeleteAttachmentOptions options)
         {
-            if (context.Vault.TryGetKeeperRecord(options.RecordName, out var record))
+            if (!TryResolveAttachmentRecord(context, options.RecordName, out var record, out var nsfRecord))
             {
-            }
-            else if (context.ResolvePath(options.RecordName, out var node, out var title))
-            {
-                foreach (var uid in node.Records)
-                {
-                    if (!context.Vault.TryGetKeeperRecord(uid, out var r)) continue;
-                    if (string.CompareOrdinal(title, r.Title) != 0) continue;
-
-                    record = r;
-                    break;
-                }
-            }
-
-            // Not a classic record: try Keeper Drive (NSF) records by UID or title.
-            KeeperNSFRecord nsfRecord = null;
-            if (record == null)
-            {
-                try
-                {
-                    nsfRecord = context.Vault.ResolveKeeperNSFRecordStrict(options.RecordName);
-                }
-                catch (AmbiguousNsfRecordException e)
-                {
-                    Console.WriteLine(e.Message);
-                    return;
-                }
-            }
-
-            if (record == null && nsfRecord == null)
-            {
-                Console.WriteLine($"Cannot resolve record {options.RecordName}");
                 return;
             }
 

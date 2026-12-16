@@ -233,7 +233,18 @@ namespace Commander
             var hasNotes = options.Notes != null;
 
             // file=@path / file.<title>=@path add an attachment; file.<name>= (empty value) removes one.
-            SplitAttachmentSpecs(options.Fields, out var plainSpecs, out var addAttachments, out var removeAttachments);
+            List<string> plainSpecs;
+            List<NsfAttachmentUpload> addAttachments;
+            List<string> removeAttachments;
+            try
+            {
+                SplitAttachmentSpecs(options.Fields, out plainSpecs, out addAttachments, out removeAttachments);
+            }
+            catch (ArgumentException ex)
+            {
+                Console.WriteLine($"Error: {ex.Message}");
+                return;
+            }
             var hasFields = plainSpecs.Count > 0;
             var hasAttachments = addAttachments.Count > 0 || removeAttachments.Count > 0;
 
@@ -244,6 +255,8 @@ namespace Commander
             }
 
             KeeperNSFRecord nsfRecord = null;
+            // Removals are resolved to attachment IDs now, so uploading a file with the same name cannot change what is removed.
+            var removeTargets = new List<(string Name, string Id)>();
             if (hasAttachments)
             {
                 if (!context.Vault.TryGetKeeperNSFRecord(options.RecordUid, out nsfRecord))
@@ -276,6 +289,8 @@ namespace Commander
                         Console.WriteLine($"Error: Attachment \"{name}\" not found on record '{options.RecordUid}'.");
                         return;
                     }
+
+                    removeTargets.Add((name, matches[0].Id));
                 }
             }
 
@@ -328,26 +343,11 @@ namespace Commander
 
             if (hasAttachments)
             {
+                // Uploads run first and removals last, so a failed upload never leaves the record without its old file.
+                // Every step is committed on its own; the steps that completed are reported if one fails.
+                var completed = new List<string>();
                 try
                 {
-                    foreach (var name in removeAttachments)
-                    {
-                        await context.Vault.SyncDown(false);
-                        context.Vault.TryGetKeeperNSFRecord(options.RecordUid, out nsfRecord);
-                        var match = FindAttachmentMatches(context.Vault.RecordAttachments(nsfRecord).ToArray(), name)
-                            .FirstOrDefault();
-                        if (match == null)
-                        {
-                            Console.WriteLine($"Warning: Attachment \"{name}\" not found; skipped.");
-                            continue;
-                        }
-                        Console.WriteLine($"Removing {match.Name ?? match.Title} ...");
-                        if (!await context.Vault.DeleteAttachment(nsfRecord, match.Id))
-                        {
-                            Console.WriteLine($"Warning: Failed to remove attachment \"{name}\".");
-                        }
-                    }
-
                     foreach (var add in addAttachments)
                     {
                         await context.Vault.SyncDown(false);
@@ -360,14 +360,31 @@ namespace Commander
                             }
                             Console.WriteLine($"Uploading {uploadTask.Name} ...");
                             await context.Vault.UploadAttachment(nsfRecord, uploadTask);
+                            completed.Add($"uploaded \"{uploadTask.Name}\"");
                         }
+                    }
+
+                    foreach (var target in removeTargets)
+                    {
+                        await context.Vault.SyncDown(false);
+                        context.Vault.TryGetKeeperNSFRecord(options.RecordUid, out nsfRecord);
+                        Console.WriteLine($"Removing {target.Name} ...");
+                        if (!await context.Vault.DeleteAttachment(nsfRecord, target.Id))
+                        {
+                            throw new VaultException($"Attachment \"{target.Name}\" (ID: {target.Id}) could not be removed.");
+                        }
+                        completed.Add($"removed \"{target.Name}\"");
                     }
                     await context.Vault.SyncDown(false);
                 }
                 catch (Exception ex)
                 {
                     Console.WriteLine($"Error updating attachments: {ex.Message}");
-                    return;
+                    Console.WriteLine(completed.Count > 0
+                        ? $"Completed before the error: {string.Join(", ", completed)}."
+                        : "No attachment changes were completed.");
+                    // Let the command shell report the error, so scripts see a failed command.
+                    throw;
                 }
             }
 
@@ -413,10 +430,21 @@ namespace Commander
                 var value = spec.Substring(eq + 1).Trim();
                 if (value.Length == 0)
                 {
-                    if (!string.IsNullOrEmpty(label)) removes.Add(label);
+                    if (string.IsNullOrEmpty(label))
+                    {
+                        throw new ArgumentException(
+                            "\"file=\" needs an attachment name or ID to remove (file.<name or ID>=) or a path to upload (file=@<path>).");
+                    }
+                    removes.Add(label);
                     continue;
                 }
-                if (value.StartsWith("@")) value = value.Substring(1);
+                if (!value.StartsWith("@"))
+                {
+                    // Only file=@<path> uploads; any other value belongs to an ordinary field such as a custom "file.x" text field.
+                    plain.Add(spec);
+                    continue;
+                }
+                value = value.Substring(1);
                 if (value.StartsWith("~"))
                 {
                     value = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
