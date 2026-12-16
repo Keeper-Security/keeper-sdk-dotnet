@@ -16,6 +16,7 @@ namespace KeeperSecurity.Vault
     /// <summary>Shared folder operations without full vault sync (users and teams).</summary>
     public static class SharedFolderSkipSyncDown
     {
+        private const string StaleMemberStatus = "doesnt_exist";
         /// <summary>
         /// Default <see cref="ISharedFolderSkipSyncDown"/> implementation.
         /// </summary>
@@ -513,7 +514,7 @@ namespace KeeperSecurity.Vault
         }
 
         private static async Task ShareSharedFolderToTeam(IAuthentication auth, string sharedFolderUid,
-            string teamNameOrUid, IUserShareOptions options)
+            string teamNameOrUid, IUserShareOptions options, bool forceAdd = false)
         {
             if (string.IsNullOrEmpty(teamNameOrUid))
                 throw new ArgumentException("Team name or UID is required.", nameof(teamNameOrUid));
@@ -536,7 +537,7 @@ namespace KeeperSecurity.Vault
             var existingTeam = FindSharedFolderTeam(sharedFolder, teamUid);
             var teamIsMember = existingTeam != null;
 
-            if (HasNoShareOptionsChanges(options) && teamIsMember)
+            if (HasNoShareOptionsChanges(options) && teamIsMember && !forceAdd)
                 return;
 
             var sfut = new SharedFolderUpdateTeam
@@ -545,7 +546,7 @@ namespace KeeperSecurity.Vault
             };
             VaultShareExpirationExtensions.ApplyShareExpiration(options, sfut);
 
-            if (teamIsMember)
+            if (teamIsMember && !forceAdd)
             {
                 sfut.ManageUsers = options?.ManageUsers ?? existingTeam.ManageUsers;
                 sfut.ManageRecords = options?.ManageRecords ?? existingTeam.ManageRecords;
@@ -553,8 +554,8 @@ namespace KeeperSecurity.Vault
             }
             else
             {
-                sfut.ManageUsers = options?.ManageUsers ?? sharedFolder.DefaultManageUsers;
-                sfut.ManageRecords = options?.ManageRecords ?? sharedFolder.DefaultManageRecords;
+                sfut.ManageUsers = options?.ManageUsers ?? existingTeam?.ManageUsers ?? sharedFolder.DefaultManageUsers;
+                sfut.ManageRecords = options?.ManageRecords ?? existingTeam?.ManageRecords ?? sharedFolder.DefaultManageRecords;
 
                 byte[] encryptedSharedFolderKey = null;
                 var keyType = EncryptedKeyType.NoKey;
@@ -617,6 +618,13 @@ namespace KeeperSecurity.Vault
                 var failed = arr?.FirstOrDefault(x => !IsSharedFolderPutStatusOk(x.Status));
                 if (failed != null)
                 {
+                    if (!forceAdd && request.SharedFolderUpdateTeam.Count > 0 &&
+                        string.Equals(failed.Status, StaleMemberStatus, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await ShareSharedFolderToTeam(auth, sharedFolderUid, teamUid, options, forceAdd: true)
+                            .ConfigureAwait(false);
+                        return;
+                    }
                     var uid = failed.TeamUid.ToArray().Base64UrlEncode();
                     throw new VaultException(
                         $"Put Team \"{uid}\" to Shared Folder \"{displayName}\" error: {failed.Status}");
@@ -709,7 +717,7 @@ namespace KeeperSecurity.Vault
         }
 
         private static async Task ShareSharedFolderToUser(IAuthentication auth, string sharedFolderUid,
-            string userId, IUserShareOptions options)
+            string userId, IUserShareOptions options, bool forceAdd = false)
         {
             var sharedFolder = await GetSharedFoldersAsync(auth, sharedFolderUid).ConfigureAwait(false);
             if (!TryResolveSharedFolderKey(sharedFolder, auth, out var key))
@@ -724,9 +732,10 @@ namespace KeeperSecurity.Vault
                 ForceUpdate = true,
             };
 
-            var userIsMember = IsSharedFolderUserMember(sharedFolder, userId);
+            var existingUser = sharedFolder.Users?.FirstOrDefault(u => SharedFolderUserMatches(u, userId));
+            var userIsMember = existingUser != null;
 
-            if (HasNoShareOptionsChanges(options) && userIsMember)
+            if (HasNoShareOptionsChanges(options) && userIsMember && !forceAdd)
                 return;
 
             var sfUpdateUser = new SharedFolderUpdateUser
@@ -734,7 +743,7 @@ namespace KeeperSecurity.Vault
                 Username = userId,
             };
             VaultShareExpirationExtensions.ApplyShareExpiration(options, sfUpdateUser);
-            if (userIsMember)
+            if (userIsMember && !forceAdd)
             {
                 sfUpdateUser.ManageUsers = options?.ManageUsers == null
                     ? SetBooleanValue.BooleanNoChange
@@ -747,10 +756,10 @@ namespace KeeperSecurity.Vault
             else
             {
                 sfUpdateUser.ManageUsers = options?.ManageUsers == null
-                    ? (sharedFolder.DefaultManageUsers ? SetBooleanValue.BooleanTrue : SetBooleanValue.BooleanFalse)
+                    ? ((existingUser?.ManageUsers ?? sharedFolder.DefaultManageUsers) ? SetBooleanValue.BooleanTrue : SetBooleanValue.BooleanFalse)
                     : (options.ManageUsers.Value ? SetBooleanValue.BooleanTrue : SetBooleanValue.BooleanFalse);
                 sfUpdateUser.ManageRecords = options?.ManageRecords == null
-                    ? (sharedFolder.DefaultManageRecords ? SetBooleanValue.BooleanTrue : SetBooleanValue.BooleanFalse)
+                    ? ((existingUser?.ManageRecords ?? sharedFolder.DefaultManageRecords) ? SetBooleanValue.BooleanTrue : SetBooleanValue.BooleanFalse)
                     : (options.ManageRecords.Value ? SetBooleanValue.BooleanTrue : SetBooleanValue.BooleanFalse);
 
                 byte[] encryptedKey = null;
@@ -799,7 +808,16 @@ namespace KeeperSecurity.Vault
             {
                 var failed = arr?.FirstOrDefault(x => !IsSharedFolderPutStatusOk(x.Status));
                 if (failed != null)
+                {
+                    if (!forceAdd && request.SharedFolderUpdateUser.Count > 0 &&
+                        string.Equals(failed.Status, StaleMemberStatus, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await ShareSharedFolderToUser(auth, sharedFolderUid, userId, options, forceAdd: true)
+                            .ConfigureAwait(false);
+                        return;
+                    }
                     throw new VaultException($"Put \"{failed.Username}\" to Shared Folder \"{displayName}\" error: {failed.Status}");
+                }
             }
         }
 
