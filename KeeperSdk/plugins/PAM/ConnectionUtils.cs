@@ -66,7 +66,7 @@ namespace KeeperSecurity.Plugins.PAM
       }
 
       var auth = vault.Auth ?? throw new PamConnectionException("Authentication is required.");
-      var record = ResolveConnectionRecord(vault, options.Record.Trim());
+      var record = await ResolveConnectionRecordAsync(vault, options.Record.Trim());
       if (record == null)
       {
         throw new PamConnectionException($"Record \"{options.Record}\" not found.");
@@ -187,25 +187,16 @@ namespace KeeperSecurity.Plugins.PAM
                         || options.ConnectionsRecording != null
                         || options.TypescriptRecording != null
                         || options.RotateOnTermination != null;
-      var cloudKeyEventsOnly = isCloudResource && options.KeyEvents != null
-                               && !dagAffecting
-                               && options.Protocol == null
-                               && options.ConnectionsOverridePort == null
-                               && options.Scrollback == null;
-
       bool recordDirty;
       try
       {
-        recordDirty = !cloudKeyEventsOnly && PamVaultHelpers.EnsureTrafficEncryptionSeed(vault, record);
+        recordDirty = PamVaultHelpers.EnsureTrafficEncryptionSeed(vault, record);
         if (browserKeyEvents && options.KeyEvents != null)
         {
           recordDirty |= ApplyRemoteBrowserKeyEvents(vault, record, options.KeyEvents, isCloudResource);
         }
 
-        if (!cloudKeyEventsOnly)
-        {
-          recordDirty |= ApplyPamSettings(record, options, connectionsEnabled, browserKeyEvents);
-        }
+        recordDirty |= ApplyPamSettings(record, options, connectionsEnabled, browserKeyEvents);
       }
       catch (InvalidOperationException ex)
       {
@@ -217,7 +208,7 @@ namespace KeeperSecurity.Plugins.PAM
         await vault.UpdateRecord(record);
         result.RecordUpdated = true;
 
-        if (!cloudKeyEventsOnly && !record.FindTypedField("trafficEncryptionSeed", null, out _))
+        if (!record.FindTypedField("trafficEncryptionSeed", null, out _))
         {
           throw new PamConnectionException(
             $"Unable to add Seed to record {record.Uid}. Please make sure you have edit rights to the record.");
@@ -275,6 +266,7 @@ namespace KeeperSecurity.Plugins.PAM
           + $"Use: pam-connection edit {record.Uid} --configuration {configUid} --connections=on");
       }
 
+      // Connection graph flags use allowedSettings for cloud resources; RBI flags use the browser key.
       var allowedSettingsName = isRemoteBrowser
         ? "pamRemoteBrowserSettings"
         : "allowedSettings";
@@ -481,11 +473,12 @@ namespace KeeperSecurity.Plugins.PAM
       return null;
     }
 
-    private static TypedRecord ResolveConnectionRecord(VaultOnline vault, string identifier)
+    private static async Task<TypedRecord> ResolveConnectionRecordAsync(VaultOnline vault, string identifier)
     {
       try
       {
-        return PamVaultHelpers.ResolveRecord(vault, identifier, null);
+        // Resolve without a type filter so EnsureRecordType can distinguish an unsupported type from a missing record.
+        return await PamVaultHelpers.ResolveRecordForEditAsync(vault, identifier).ConfigureAwait(false);
       }
       catch (InvalidOperationException ex)
       {
