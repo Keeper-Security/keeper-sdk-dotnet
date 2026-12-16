@@ -432,8 +432,7 @@ function Script:Test-KeeperRunReportsPrivilege {
         $null -eq $Enterprise.loader -or $null -eq $Enterprise.loader.Auth) {
         return $false
     }
-    return [KeeperSecurity.Enterprise.RoleDataExtensions]::HasPrivilege(
-        $Enterprise.roleData, $Enterprise.enterpriseData, $Enterprise.loader.Auth.Username, 'RUN_REPORTS')
+    return Test-KeeperEnterpriseReportPrivilege -Enterprise $Enterprise -Privilege 'RUN_REPORTS'
 }
 
 function Script:Test-KeeperEnterpriseAddonEnabled {
@@ -603,7 +602,16 @@ function Get-KeeperSecurityAuditReport {
         return
     }
 
-    [Enterprise]$enterprise = getEnterprise
+    try {
+        [Enterprise]$enterprise = getEnterprise
+    }
+    catch {
+        if ($_.Exception.Message -match 'Not an Enterprise Administrator') {
+            $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message 'This command is restricted to Keeper Enterprise administrators.'))
+            return
+        }
+        throw
+    }
     if (-not (Test-KeeperRunReportsPrivilege -Enterprise $enterprise)) {
         $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message 'You do not have the required privilege to perform this operation.'))
         return

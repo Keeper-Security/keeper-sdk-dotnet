@@ -40,7 +40,7 @@ function Get-KeeperAuditAlertSettingsInternal {
         } catch {
             Write-Error "Failed to load audit event types (get_audit_event_dimensions): $($_.Exception.Message)" -ErrorAction Stop
         }
-        [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($dimRs, 'get_audit_event_dimensions')
+        Assert-KeeperApiResponse -Response $dimRs -Context 'get_audit_event_dimensions'
         $map = @{}
         if ($dimRs.Dimensions -and $dimRs.Dimensions.AuditEventTypes) {
             foreach ($et in $dimRs.Dimensions.AuditEventTypes) {
@@ -645,7 +645,7 @@ function Invoke-AuditAlertHistory {
     } catch {
         Write-Error "Failed to load alert history (get_audit_event_reports): $($_.Exception.Message)" -ErrorAction Stop
     }
-    [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($rs, 'get_audit_event_reports (alert history)')
+    Assert-KeeperApiResponse -Response $rs -Context 'get_audit_event_reports (alert history)'
     if (-not $rs.Events -or $rs.Events.Count -eq 0) {
         Write-Host 'No alert history events found.'
         return
@@ -996,9 +996,9 @@ function Get-KeeperAuditAlert {
     #>
     [CmdletBinding(DefaultParameterSetName = 'list')]
     param(
-        [Parameter(Mandatory, Position = 0)]
+        [Parameter(Position = 0)]
         [ValidateSet('list', 'view', 'history', 'delete', 'add', 'edit', 'reset-counts', 'enable', 'disable', 'recipient')]
-        [string] $Action,
+        [string] $Action = 'list',
 
         [Parameter()][string] $Target,
         [Parameter()][switch] $Reload,
@@ -1052,12 +1052,20 @@ function Get-KeeperAuditAlert {
             'recipient'    { Invoke-AuditAlertRecipient -Auth $auth -Settings $settings -EnterpriseData $edata -Target $Target -RecipientAction $RecipientAction -Recipient $Recipient -CallerParams $PSBoundParameters -Format $Format -Output $Output }
         }
     } catch {
-        $ex = $_.Exception
-        while ($null -ne $ex.InnerException) { $ex = $ex.InnerException }
-        if ($ex -is [KeeperSecurity.Authentication.KeeperApiException]) {
-            Write-Error "Keeper API [$($ex.Code)]: $($ex.Message)" -ErrorAction Stop
+        $apiError = $_.Exception
+        while ($apiError -and $apiError -isnot [KeeperSecurity.Authentication.KeeperApiException]) {
+            $apiError = $apiError.InnerException
         }
-        throw
+        $failureMessage = Get-KeeperReportFailureMessage -Exception $_.Exception
+        if ($apiError -is [KeeperSecurity.Authentication.KeeperApiException]) {
+            if ($apiError.Code -ine 'access_denied') {
+                Write-Error "Keeper API [$($apiError.Code)]: $($apiError.Message)" -ErrorAction Stop
+            }
+        } elseif ($failureMessage -notmatch '\[access_denied\]|required privilege to perform this operation') {
+            throw
+        }
+        $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message 'You do not have the required privilege to perform this operation.'))
+        return
     }
 }
 New-Alias -Name audit-alert -Value Get-KeeperAuditAlert

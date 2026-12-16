@@ -491,6 +491,33 @@ function ConvertTo-KeeperAuditCreatedFilter {
     return $filter
 }
 
+function Test-KeeperEnterpriseReportPrivilege {
+    param([Parameter(Mandatory = $true)]$Enterprise, [Parameter(Mandatory = $true)][string]$Privilege)
+
+    $data = $Enterprise.enterpriseData
+    $roles = $Enterprise.roleData
+    if (-not $data -or -not $roles -or -not $Enterprise.loader -or -not $Enterprise.loader.Auth) {
+        return $false
+    }
+    $username = [string]$Enterprise.loader.Auth.Username
+    $user = $null
+    if ([string]::IsNullOrWhiteSpace($username) -or
+        -not $data.TryGetUserByEmail($username, [ref]$user) -or -not $user) {
+        return $false
+    }
+    $roleIds = @($roles.GetRolesForUser($user.Id))
+    foreach ($managedNode in @($roles.GetManagedNodes())) {
+        if (-not $managedNode -or $roleIds -notcontains $managedNode.RoleId) { continue }
+        foreach ($grant in @($roles.GetPrivilegesForRoleAndNode($managedNode.RoleId, $managedNode.ManagedNodeId))) {
+            if ($grant -and [string]::Equals([string]$grant.PrivilegeType, $Privilege,
+                [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $true
+            }
+        }
+    }
+    return $false
+}
+
 function Assert-KeeperEnterpriseReportPrivilege {
     param([Parameter(Mandatory = $true)]$Enterprise, [Parameter(Mandatory = $true)][string]$Privilege,
         [Parameter()][switch]$RootNode)
@@ -512,7 +539,7 @@ function Assert-KeeperEnterpriseReportPrivilege {
     if (-not $data.TryGetUserByEmail($username, [ref]$user) -or -not $user) {
         throw $missingPrivilegeMessage
     }
-    if (-not [KeeperSecurity.Enterprise.RoleDataExtensions]::HasPrivilege($roles, $data, $username, $Privilege)) {
+    if (-not (Test-KeeperEnterpriseReportPrivilege -Enterprise $Enterprise -Privilege $Privilege)) {
         throw $missingPrivilegeMessage
     }
     if ($RootNode) {
