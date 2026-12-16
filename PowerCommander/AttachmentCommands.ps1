@@ -12,8 +12,20 @@ function Copy-KeeperFileAttachment {
     .Record
     Keeper Record
 
+	.Parameter Name
+	Attachment name or title. If several attachments share the name, all of them are downloaded;
+	use -FileUid to download exactly one.
+
+	.Parameter FileUid
+	Attachment ID. Downloads only that attachment (exact, case-sensitive match). Attachment IDs are
+	listed by Remove-KeeperFileAttachment when a name is not found, and are available as the Id property
+	of $vault.RecordAttachments($record).
+
 	.Parameter Path
 	Download folder path
+
+	.Example
+	Copy-KeeperFileAttachment -Record "My Record" -FileUid "<attachment-id>" C:\Downloads
 #>
 
     [CmdletBinding()]
@@ -22,11 +34,16 @@ function Copy-KeeperFileAttachment {
         [Parameter(ParameterSetName = 'folder')][Switch] $Recursive,
         [Parameter(ParameterSetName = 'record', Mandatory = $true)][string] $Record,
         [Parameter()][string] $Name,
+        [Parameter()][string] $FileUid,
         [Parameter(Position = 0)][string] $Path
     )
 
     Begin {
         [KeeperSecurity.Vault.VaultOnline]$vault = getVault
+        if ($Name -and $FileUid) {
+            Write-Error "Use either -Name or -FileUid, not both." -ErrorAction Stop
+        }
+        $fileUidFound = $false
 
         if (-not $Path) {
             $Path = '.'
@@ -84,7 +101,13 @@ function Copy-KeeperFileAttachment {
                 continue
             }
             foreach ($atta in $vault.RecordAttachments($keeperRecord)) {
-                if ($Name) {
+                if ($FileUid) {
+                    if ($atta.Id -cne $FileUid) {
+                        continue
+                    }
+                    $fileUidFound = $true
+                }
+                elseif ($Name) {
                     if (-not (($atta.Name, $atta.Title) -contains $Name)) {
                         continue
                     }
@@ -134,6 +157,9 @@ function Copy-KeeperFileAttachment {
                 }
             }
         }
+        if ($FileUid -and -not $fileUidFound) {
+            Write-Error "Attachment with ID `"$FileUid`" was not found" -ErrorAction Stop
+        }
     }
 }
 New-Alias -Name kda -Value Copy-KeeperFileAttachment
@@ -151,7 +177,11 @@ function Copy-KeeperFileAttachmentToStream {
     Keeper record UID or title.
 
     .Parameter Name
-    Attachment file name or ID. Omit if the record has only one attachment.
+    Attachment file name, title or ID. Omit if the record has only one attachment.
+    If several attachments share the name, the command stops and lists their IDs; pass -FileUid.
+
+    .Parameter FileUid
+    Attachment ID. Selects exactly one attachment, even when names are duplicated.
 
     .Parameter Path
     File path to save the attachment. Creates the directory if needed.
@@ -176,6 +206,7 @@ function Copy-KeeperFileAttachmentToStream {
     Param (
         [Parameter(Mandatory = $true)][string] $Record,
         [Parameter()][string] $Name,
+        [Parameter()][string] $FileUid,
         [Parameter(ParameterSetName = 'Path', Mandatory = $true, Position = 0)][string] $Path,
         [Parameter(ParameterSetName = 'Stream', Mandatory = $true)][System.IO.Stream] $Stream
     )
@@ -198,11 +229,27 @@ function Copy-KeeperFileAttachmentToStream {
     }
 
     [KeeperSecurity.Vault.IAttachment]$atta = $null
-    if ($Name) {
-        $atta = $attachments | Where-Object { $_.Name -eq $Name -or $_.Title -eq $Name -or $_.Id -eq $Name } | Select-Object -First 1
+    if ($Name -and $FileUid) {
+        Write-Error "Use either -Name or -FileUid, not both." -ErrorAction Stop
+    }
+    if ($FileUid) {
+        $atta = $attachments | Where-Object { $_.Id -ceq $FileUid } | Select-Object -First 1
         if (-not $atta) {
+            Write-Error "Attachment with ID `"$FileUid`" not found on record" -ErrorAction Stop
+        }
+    } elseif ($Name) {
+        $found = @($attachments | Where-Object { $_.Id -ceq $Name })
+        if ($found.Count -eq 0) {
+            $found = @($attachments | Where-Object { $_.Name -eq $Name -or $_.Title -eq $Name -or $_.Id -eq $Name })
+        }
+        if ($found.Count -eq 0) {
             Write-Error "Attachment `"$Name`" not found on record" -ErrorAction Stop
         }
+        if ($found.Count -gt 1) {
+            $ids = ($found | ForEach-Object { $_.Id }) -join ', '
+            Write-Error "Multiple attachments match `"$Name`" (IDs: $ids). Use -FileUid." -ErrorAction Stop
+        }
+        $atta = $found[0]
     } else {
         $atta = $attachments[0]
     }
@@ -239,12 +286,17 @@ function Copy-FileToKeeperRecord {
 
     .Filename
     File path
+
+    .Parameter FileUid
+    Optional. ID of an existing attachment to replace. The new file is uploaded first and the old attachment
+    is removed only after the upload succeeds (the replacement gets a new attachment ID).
     #>
 
     [CmdletBinding()]
     Param (
         [Parameter(Mandatory = $true)][string] $Record,
-        [Parameter(Position = 0, Mandatory = $true)][string] $Filename
+        [Parameter(Position = 0, Mandatory = $true)][string] $Filename,
+        [Parameter()][string] $FileUid
     )
 
     [KeeperSecurity.Vault.VaultOnline]$vault = getVault
@@ -261,11 +313,25 @@ function Copy-FileToKeeperRecord {
     $keeperRecord = @($keeperRecord)[0]
 
     $path = Resolve-Path $Filename -ErrorAction Stop
+    if ($FileUid) {
+        $oldAttachment = @($vault.RecordAttachments($keeperRecord)) | Where-Object { $_.Id -ceq $FileUid } | Select-Object -First 1
+        if (-not $oldAttachment) {
+            Write-Error "Attachment with ID `"$FileUid`" not found on record `"$($keeperRecord.Title)`"" -ErrorAction Stop
+        }
+    }
     $uploadTask  = New-Object -TypeName KeeperSecurity.Vault.FileAttachmentUploadTask -ArgumentList $path.Path, $null
     try {
         # Classic and Keeper Drive (NSF) records have separate UploadAttachment overloads; PowerShell picks by type.
         $vault.UploadAttachment($keeperRecord, $uploadTask).GetAwaiter().GetResult() | Out-Null
         Write-Host "Uploaded '$([System.IO.Path]::GetFileName($path.Path))' to record '$($keeperRecord.Title)'" -ForegroundColor Green
+        if ($FileUid) {
+            if ($vault.DeleteAttachment($keeperRecord, $FileUid).GetAwaiter().GetResult()) {
+                Write-Host "Replaced attachment (ID: $FileUid)" -ForegroundColor Green
+            }
+            else {
+                Write-Warning "The new file was uploaded, but the old attachment (ID: $FileUid) could not be removed."
+            }
+        }
     }
     catch {
         Write-Error "Failed to upload '$([System.IO.Path]::GetFileName($path.Path))' to record '$($keeperRecord.Title)': $($_.Exception.Message)" -ErrorAction Stop
@@ -285,6 +351,10 @@ function Remove-KeeperFileAttachment {
 
     .Parameter FileName
     Attachment filename(s) to delete. Can be used multiple times to delete multiple filenames.
+    A name deletes every attachment with that name or title; use -FileUid to delete exactly one.
+
+    .Parameter FileUid
+    Attachment ID(s) to delete (exact, case-sensitive match). Unambiguous when file names are duplicated.
 
     .Example
     Remove-KeeperFileAttachment -Record "My Record" -FileName "document.pdf"
@@ -294,16 +364,22 @@ function Remove-KeeperFileAttachment {
 
     .Example
     Remove-KeeperFileAttachment -Record "record-uid" -FileName "attachment-id"
+
+    .Example
+    Remove-KeeperFileAttachment -Record "My Record" -FileUid "attachment-id"
     #>
 
-    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High', DefaultParameterSetName = 'ByName')]
     Param (
         [Parameter(Mandatory = $true)]
         [string] $Record,
         
-        [Parameter(Mandatory = $true)]
+        [Parameter(ParameterSetName = 'ByName', Mandatory = $true)]
         [Alias('f')]
-        [string[]] $FileName
+        [string[]] $FileName,
+
+        [Parameter(ParameterSetName = 'ById', Mandatory = $true)]
+        [string[]] $FileUid
     )
 
     Begin {
@@ -332,13 +408,22 @@ function Remove-KeeperFileAttachment {
         $allAttachmentsToDelete = @()
         $notFoundFiles = @()
 
-        foreach ($file in $FileName) {
-            $matchingAttachments = $attachments | Where-Object {
-                ($_.Id -eq $file) -or
-                ($_.Title -eq $file) -or
-                ($_.Name -eq $file) -or
-                ($_.Title -and ($_.Title.ToLower().Trim() -eq $file.ToLower().Trim())) -or
-                ($_.Name -and ($_.Name.ToLower().Trim() -eq $file.ToLower().Trim()))
+        $byId = $PSCmdlet.ParameterSetName -eq 'ById'
+        foreach ($file in $(if ($byId) { $FileUid } else { $FileName })) {
+            if ($byId) {
+                $matchingAttachments = @($attachments | Where-Object { $_.Id -ceq $file })
+            }
+            else {
+                $matchingAttachments = @($attachments | Where-Object {
+                    ($_.Id -eq $file) -or
+                    ($_.Title -eq $file) -or
+                    ($_.Name -eq $file) -or
+                    ($_.Title -and ($_.Title.ToLower().Trim() -eq $file.ToLower().Trim())) -or
+                    ($_.Name -and ($_.Name.ToLower().Trim() -eq $file.ToLower().Trim()))
+                })
+                if ($matchingAttachments.Count -gt 1) {
+                    Write-Warning "$($matchingAttachments.Count) attachments match '$file' (IDs: $(($matchingAttachments | ForEach-Object { $_.Id }) -join ', ')). Use -FileUid to remove only one."
+                }
             }
 
             if (-not $matchingAttachments) {
