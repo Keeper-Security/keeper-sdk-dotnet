@@ -294,6 +294,27 @@ namespace KeeperSecurity.Enterprise
     }
 
     /// <summary>
+    /// Looks up privileges assigned through enterprise roles.
+    /// </summary>
+    public static class RoleDataExtensions
+    {
+        public static bool HasPrivilege(this IRoleData roles, IEnterpriseData data, string username, string privilege)
+        {
+            if (roles == null || data == null || string.IsNullOrWhiteSpace(username) ||
+                string.IsNullOrWhiteSpace(privilege) || !data.TryGetUserByEmail(username, out var user) || user == null)
+                return false;
+
+            var roleIds = new HashSet<long>(roles.GetRolesForUser(user.Id) ?? Enumerable.Empty<long>());
+            return (roles.GetManagedNodes() ?? Enumerable.Empty<ManagedNode>())
+                .Where(node => node != null && roleIds.Contains(node.RoleId))
+                .SelectMany(node => roles.GetPrivilegesForRoleAndNode(node.RoleId, node.ManagedNodeId)
+                    ?? Enumerable.Empty<RolePrivilege>())
+                .Any(grant => grant != null && string.Equals(grant.PrivilegeType, privilege,
+                    StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    /// <summary>
     /// Represents Role enterprise data.
     /// </summary>
     public partial class RoleData : EnterpriseDataPlugin, IRoleData

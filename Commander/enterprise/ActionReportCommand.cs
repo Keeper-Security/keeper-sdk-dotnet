@@ -11,12 +11,12 @@ namespace Commander.Enterprise
     [Verb("action-report", HelpText = "Run an action based on user activity report")]
     internal class ActionReportCommandOptions
     {
-        [Option('t', "target", Required = false, Default = "no-logon",
-            HelpText = "Target user status: no-logon, no-update, locked, invited, no-recovery")]
+        [Option('t', "target", Required = false, Default = "all",
+            HelpText = "Target user status: all, no-logon, no-update, locked, invited, no-recovery")]
         public string TargetStatus { get; set; }
 
         [Option('d', "days-since", Required = false,
-            HelpText = "Number of days since event of interest (default: 30 for most, 90 for locked)")]
+            HelpText = "Number of days since event of interest (default: 0 for all, 30 for most, 90 for locked)")]
         public int? DaysSince { get; set; }
 
         [Option("node", Required = false,
@@ -61,7 +61,7 @@ namespace Commander.Enterprise
             if (!TryParseTargetStatus(options.TargetStatus, out var targetStatus))
             {
                 Console.WriteLine($"Invalid target status: {options.TargetStatus}");
-                Console.WriteLine("Valid values: no-logon, no-update, locked, invited, no-recovery");
+                Console.WriteLine("Valid values: all, no-logon, no-update, locked, invited, no-recovery");
                 return;
             }
 
@@ -118,7 +118,12 @@ namespace Commander.Enterprise
                 return;
             }
 
-            var daysSince = options.DaysSince ?? (targetStatus == ActionReportTargetStatus.Locked ? 90 : 30);
+            var daysSince = options.DaysSince ?? (targetStatus switch
+            {
+                ActionReportTargetStatus.Locked => 90,
+                ActionReportTargetStatus.All => 0,
+                _ => 30
+            });
 
             Console.WriteLine();
             Console.WriteLine("Admin Action Taken:");
@@ -175,11 +180,14 @@ namespace Commander.Enterprise
 
         private static bool TryParseTargetStatus(string value, out ActionReportTargetStatus status)
         {
-            status = ActionReportTargetStatus.NoLogon;
+            status = ActionReportTargetStatus.All;
             if (string.IsNullOrEmpty(value)) return true;
 
             switch (value.ToLowerInvariant().Replace("_", "-"))
             {
+                case "all":
+                    status = ActionReportTargetStatus.All;
+                    return true;
                 case "no-logon":
                 case "nologon":
                     status = ActionReportTargetStatus.NoLogon;
@@ -302,6 +310,9 @@ This command generates a report of users based on their activity (or lack thereo
 and can optionally apply administrative actions to those users.
 
 Target Statuses (--target, -t):
+  all           All active, locked, and invited users
+                Allowed actions: none
+
   no-logon      Users who haven't logged in within the specified period
                 Allowed actions: none, lock
 
@@ -318,8 +329,8 @@ Target Statuses (--target, -t):
                 Allowed actions: none
 
 Options:
-  --target, -t <status>     Target user status (default: no-logon)
-  --days-since, -d <days>   Number of days since event (default: 30, or 90 for locked)
+  --target, -t <status>     Target user status (default: all)
+  --days-since, -d <days>   Number of days since event (default: 0 for all, 30 otherwise, 90 for locked)
   --node <name|id>          Filter users by node (includes child nodes)
   --apply-action, -a <act>  Admin action: none, lock, delete, transfer
   --target-user <email>     Target user for transfer action
@@ -328,7 +339,7 @@ Options:
   --columns <cols>          Columns to display: email, name, status, node
 
 Examples:
-  action-report                               Users who haven't logged in (30 days)
+  action-report                               All active, locked, and invited users
   action-report --target=no-logon --days-since=60
                                               Users inactive for 60 days
   action-report --target=locked --apply-action=delete --dry-run

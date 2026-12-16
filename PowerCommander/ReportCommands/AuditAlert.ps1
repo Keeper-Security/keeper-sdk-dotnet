@@ -12,26 +12,6 @@ function Clear-KeeperAuditAlertCache {
     $script:AuditAlertLastEnterpriseHint = $null
 }
 
-function Assert-KeeperApiResponse {
-    <#
-    .SYNOPSIS
-    Fail if a Keeper API response indicates an error.
-    #>
-    param(
-        $Response,
-        [Parameter(Mandatory)][string] $Context
-    )
-    if ($null -eq $Response) {
-        Write-Error "Keeper API returned no response ($Context)." -ErrorAction Stop
-    }
-    if ($Response.IsSuccess) { return }
-    $code = $Response.resultCode
-    if ([string]::IsNullOrEmpty($code)) { $code = '(unknown)' }
-    $msg = $Response.message
-    if ([string]::IsNullOrEmpty($msg)) { $msg = $code }
-    Write-Error "Keeper API error ($Context): [$code] $msg" -ErrorAction Stop
-}
-
 function Stop-KeeperAuditAlert {
     <#
     .SYNOPSIS
@@ -1016,9 +996,9 @@ function Get-KeeperAuditAlert {
     #>
     [CmdletBinding(DefaultParameterSetName = 'list')]
     param(
-        [Parameter(Mandatory, Position = 0)]
+        [Parameter(Position = 0)]
         [ValidateSet('list', 'view', 'history', 'delete', 'add', 'edit', 'reset-counts', 'enable', 'disable', 'recipient')]
-        [string] $Action,
+        [string] $Action = 'list',
 
         [Parameter()][string] $Target,
         [Parameter()][switch] $Reload,
@@ -1072,12 +1052,20 @@ function Get-KeeperAuditAlert {
             'recipient'    { Invoke-AuditAlertRecipient -Auth $auth -Settings $settings -EnterpriseData $edata -Target $Target -RecipientAction $RecipientAction -Recipient $Recipient -CallerParams $PSBoundParameters -Format $Format -Output $Output }
         }
     } catch {
-        $ex = $_.Exception
-        while ($null -ne $ex.InnerException) { $ex = $ex.InnerException }
-        if ($ex -is [KeeperSecurity.Authentication.KeeperApiException]) {
-            Write-Error "Keeper API [$($ex.Code)]: $($ex.Message)" -ErrorAction Stop
+        $apiError = $_.Exception
+        while ($apiError -and $apiError -isnot [KeeperSecurity.Authentication.KeeperApiException]) {
+            $apiError = $apiError.InnerException
         }
-        throw
+        $failureMessage = Get-KeeperReportFailureMessage -Exception $_.Exception
+        if ($apiError -is [KeeperSecurity.Authentication.KeeperApiException]) {
+            if ($apiError.Code -ine 'access_denied') {
+                Write-Error "Keeper API [$($apiError.Code)]: $($apiError.Message)" -ErrorAction Stop
+            }
+        } elseif ($failureMessage -notmatch '\[access_denied\]|required privilege to perform this operation') {
+            throw
+        }
+        $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message 'You do not have the required privilege to perform this operation.'))
+        return
     }
 }
 New-Alias -Name audit-alert -Value Get-KeeperAuditAlert

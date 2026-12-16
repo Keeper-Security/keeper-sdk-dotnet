@@ -846,7 +846,7 @@ Examples:
 
         private static void ValidateBreachWatchReporting(IEnterpriseContext context)
         {
-            if (!UserHasRunReportsPrivilege(context))
+            if (!context.HasEnterprisePrivilege("RUN_REPORTS"))
             {
                 throw new Exception(
                     "You do not have the required privilege to run a BreachWatch report");
@@ -857,30 +857,6 @@ Examples:
                 throw new Exception(
                     "BreachWatch is not enabled for this enterprise.");
             }
-        }
-
-        private static bool UserHasRunReportsPrivilege(IEnterpriseContext context)
-        {
-            if (context is McEnterpriseContext)
-                return true;
-
-            if (context.EnterpriseData == null)
-                return false;
-
-            var username = context.Enterprise.Auth.Username;
-            if (!context.EnterpriseData.TryGetUserByEmail(username, out var currentUser))
-                return false;
-
-            if (context.RoleManagement == null)
-                return false;
-
-            var userRoleIds = context.RoleManagement.GetRolesForUser(currentUser.Id).ToHashSet();
-            return context.RoleManagement.GetManagedNodes()
-                .Where(mn => userRoleIds.Contains(mn.RoleId))
-                .SelectMany(mn => context.RoleManagement
-                    .GetPrivilegesForRoleAndNode(mn.RoleId, mn.ManagedNodeId))
-                .Any(rp => string.Equals(rp.PrivilegeType, "RUN_REPORTS",
-                    StringComparison.OrdinalIgnoreCase));
         }
 
         private static bool IsAddonEnabled(IEnterpriseContext context, string addonName)
