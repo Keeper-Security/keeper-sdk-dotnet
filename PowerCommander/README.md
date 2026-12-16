@@ -98,6 +98,8 @@ Add-KeeperRecord -Uid <record-uid> "f.keyValuePairs.Overrides=PORT=8443"
 `.properties`, `.json`, `.yaml`, `.yml` or `.toml` (YAML/TOML need `YamlDotNet.dll` / `Tomlyn.dll` in the module folder).
 Password-like keys (`API_KEY`, `password`, `token`...) are stored as masked password fields unless `-NoAutoMask` is used.
 
+An empty value clears: `-KeyValuePair ""` clears the unnamed group, `f.keyValuePairs.NAME=` removes group `NAME`. An empty `-KeyValueFile` value is ignored.
+
 `Add-KeeperNSFRecord` / `Edit-KeeperNSFRecord` accept the same `-KeyValuePair`, `-KeyValueFile`, `-NoAutoMask` options and `f.keyValuePairs.NAME=...` specs;
 when editing, groups that are not mentioned are preserved. `Get-KeeperRecord` / `Get-KeeperNSFRecord` mask password-like pair values unless `-Unmask` is used.
 
