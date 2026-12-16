@@ -584,6 +584,50 @@ function ConvertFrom-KdNsfFieldJson {
     }
 }
 
+# Parses a stored keyValuePairs value ('{...}' group or '[...]' list); returns $null when it is not valid JSON.
+function ConvertFrom-KdNsfKeyValuePairsJson {
+    Param([string]$RawValue)
+
+    if ([string]::IsNullOrWhiteSpace($RawValue)) { return $null }
+    $trimmed = $RawValue.Trim()
+    if (-not ($trimmed.StartsWith('{') -or $trimmed.StartsWith('['))) { return $null }
+    try {
+        $parsed = $trimmed | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch { return $null }
+    if ($trimmed.StartsWith('[')) { return , @($parsed) }
+    return $parsed
+}
+
+# Masks values of password-like keys inside a parsed keyValuePairs group / pair / list.
+function Hide-KdNsfKeyValuePairs {
+    Param($Value)
+
+    if ($Value -is [System.Management.Automation.PSCustomObject]) {
+        $names = @($Value.PSObject.Properties.Name)
+        $isPair = ($names -contains 'key') -and ($names -contains 'value')
+        $pairKey = if ($isPair) { [string]$Value.key } else { $null }
+        $result = [ordered]@{}
+        foreach ($property in $Value.PSObject.Properties) {
+            if ($isPair -and $property.Name -ceq 'value' -and [KeeperSecurity.Vault.KeyValuePairsUtils]::IsPasswordKey($pairKey)) {
+                $result[$property.Name] = [KeeperSecurity.Vault.RecordSecurity]::Mask([string]$property.Value, $false)
+            }
+            elseif (-not $isPair -and [KeeperSecurity.Vault.KeyValuePairsUtils]::IsPasswordKey($property.Name)) {
+                $result[$property.Name] = [KeeperSecurity.Vault.RecordSecurity]::Mask([string]$property.Value, $false)
+            }
+            else {
+                $result[$property.Name] = Hide-KdNsfKeyValuePairs -Value $property.Value
+            }
+        }
+        return $result
+    }
+    if ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) {
+        $items = foreach ($item in $Value) { Hide-KdNsfKeyValuePairs -Value $item }
+        return , @($items)
+    }
+    return $Value
+}
+
 function Get-KdNsfJsonProperty {
     Param($Object, [string]$Name)
 
@@ -725,6 +769,16 @@ function Format-KdNsfFieldDisplayValue {
 
     if ($null -eq $RawValue) { return $null }
     if ($RawValue -is [string] -and [string]::IsNullOrWhiteSpace($RawValue)) { return $null }
+
+    if ($FieldType -ieq 'keyValuePairs') {
+        $pairs = ConvertFrom-KdNsfKeyValuePairsJson -RawValue ([string]$RawValue)
+        if ($null -eq $pairs) {
+            if ($Unmask) { return [string]$RawValue }
+            return [KeeperSecurity.Vault.RecordSecurity]::MaskedValue
+        }
+        if (-not $Unmask) { $pairs = Hide-KdNsfKeyValuePairs -Value $pairs }
+        return (ConvertTo-Json -InputObject $pairs -Depth 20 -Compress)
+    }
 
     if ([KeeperSecurity.Vault.RecordSecurity]::IsSensitive($FieldType, $FieldLabel) -and -not $Unmask) {
         return [KeeperSecurity.Vault.RecordSecurity]::MaskedValue
@@ -1343,6 +1397,17 @@ function Build-KdRecordFieldsJson {
             foreach ($v in $f.Value) {
                 if ($null -eq $v) {
                     $values.Add($null) | Out-Null
+                    continue
+                }
+
+                if ($f.Type -ieq 'keyValuePairs') {
+                    $pairs = ConvertFrom-KdNsfKeyValuePairsJson -RawValue ([string]$v)
+                    if ($null -ne $pairs) {
+                        $values.Add($(if ($Unmask) { $pairs } else { Hide-KdNsfKeyValuePairs -Value $pairs })) | Out-Null
+                    }
+                    else {
+                        $values.Add($(if ($Unmask) { $v } else { [KeeperSecurity.Vault.RecordSecurity]::MaskedValue })) | Out-Null
+                    }
                     continue
                 }
 
