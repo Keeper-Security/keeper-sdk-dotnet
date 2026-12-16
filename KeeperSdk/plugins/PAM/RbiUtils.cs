@@ -76,7 +76,7 @@ namespace KeeperSecurity.Plugins.PAM
       }
 
       var auth = vault.Auth ?? throw new PamRbiException("Authentication is required.");
-      var record = ResolveRbiRecord(vault, options.Record.Trim());
+      var record = await ResolveRbiRecordAsync(vault, options.Record.Trim());
       if (record == null)
       {
         throw new PamRbiException($"Record \"{options.Record}\" not found.");
@@ -86,6 +86,7 @@ namespace KeeperSecurity.Plugins.PAM
         PamRecordTypes.RemoteBrowserIsolation);
 
       var result = new PamRbiEditResult { RecordUid = record.Uid };
+      var isCloudResource = string.Equals(record.TypeName, "pamCloudResource", StringComparison.Ordinal);
 
       bool dirty;
       TypedField<FieldPamRemoteBrowserSettings> settingsField;
@@ -93,7 +94,8 @@ namespace KeeperSecurity.Plugins.PAM
       try
       {
         dirty = PamVaultHelpers.EnsureTrafficEncryptionSeed(vault, record);
-        dirty |= PamVaultHelpers.EnsureRemoteBrowserSettings(vault, record, out settingsField, out connection);
+        dirty |= PamVaultHelpers.EnsureRemoteBrowserSettings(
+          vault, record, out settingsField, out connection, ensureProtocol: !isCloudResource);
       }
       catch (InvalidOperationException ex)
       {
@@ -318,11 +320,11 @@ namespace KeeperSecurity.Plugins.PAM
       return values.Any(v => v != null);
     }
 
-    private static TypedRecord ResolveRbiRecord(VaultOnline vault, string identifier)
+    private static async Task<TypedRecord> ResolveRbiRecordAsync(VaultOnline vault, string identifier)
     {
       try
       {
-        return PamVaultHelpers.ResolveRecord(vault, identifier, null);
+        return await PamVaultHelpers.ResolveRecordForEditAsync(vault, identifier).ConfigureAwait(false);
       }
       catch (InvalidOperationException ex)
       {
