@@ -265,7 +265,7 @@ function Script:Get-KeeperNSFFieldSpecsWithPairs {
 
     $specs = [System.Collections.Generic.List[string]]::new()
     foreach ($f in @($FieldSpecs)) { if ($null -ne $f) { $specs.Add($f) } }
-    foreach ($text in @($KeyValuePair)) { if ($text) { $specs.Add("keyValuePairs=$text") } }
+    foreach ($text in @($KeyValuePair)) { if ($null -ne $text) { $specs.Add("keyValuePairs=$text") } }
     foreach ($file in @($KeyValueFile)) {
         if (-not $file) { continue }
         $spec = ConvertTo-KeeperKeyValueFileSpec $file

@@ -2232,7 +2232,7 @@ function Add-KeeperRecord {
             }
         }
         foreach ($text in @($KeyValuePair)) {
-            if ($text) { $pairSpecs.Add(@{ Key = 'keyValuePairs'; Value = $text }) }
+            if ($null -ne $text) { $pairSpecs.Add(@{ Key = 'keyValuePairs'; Value = $text }) }
         }
         foreach ($file in @($KeyValueFile)) {
             if ($file) { $pairSpecs.Add((ConvertTo-KeeperKeyValueFileSpec $file)) }
