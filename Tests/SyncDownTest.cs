@@ -29,6 +29,21 @@ public class SyncDownTest
         Assert.Equal(1, vault.TeamCount);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TestSharedFolderRecordAddRequiresManageRecords(bool typed)
+    {
+        var vault = await GetVault(canManageRecords: false);
+        KeeperRecord record = typed ? new TypedRecord("login") : new PasswordRecord();
+
+        var error = await Assert.ThrowsAsync<VaultException>(() =>
+            vault.CreateRecord(record, VaultEnvironment.SharedFolder1Uid));
+
+        Assert.Contains("permission to add records", error.Message);
+        Assert.Null(record.Uid);
+    }
+
     [Fact]
     public async Task TestRemoveOwnerRecords()
     {
@@ -175,6 +190,7 @@ public class SyncDownTest
         var auth = new Mock<IAuthentication>();
         auth.Setup(x => x.AuthContext).Returns(context.Object);
         auth.Setup(x => x.Endpoint).Returns(endpoint.Object);
+        auth.Setup(x => x.Username).Returns(_vaultEnv.User);
 
         auth.Setup(x => x.ExecuteAuthRest("vault/sync_down", It.IsAny<VaultProto.SyncDownRequest>(), typeof(VaultProto.SyncDownRequest), It.IsAny<int>()))
             .Returns<string, VaultProto.SyncDownRequest, Type, int>((endpoint, rq, _, __) =>
@@ -185,7 +201,7 @@ public class SyncDownTest
         return auth.Object;
     }
 
-    private async Task<VaultOnline> GetVault()
+    private async Task<VaultOnline> GetVault(bool canManageRecords = true)
     {
         var auth = GetConnectedAuthContext();
         var authMock = Mock.Get(auth);
@@ -193,7 +209,13 @@ public class SyncDownTest
         authMock.Setup(x => x.ExecuteAuthRest("vault/sync_down", It.IsAny<VaultProto.SyncDownRequest>(), typeof(VaultProto.SyncDownResponse), It.IsAny<int>()))
             .Returns<string, VaultProto.SyncDownRequest, Type, int>((endpoint, rq, rst, apiVersion) =>
             {
-                return Task.FromResult((IMessage) _vaultEnv.GetSyncDownResponse());
+                var response = _vaultEnv.GetSyncDownResponse();
+                if (!canManageRecords)
+                {
+                    foreach (var permission in response.SharedFolderUsers) permission.ManageRecords = false;
+                    foreach (var permission in response.SharedFolderTeams) permission.ManageRecords = false;
+                }
+                return Task.FromResult((IMessage) response);
             });
 
         authMock
