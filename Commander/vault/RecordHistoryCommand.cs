@@ -26,17 +26,17 @@ namespace Commander
                 return;
             }
 
-            var recordUid = FindRecordUid(context, options.Record);
-            if (string.IsNullOrEmpty(recordUid))
-            {
-                Console.WriteLine($"Error: Record not found: {options.Record}");
-                return;
-            }
-
             var action = string.IsNullOrEmpty(options.Action) ? "list" : options.Action.ToLower();
 
             try
             {
+                var recordUid = FindRecordUid(context, options.Record);
+                if (string.IsNullOrEmpty(recordUid))
+                {
+                    Console.WriteLine($"Error: Record not found: {options.Record}");
+                    return;
+                }
+
                 switch (action)
                 {
                     case "list":
@@ -77,9 +77,14 @@ namespace Commander
             {
                 return recordName;
             }
+            if (context.Vault.TryGetKeeperNSFRecord(recordName, out _))
+            {
+                return recordName;
+            }
 
             // Search once, prioritizing exact matches
-            var allMatches = context.Vault.KeeperRecords
+            var allMatches = context.Vault.KeeperRecords.Select(r => (r.Title, r.Uid))
+                .Concat(context.Vault.KeeperNSFRecordEntries.Select(r => (r.Title, Uid: r.RecordUid)))
                 .Where(r => r.Title?.IndexOf(recordName, StringComparison.OrdinalIgnoreCase) >= 0)
                 .ToList();
 
@@ -92,12 +97,14 @@ namespace Commander
 
             if (exactMatches.Count > 1)
             {
-                Console.WriteLine($"Error: Multiple records found with title '{recordName}'. Please use UID.");
-                return null;
+                throw new InvalidOperationException($"Multiple records found with title '{recordName}'. Please use UID.");
             }
 
             if (allMatches.Count == 1)
                 return allMatches[0].Uid;
+
+            if (allMatches.Count > 1)
+                throw new InvalidOperationException($"Multiple records found matching '{recordName}'. Please use UID.");
 
             return null;
         }
@@ -523,6 +530,18 @@ namespace Commander
             }
 
             var revToRestore = history[arrayIndex];
+            if (context.Vault.TryGetKeeperNSFRecord(recordUid, out _))
+            {
+                if (revToRestore.KeeperRecord is not TypedRecord nsfRevision)
+                {
+                    Console.WriteLine("Error: NSF history revision is not a typed record");
+                    return;
+                }
+                await context.Vault.UpdateRecord(nsfRevision);
+                await context.Vault.SyncDown();
+                Console.WriteLine($"Record \"{nsfRevision.Title}\" revision V.{revision.Value} has been restored");
+                return;
+            }
             var recordBytes = recordUid.Base64UrlDecode();
 
             var request = new Records.RecordsRevertRequest();

@@ -224,6 +224,7 @@ namespace Commander
                     Description = "Display record history",
                     Action = context.RecordHistoryCommand
                 });
+            cli.Aliases.Add("nsf-record-history", "record-history");
 
             cli.Commands.Add("record-type-info",
                 new ParseableCommand<RecordTypeInfoOptions>

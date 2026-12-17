@@ -2868,11 +2868,15 @@ function Get-KeeperRecordHistory {
         if ($Record -is [string]) {
             $uid = $Record
             
-            [KeeperSecurity.Vault.KeeperRecord]$rec = $null
-            if (-not $vault.TryGetKeeperRecord($uid, [ref]$rec)) {
-                $recordMatches = @($vault.KeeperRecords | Where-Object { $_.Title -ieq $Record })
+            [KeeperSecurity.Vault.KeeperRecord]$classicRecord = $null
+            [KeeperSecurity.Vault.KeeperNSFRecord]$nsfRecord = $null
+            if (-not $vault.TryGetKeeperRecord($uid, [ref]$classicRecord) -and
+                -not $vault.TryGetKeeperNSFRecord($uid, [ref]$nsfRecord)) {
+                $recordMatches = @($vault.KeeperRecords | Where-Object { $_.Title -ieq $Record }) +
+                    @($vault.KeeperNSFRecordEntries | Where-Object { $_.Title -ieq $Record })
                 if ($recordMatches.Count -eq 0) {
-                    $recordMatches = @($vault.KeeperRecords | Where-Object { $_.Title -like "*$Record*" })
+                    $recordMatches = @($vault.KeeperRecords | Where-Object { $_.Title -like "*$Record*" }) +
+                        @($vault.KeeperNSFRecordEntries | Where-Object { $_.Title -like "*$Record*" })
                 }
                 
                 if ($recordMatches.Count -eq 0) {
@@ -2884,15 +2888,23 @@ function Get-KeeperRecordHistory {
                     Write-Host ("{0,-30} {1}" -f "Title", "UID") -ForegroundColor Cyan
                     Write-Host ("{0,-30} {1}" -f "-----", "---") -ForegroundColor Gray
                     foreach ($m in $recordMatches) {
-                        Write-Host ("{0,-30} {1}" -f $m.Title, $m.Uid)
+                        $matchUid = if ($m -is [KeeperSecurity.Vault.KeeperNSFRecord]) { $m.RecordUid } else { $m.Uid }
+                        Write-Host ("{0,-30} {1}" -f $m.Title, $matchUid)
                     }
                     return
                 }
-                $uid = $recordMatches[0].Uid
+                $uid = if ($recordMatches[0] -is [KeeperSecurity.Vault.KeeperNSFRecord]) {
+                    $recordMatches[0].RecordUid
+                } else {
+                    $recordMatches[0].Uid
+                }
             }
         }
         elseif ($null -ne $Record.Uid) {
             $uid = $Record.Uid
+        }
+        elseif ($null -ne $Record.RecordUid) {
+            $uid = $Record.RecordUid
         }
         else {
             Write-Error "Invalid record parameter. Provide a UID, title, or record object."
@@ -3160,6 +3172,22 @@ function Get-KeeperRecordHistory {
                     "Record '$($revToRestore.KeeperRecord.Title)' (UID: $uid)",
                     "Restore to revision V.$Revision"
                 )) {
+                    [KeeperSecurity.Vault.KeeperNSFRecord]$nsfRecord = $null
+                    if ($vault.TryGetKeeperNSFRecord($uid, [ref]$nsfRecord)) {
+                        if ($revToRestore.KeeperRecord -isnot [KeeperSecurity.Vault.TypedRecord]) {
+                            Write-Error 'NSF history revision is not a typed record'
+                            return
+                        }
+                        try {
+                            $vault.UpdateRecord($revToRestore.KeeperRecord).GetAwaiter().GetResult() | Out-Null
+                            $vault.SyncDown().GetAwaiter().GetResult() | Out-Null
+                            Write-Host "`nRecord `"$($revToRestore.KeeperRecord.Title)`" revision V.$Revision has been restored`n" -ForegroundColor Green
+                        }
+                        catch {
+                            Write-Error "Failed to restore record: $_"
+                        }
+                        return
+                    }
                     $request = New-Object Records.RecordsRevertRequest
                     $revert = New-Object Records.RecordRevert
                     $revert.RecordUid = [Google.Protobuf.ByteString]::CopyFrom([KeeperSecurity.Utils.CryptoUtils]::Base64UrlDecode($uid))
@@ -3190,6 +3218,7 @@ function Get-KeeperRecordHistory {
     }
 }
 New-Alias -Name krh -Value Get-KeeperRecordHistory
+New-Alias -Name nsf-record-history -Value Get-KeeperRecordHistory
 
 
 function Get-RecordFields {
