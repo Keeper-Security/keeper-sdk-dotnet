@@ -478,9 +478,7 @@ namespace KeeperSecurity.Plugins.PAM
     {
       try
       {
-        // Filter title matches, while the shared resolver still returns an unsupported record by UID for a clear type error.
-        var allowed = PamRecordTypes.ConnectionResource.Concat(PamRecordTypes.Configuration);
-        return await PamVaultHelpers.ResolveRecordForEditAsync(vault, identifier, allowed).ConfigureAwait(false);
+        return await PamVaultHelpers.ResolveRecordForEditAsync(vault, identifier).ConfigureAwait(false);
       }
       catch (PamRecordLookupException ex)
       {
