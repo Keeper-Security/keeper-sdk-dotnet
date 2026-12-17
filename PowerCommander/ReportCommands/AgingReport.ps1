@@ -60,6 +60,13 @@ function Get-KeeperAgingReport {
     }
 
     $cutoffDt = Resolve-KeeperAgingCutoffDateTime -Period $Period -CutoffDate $CutoffDate
+    try {
+        Assert-KeeperComplianceReportAccess
+    }
+    catch {
+        $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message (Get-KeeperReportFailureMessage -Exception $_.Exception)))
+        return
+    }
     $reportRows = Invoke-KeeperComplianceReportSession -NoCache:$NoCache -ArgumentList @($cutoffDt) -ScriptBlock {
         param([datetime]$CutoffDt)
         Write-KeeperComplianceStatus "Starting aging-report. Format=$Format Rebuild=$Rebuild NoRebuild=$NoRebuild NoCache=$NoCache."
