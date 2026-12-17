@@ -750,7 +750,8 @@ namespace Commander
                     Console.Write($"Downloading {Path.GetFileName(safePath)} ...");
                     try
                     {
-                        using (var stream = File.OpenWrite(safePath))
+                        // FileMode.Create overwrites existing files, removing any leftover data.
+                        using (var stream = new FileStream(safePath, FileMode.Create, FileAccess.Write))
                         {
                             switch (atta)
                             {
@@ -771,12 +772,13 @@ namespace Commander
                     catch (Exception e)
                     {
                         Console.WriteLine($"Failed: {e.Message}");
+                        try { File.Delete(safePath); } catch (Exception) { /* best effort */ }
                     }
                 }
             }
             else
             {
-                Console.WriteLine($"Attachment not found: {(options.FileName ?? "")}");
+                Console.WriteLine($"Attachment not found:{(options.FileName ?? "")}");
             }
         }
 

@@ -445,7 +445,8 @@ namespace Commander
                     continue;
                 }
                 value = value.Substring(1);
-                if (value.StartsWith("~"))
+                // Only "~" or "~/" refers to the current user's home folder; "~user" is not supported.
+                if (value == "~" || value.StartsWith("~/") || value.StartsWith("~\\"))
                 {
                     value = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                         value.Substring(1).TrimStart('/', '\\'));

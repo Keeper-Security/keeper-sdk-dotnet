@@ -39,6 +39,9 @@ namespace KeeperSecurity.Vault
 
     public partial class VaultOnline
     {
+        /// <summary>Largest file, in bytes that can be attached to a Keeper NSF record (5 MB).</summary>
+        public const long MaxNsfAttachmentSize = 5L * 1024 * 1024;
+
         /// <summary>
         /// Returns the files attached to a Keeper NSF record.
         /// </summary>
@@ -133,9 +136,30 @@ namespace KeeperSecurity.Vault
             if (record == null) throw new ArgumentNullException(nameof(record));
             if (destination == null) throw new ArgumentNullException(nameof(destination));
 
-            var atta = RecordAttachments(record)
-                .FirstOrDefault(x => string.IsNullOrEmpty(attachment) ||
-                                     attachment == x.Id || attachment == x.Name || attachment == x.Title);
+            var all = RecordAttachments(record).ToArray();
+            IAttachment atta;
+            if (string.IsNullOrEmpty(attachment))
+            {
+                atta = all.FirstOrDefault();
+            }
+            else
+            {
+                // An ID is unique and wins. A name or title that several files share is ambiguous: fail instead of guessing.
+                atta = all.FirstOrDefault(x => string.Equals(x.Id, attachment, StringComparison.Ordinal));
+                if (atta == null)
+                {
+                    var byName = all.Where(x => string.Equals(x.Name, attachment, StringComparison.OrdinalIgnoreCase)
+                                                || string.Equals(x.Title, attachment, StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if (byName.Length > 1)
+                    {
+                        throw new KeeperInvalidParameter("Vault::DownloadAttachment", "attachment", attachment,
+                            "matches several attachments; use the attachment ID");
+                    }
+
+                    atta = byName.FirstOrDefault();
+                }
+            }
+
             if (atta == null)
             {
                 throw new KeeperInvalidParameter("Vault::DownloadAttachment", "attachment", attachment, "not found");
@@ -194,6 +218,22 @@ namespace KeeperSecurity.Vault
                 throw new KeeperInvalidParameter("Vault::UploadAttachment", "uploadTask", "GetStream()", "null");
             }
 
+            // The file is loaded into memory during encryption, so we check its size before reading or uploading.
+            // If the stream size is unknown, we reject it.
+            var stream = uploadTask.Stream;
+            if (!stream.CanSeek)
+            {
+                throw new KeeperInvalidParameter("Vault::UploadAttachment", "uploadTask", "Stream",
+                    "must be seekable so its size can be checked");
+            }
+
+            var size = stream.Length - stream.Position;
+            if (size > MaxNsfAttachmentSize)
+            {
+                throw new VaultException(
+                    $"Attachment \"{uploadTask.Name}\" is {size:N0} bytes; the maximum is {MaxNsfAttachmentSize:N0} bytes (5 MB).");
+            }
+
             // Check the record before uploading anything, so a record that cannot be edited does not leave an orphan file.
             if (!VaultExtensions.TryConvertKeeperNSFRecordToTypedRecord(record, out var typed) || typed == null)
             {
@@ -229,7 +269,7 @@ namespace KeeperSecurity.Vault
             }
 
             var fileRef = typed.Fields
-                .Where(x => x.FieldName == "fileRef")
+                .Where(x => string.Equals(x.FieldName, "fileRef", StringComparison.OrdinalIgnoreCase))
                 .OfType<TypedField<string>>().FirstOrDefault();
             if (fileRef == null || !fileRef.Values.Remove(attachmentId))
             {
