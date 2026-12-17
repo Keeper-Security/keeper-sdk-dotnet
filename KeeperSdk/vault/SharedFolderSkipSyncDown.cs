@@ -17,6 +17,7 @@ namespace KeeperSecurity.Vault
     public static class SharedFolderSkipSyncDown
     {
         private const string StaleMemberStatus = "doesnt_exist";
+
         /// <summary>
         /// Default <see cref="ISharedFolderSkipSyncDown"/> implementation.
         /// </summary>
@@ -422,6 +423,12 @@ namespace KeeperSecurity.Vault
             return string.Equals(status, "duplicate", StringComparison.OrdinalIgnoreCase);
         }
 
+        private static bool ShouldRetryStaleMember(string status, bool attemptedUpdate, bool forceAdd)
+        {
+            return attemptedUpdate && !forceAdd &&
+                   string.Equals(status, StaleMemberStatus, StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool IsSharedFolderRemoveStatusOk(string status)
         {
             if (string.IsNullOrEmpty(status))
@@ -554,8 +561,10 @@ namespace KeeperSecurity.Vault
             }
             else
             {
-                sfut.ManageUsers = options?.ManageUsers ?? existingTeam?.ManageUsers ?? sharedFolder.DefaultManageUsers;
-                sfut.ManageRecords = options?.ManageRecords ?? existingTeam?.ManageRecords ?? sharedFolder.DefaultManageRecords;
+                var manageUsers = existingTeam?.ManageUsers ?? sharedFolder.DefaultManageUsers;
+                var manageRecords = existingTeam?.ManageRecords ?? sharedFolder.DefaultManageRecords;
+                sfut.ManageUsers = options?.ManageUsers ?? manageUsers;
+                sfut.ManageRecords = options?.ManageRecords ?? manageRecords;
 
                 byte[] encryptedSharedFolderKey = null;
                 var keyType = EncryptedKeyType.NoKey;
@@ -618,8 +627,7 @@ namespace KeeperSecurity.Vault
                 var failed = arr?.FirstOrDefault(x => !IsSharedFolderPutStatusOk(x.Status));
                 if (failed != null)
                 {
-                    if (!forceAdd && request.SharedFolderUpdateTeam.Count > 0 &&
-                        string.Equals(failed.Status, StaleMemberStatus, StringComparison.OrdinalIgnoreCase))
+                    if (ShouldRetryStaleMember(failed.Status, request.SharedFolderUpdateTeam.Count > 0, forceAdd))
                     {
                         await ShareSharedFolderToTeam(auth, sharedFolderUid, teamUid, options, forceAdd: true)
                             .ConfigureAwait(false);
@@ -755,11 +763,13 @@ namespace KeeperSecurity.Vault
             }
             else
             {
+                var manageUsers = existingUser?.ManageUsers ?? sharedFolder.DefaultManageUsers;
+                var manageRecords = existingUser?.ManageRecords ?? sharedFolder.DefaultManageRecords;
                 sfUpdateUser.ManageUsers = options?.ManageUsers == null
-                    ? ((existingUser?.ManageUsers ?? sharedFolder.DefaultManageUsers) ? SetBooleanValue.BooleanTrue : SetBooleanValue.BooleanFalse)
+                    ? (manageUsers ? SetBooleanValue.BooleanTrue : SetBooleanValue.BooleanFalse)
                     : (options.ManageUsers.Value ? SetBooleanValue.BooleanTrue : SetBooleanValue.BooleanFalse);
                 sfUpdateUser.ManageRecords = options?.ManageRecords == null
-                    ? ((existingUser?.ManageRecords ?? sharedFolder.DefaultManageRecords) ? SetBooleanValue.BooleanTrue : SetBooleanValue.BooleanFalse)
+                    ? (manageRecords ? SetBooleanValue.BooleanTrue : SetBooleanValue.BooleanFalse)
                     : (options.ManageRecords.Value ? SetBooleanValue.BooleanTrue : SetBooleanValue.BooleanFalse);
 
                 byte[] encryptedKey = null;
@@ -809,8 +819,7 @@ namespace KeeperSecurity.Vault
                 var failed = arr?.FirstOrDefault(x => !IsSharedFolderPutStatusOk(x.Status));
                 if (failed != null)
                 {
-                    if (!forceAdd && request.SharedFolderUpdateUser.Count > 0 &&
-                        string.Equals(failed.Status, StaleMemberStatus, StringComparison.OrdinalIgnoreCase))
+                    if (ShouldRetryStaleMember(failed.Status, request.SharedFolderUpdateUser.Count > 0, forceAdd))
                     {
                         await ShareSharedFolderToUser(auth, sharedFolderUid, userId, options, forceAdd: true)
                             .ConfigureAwait(false);
