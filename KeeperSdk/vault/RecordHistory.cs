@@ -15,7 +15,7 @@ namespace KeeperSecurity
     namespace Vault
     {
         public partial class VaultOnline
-        {          
+        {
             public async Task<RecordHistory[]> GetRecordHistory(string recordUid)
             {
                 byte[] recordKey;
@@ -56,20 +56,28 @@ namespace KeeperSecurity
             private static List<RecordHistory> ParseRecordHistory(byte[] recordKey, RecordHistoryStorage[] historyEntries)
             {
                 var history = new List<RecordHistory>();
-                foreach (var rh in historyEntries)
+                foreach (var rh in historyEntries ?? Array.Empty<RecordHistoryStorage>())
                 {
                     try
                     {
+                        var record = rh?.Load(recordKey);
+                        if (record == null)
+                        {
+                            Debug.WriteLine("Skipping unsupported record history revision.");
+                            continue;
+                        }
                         history.Add(new RecordHistory
                         {
-                            KeeperRecord = rh.Load(recordKey),
+                            KeeperRecord = record,
                             Username = rh.Username,
                             Revision = rh.Revision,
                         });
                     }
-                    catch (Exception e)
+                    catch (Exception)
                     {
-                        Debug.WriteLine($"Parse record revision error: {e}");
+                        // A revision may use an older key or unsupported data format.
+                        // Never log record data or exception details from secret-bearing history.
+                        Debug.WriteLine("Skipping unreadable record history revision.");
                     }
                 }
                 for (var i = 1; i < history.Count; i++)

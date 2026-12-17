@@ -3,7 +3,6 @@ using CommandLine;
 using KeeperSecurity.Utils;
 using KeeperSecurity.Vault;
 using System;
-using System.Diagnostics;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -20,7 +19,7 @@ namespace Commander
                 throw new ArgumentNullException(nameof(context), "Context and vault cannot be null");
             }
 
-            if (string.IsNullOrEmpty(options.Record))
+            if (string.IsNullOrWhiteSpace(options.Record))
             {
                 Console.WriteLine("Error: Record name or UID is required");
                 return;
@@ -30,7 +29,7 @@ namespace Commander
 
             try
             {
-                var recordUid = FindRecordUid(context, options.Record);
+                var recordUid = FindRecordUid(context, options.Record.Trim());
                 if (string.IsNullOrEmpty(recordUid))
                 {
                     Console.WriteLine($"Error: Record not found: {options.Record}");
@@ -52,13 +51,17 @@ namespace Commander
                         break;
 
                     case "restore":
-                        await RestoreRevision(context, recordUid, options.Revision);
+                        await RestoreRevision(context, recordUid, options.Revision, options.Force);
                         break;
 
                 default:
                     Console.WriteLine($"Error: Unknown action: {action}. Valid actions: list, view, diff, restore");
                     break;
                 }
+            }
+            catch (InvalidOperationException ex)
+            {
+                Console.WriteLine($"Error: {ex.Message}");
             }
             catch (UnauthorizedAccessException ex)
             {
@@ -67,7 +70,6 @@ namespace Commander
             catch (Exception ex)
             {
                 Console.WriteLine($"Error: {ex.Message}");
-                Debug.WriteLine($"Stack trace: {ex.StackTrace}");
             }
         }
 
@@ -260,7 +262,7 @@ namespace Commander
 
             if (rev.KeeperRecord.ClientModified != DateTimeOffset.MinValue)
             {
-                var modifiedTime = rev.KeeperRecord.ClientModified.ToOffset(TimeSpan.FromHours(5.5));
+                var modifiedTime = rev.KeeperRecord.ClientModified.ToLocalTime();
                 WriteField("Modified", modifiedTime.ToString("yyyy-MM-dd HH:mm:ss"));
             }
             
@@ -503,7 +505,7 @@ namespace Commander
             public bool Password { get; set; }
         }
 
-        private static async Task RestoreRevision(VaultContext context, string recordUid, int? revision)
+        private static async Task RestoreRevision(VaultContext context, string recordUid, int? revision, bool force)
         {
             if (!revision.HasValue)
             {
@@ -523,23 +525,38 @@ namespace Commander
             // Convert version number to array index
             int arrayIndex = history.Length - revision.Value;
 
-            if (arrayIndex < 0 || arrayIndex >= history.Length)
-            {
-                Console.WriteLine($"Error: Invalid revision {revision.Value}: valid revisions 1-{history.Length - 1}");
-                return;
-            }
-
             var revToRestore = history[arrayIndex];
-            if (context.Vault.TryGetKeeperNSFRecord(recordUid, out _))
+            if (context.Vault.TryGetKeeperNSFRecord(recordUid, out var nsfRecord))
             {
                 if (revToRestore.KeeperRecord is not TypedRecord nsfRevision)
                 {
                     Console.WriteLine("Error: NSF history revision is not a typed record");
                     return;
                 }
+                if (!string.Equals(nsfRevision.Uid, recordUid, StringComparison.Ordinal) ||
+                    nsfRecord.RecordKey == null || nsfRecord.RecordKey.Length == 0)
+                {
+                    Console.WriteLine("Error: NSF history revision does not match the current record");
+                    return;
+                }
+                nsfRevision.RecordKey = nsfRecord.RecordKey;
+                // NSF has no records_revert endpoint. UpdateRecord writes the historical
+                // typed content as a new revision using the current NSF record key.
+                if (!force && !await NsfHelpers.ConfirmAsync(
+                    $"Restore NSF record \"{nsfRevision.Title}\" to V.{revision.Value}? (yes/No) "))
+                {
+                    return;
+                }
                 await context.Vault.UpdateRecord(nsfRevision);
-                await context.Vault.SyncDown();
                 Console.WriteLine($"Record \"{nsfRevision.Title}\" revision V.{revision.Value} has been restored");
+                try
+                {
+                    await context.Vault.SyncDown();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Warning: Record restored, but sync-down failed: {ex.Message}");
+                }
                 return;
             }
             var recordBytes = recordUid.Base64UrlDecode();
@@ -569,8 +586,15 @@ namespace Commander
                 if (result.Status == Records.RecordModifyResult.RsSuccess)
                 {
                     var record = revToRestore.KeeperRecord;
-                    await context.Vault.SyncDown();
                     Console.WriteLine($"Record \"{record.Title}\" revision V.{revision.Value} has been restored");
+                    try
+                    {
+                        await context.Vault.SyncDown();
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"Warning: Record restored, but sync-down failed: {ex.Message}");
+                    }
                 }
                 else
                 {
@@ -598,6 +622,9 @@ namespace Commander
 
         [Option("unmask", Required = false, HelpText = "display hidden field content with 'view' and 'diff' actions")]
         public bool Unmask { get; set; }
+
+        [Option('f', "force", Required = false, HelpText = "skip confirmation when restoring an NSF record")]
+        public bool Force { get; set; }
     }
 }
 
