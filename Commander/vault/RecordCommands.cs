@@ -747,11 +747,19 @@ namespace Commander
                         continue;
                     }
 
+                    if (File.Exists(safePath) && !options.Overwrite)
+                    {
+                        Console.WriteLine($"Skipping {Path.GetFileName(safePath)}: file already exists. Use --overwrite to replace it.");
+                        continue;
+                    }
+
                     Console.Write($"Downloading {Path.GetFileName(safePath)} ...");
+                    // Download to a temporary file and move it into place only on success,
+                    // so a failed download never destroys an existing file or leaves a partial one.
+                    var tempPath = safePath + ".part";
                     try
                     {
-                        // FileMode.Create overwrites existing files, removing any leftover data.
-                        using (var stream = new FileStream(safePath, FileMode.Create, FileAccess.Write))
+                        using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write))
                         {
                             switch (atta)
                             {
@@ -767,18 +775,23 @@ namespace Commander
                             }
                         }
 
+                        if (File.Exists(safePath))
+                        {
+                            File.Delete(safePath);
+                        }
+                        File.Move(tempPath, safePath);
                         Console.WriteLine(" Done.");
                     }
                     catch (Exception e)
                     {
                         Console.WriteLine($"Failed: {e.Message}");
-                        try { File.Delete(safePath); } catch (Exception) { /* best effort */ }
+                        try { File.Delete(tempPath); } catch (Exception) { /* best effort */ }
                     }
                 }
             }
             else
             {
-                Console.WriteLine($"Attachment not found:{(options.FileName ?? "")}");
+                Console.WriteLine($"Attachment not found: {(options.FileName ?? "")}");
             }
         }
 
@@ -2007,6 +2020,8 @@ namespace Commander
         [Option('f', "file", Required = false, Default = null, HelpText = "Attachment UID, name, or title")]
         public string FileName { get; set; }
 
+        [Option("overwrite", Required = false, Default = false, HelpText = "Replace files that already exist in the output directory")]
+        public bool Overwrite { get; set; }
 
         [Value(0, Required = true, MetaName = "record path or uid", HelpText = "Keeper Record")]
         public string RecordName { get; set; }

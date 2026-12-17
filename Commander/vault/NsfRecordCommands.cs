@@ -250,7 +250,7 @@ namespace Commander
 
             if (!hasTitle && !hasType && !hasNotes && !hasFields && !hasAttachments && !options.GeneratePassword)
             {
-                Console.WriteLine("Error: At least one of --title, --type, --notes, --generate, or field values must be specified.");
+                Console.WriteLine("Error: At least one of --title, --type, --notes, --generate, field values, or attachments (file=@<path>, file.<name or ID>=) must be specified.");
                 return;
             }
 

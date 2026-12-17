@@ -254,6 +254,12 @@ namespace KeeperSecurity.Vault
 
         private static async Task DownloadFromUrl(Uri uri, Stream outputStream, IWebProxy proxy)
         {
+            // The URL comes from the server response; never fetch the encrypted file over plain http.
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new KeeperInvalidParameter("Vault::DownloadAttachment", "url", uri.Scheme, "only https download URLs are allowed");
+            }
+
             var httpMessageHandler = new HttpClientHandler();
             if (proxy != null)
             {
@@ -330,7 +336,7 @@ namespace KeeperSecurity.Vault
             using var httpClient = new HttpClient(httpMessageHandler, true);
             var rs = await httpClient.PostAsync(upload.Url, content);
             if ((int) rs.StatusCode != upload.SuccessStatusCode)
-                throw new Exception($"File upload HTTP error: {rs.StatusCode}");
+                throw new VaultException($"File upload HTTP error: {rs.StatusCode}");
         }
 
         private async Task UploadPasswordAttachment(PasswordRecord record, IAttachmentUploadTask uploadTask)
