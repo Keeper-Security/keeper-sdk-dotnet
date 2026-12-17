@@ -3,6 +3,7 @@ using KeeperSecurity.Authentication;
 using KeeperSecurity.Utils;
 using Records;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Net.Http;
@@ -46,27 +47,72 @@ namespace KeeperSecurity.Vault
                 return ksma;
             }
 
-            var applicationUid = r.Uid.Base64UrlDecode();
-            var rq = new AuthProto.GetAppInfoRequest();
-            rq.AppRecordUid.Add(ByteString.CopyFrom(applicationUid));
+            var applicationUid = ar.Uid.Base64UrlDecode();
+            var request = new AuthProto.GetAppInfoRequest();
+            request.AppRecordUid.Add(ByteString.CopyFrom(applicationUid));
+            var response = await Auth.ExecuteAuthRest<AuthProto.GetAppInfoRequest, AuthProto.GetAppInfoResponse>(
+                "vault/get_app_info", request).ConfigureAwait(false);
+            var appInfo = response.AppInfo.FirstOrDefault(x => x.AppRecordUid.SequenceEqual(applicationUid));
+            return appInfo == null ? null : CacheSecretManagerApplication(ar, appInfo);
+        }
 
-            var rs = await Auth.ExecuteAuthRest<AuthProto.GetAppInfoRequest, AuthProto.GetAppInfoResponse>("vault/get_app_info", rq);
-            var appInfo = rs.AppInfo.FirstOrDefault(x => x.AppRecordUid.SequenceEqual(applicationUid));
-            if (appInfo == null)
+        internal async Task<IReadOnlyDictionary<string, SecretsManagerApplication>> GetSecretManagerApplicationsBatch(
+            IReadOnlyList<ApplicationRecord> records)
+        {
+            var applications = new Dictionary<string, SecretsManagerApplication>(StringComparer.Ordinal);
+            for (var offset = 0; offset < records.Count; offset += 100)
             {
-                return null;
+                var batch = records.Skip(offset).Take(100).ToArray();
+                var byUid = batch.ToDictionary(x => x.Uid, StringComparer.Ordinal);
+                var request = new AuthProto.GetAppInfoRequest();
+                foreach (var record in batch)
+                    request.AppRecordUid.Add(ByteString.CopyFrom(record.Uid.Base64UrlDecode()));
+                AuthProto.GetAppInfoResponse response;
+                try
+                {
+                    response = await Auth.ExecuteAuthRest<AuthProto.GetAppInfoRequest, AuthProto.GetAppInfoResponse>(
+                        "vault/get_app_info", request).ConfigureAwait(false);
+                }
+                catch (KeeperApiException) when (batch.Length > 1)
+                {
+                    // Isolate an inaccessible application without hiding the other
+                    // applications returned by a successful request.
+                    foreach (var record in batch)
+                        foreach (var item in await GetSecretManagerApplicationsBatch(new[] { record }).ConfigureAwait(false))
+                            applications[item.Key] = item.Value;
+                    continue;
+                }
+                catch (KeeperApiException ex)
+                {
+                    Trace.TraceWarning($"KSM application {batch[0].Uid} could not be inspected: {ex.Message}");
+                    continue;
+                }
+                foreach (var appInfo in response.AppInfo)
+                {
+                    var uid = appInfo.AppRecordUid.ToByteArray().Base64UrlEncode();
+                    if (!byUid.TryGetValue(uid, out var ar)) continue;
+                    var application = CacheSecretManagerApplication(ar, appInfo);
+                    applications[uid] = application;
+                }
+                foreach (var missing in batch.Where(x => !applications.ContainsKey(x.Uid)))
+                    Trace.TraceWarning($"KSM application {missing.Uid} returned no details and could not be inspected.");
             }
+            return applications;
+        }
+
+        private SecretsManagerApplication CacheSecretManagerApplication(ApplicationRecord record, AuthProto.AppInfo appInfo)
+        {
             var application = new SecretsManagerApplication
             {
-                Uid = ar.Uid,
-                Revision = ar.Revision,
-                ClientModified = ar.ClientModified,
-                Title = ar.Title,
-                Type = ar.Type,
-                Version = ar.Version,
-                Owner = ar.Owner,
-                Shared = ar.Shared,
-                RecordKey = ar.RecordKey,
+                Uid = record.Uid,
+                Revision = record.Revision,
+                ClientModified = record.ClientModified,
+                Title = record.Title,
+                Type = record.Type,
+                Version = record.Version,
+                Owner = record.Owner,
+                Shared = record.Shared,
+                RecordKey = record.RecordKey,
                 IsExternalShare = appInfo.IsExternalShare,
                 Devices = appInfo.Clients.Select(x => new SecretsManagerDevice
                 {
@@ -81,8 +127,7 @@ namespace KeeperSecurity.Vault
                     FirstAccessExpireOn = x.FirstAccessExpireOn > 0 ? DateTimeOffsetExtensions.FromUnixTimeMilliseconds(x.FirstAccessExpireOn) : (DateTimeOffset?)null,
                     AccessExpireOn = x.AccessExpireOn > 0 ? DateTimeOffsetExtensions.FromUnixTimeMilliseconds(x.AccessExpireOn) : (DateTimeOffset?)null,
                 }).ToArray(),
-                Shares = appInfo.Shares
-                .Select(x => new SecretManagerShare
+                Shares = appInfo.Shares.Select(x => new SecretManagerShare
                 {
                     SecretUid = x.SecretUid.ToByteArray().Base64UrlEncode(),
                     SecretType = (SecretManagerSecretType)x.ShareType,
@@ -90,9 +135,7 @@ namespace KeeperSecurity.Vault
                     CreatedOn = DateTimeOffsetExtensions.FromUnixTimeMilliseconds(x.CreatedOn)
                 }).ToArray()
             };
-
             _keeperRecords.TryAdd(application.Uid, application);
-
             return application;
         }
 

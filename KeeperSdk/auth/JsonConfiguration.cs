@@ -390,11 +390,17 @@ namespace KeeperSecurity.Configuration
                         _configuration = ParseConfiguration(data, out _flat);
                         DecryptConfiguration(_configuration);
                     }
+                    catch (Exception e) when (e is SerializationException || e is System.Xml.XmlException)
+                    {
+                        Debug.WriteLine($"Load JSON configuration error: {e.Message}");
+                        BackupCorruptConfiguration();
+                        _flat = null;
+                        _configuration = new JsonConfiguration();
+                    }
                     catch (Exception e)
                     {
                         Debug.WriteLine($"Load JSON configuration error: {e.Message}");
-                        // Do not replace an existing file that could not be loaded. In particular, an
-                        // ambiguous flat/standard file must be left untouched until the caller resolves it.
+                        // An ambiguous or otherwise unreadable file must not be overwritten.
                         throw;
                     }
                 }
@@ -403,6 +409,10 @@ namespace KeeperSecurity.Configuration
             }
 
             _configuration.Assign(configuration);
+            var flatSecurity = _flat?.security;
+            if (_flat != null && ((_configuration.users?.Count ?? 0) > 1 ||
+                                  (_configuration.devices?.Count ?? 0) > 1))
+                _flat = null;
             if (_flat != null)
             {
                 // Flat format (e.g. config1.json): keep the file in the same format.
@@ -427,11 +437,21 @@ namespace KeeperSecurity.Configuration
             }
             else
             {
-                EncryptConfiguration(_configuration);
+                EncryptConfiguration(_configuration, string.IsNullOrEmpty(SecurityAlgorithm)
+                    ? flatSecurity : SecurityAlgorithm);
                 data = JsonUtils.DumpJson(_configuration);
             }
             _loader.StoreJson(data);
             _configuration = null;
+        }
+
+        private void BackupCorruptConfiguration()
+        {
+            if (!(_loader is JsonConfigurationFileLoader fileLoader))
+                throw new InvalidDataException("The unreadable configuration cannot be backed up by this loader.");
+            var backupPath = fileLoader.FilePath + ".corrupt." + Guid.NewGuid().ToString("N");
+            File.Move(fileLoader.FilePath, backupPath);
+            Trace.TraceWarning($"Unreadable JSON configuration was preserved at \"{backupPath}\" before saving a new file.");
         }
 
         private FlatJsonConfiguration _flat;
@@ -458,7 +478,10 @@ namespace KeeperSecurity.Configuration
             }
 
             flat = null;
-            return JsonUtils.ParseJson<JsonConfiguration>(data);
+            var configuration = JsonUtils.ParseJson<JsonConfiguration>(data);
+            if (configuration == null)
+                throw new SerializationException("The JSON configuration is empty.");
+            return configuration;
         }
 
         /// <summary>

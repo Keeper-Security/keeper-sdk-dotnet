@@ -214,48 +214,7 @@ namespace Commander
 
         internal static string GetFolderPath(VaultOnline vault, string folderUid, Dictionary<string, FolderNode> folderMap = null)
         {
-            folderMap ??= GetFolderNodeMap(vault);
-            if (string.IsNullOrEmpty(folderUid))
-            {
-                return "/";
-            }
-
-            if (!folderMap.TryGetValue(folderUid, out var node))
-            {
-                return null;
-            }
-
-            var components = new List<string>();
-            var current = node;
-            while (current != null)
-            {
-                if (!string.IsNullOrEmpty(current.Name))
-                {
-                    components.Add(current.Name);
-                }
-
-                if (string.IsNullOrEmpty(current.ParentUid))
-                {
-                    break;
-                }
-
-                if (folderMap.TryGetValue(current.ParentUid, out var parent))
-                {
-                    current = parent;
-                }
-                else
-                {
-                    break;
-                }
-            }
-
-            if (components.Count == 0)
-            {
-                return "/";
-            }
-
-            components.Reverse();
-            return "/" + string.Join("/", components);
+            return KeeperNSFFolderConversionHelpers.GetKeeperNSFFolderPath(vault, folderUid, folderMap);
         }
 
         internal static string ResolveFolderParentUid(string rawParent, Dictionary<string, FolderNode> folderMap)
