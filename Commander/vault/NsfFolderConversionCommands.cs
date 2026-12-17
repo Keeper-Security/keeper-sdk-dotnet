@@ -60,6 +60,7 @@ namespace Commander
                     return;
                 }
 
+                PrintWarnings(plan);
                 Console.WriteLine($"Conversion complete: {plan.ConvertedRecords} record(s) converted, " +
                     $"{plan.Folders.Count - plan.ReusedFolders} folder(s) created, " +
                     $"{plan.ReusedFolders} folder(s) reused, {plan.SkippedPamRecordUids.Count} PAM record(s) skipped.");
@@ -161,6 +162,7 @@ namespace Commander
             if (plan.SkippedPamRecordUids.Count != 0)
                 Console.WriteLine("WARNING: PAM records will remain in the Classic source: " +
                     string.Join(", ", plan.SkippedPamRecordUids));
+            PrintWarnings(plan);
         }
 
         private static async Task<bool> SelectRetryFoldersAsync(VaultOnline vault, KeeperNSFFolderConversionPlan plan)
@@ -219,6 +221,7 @@ namespace Commander
         private static void PrintIncomplete(KeeperNSFFolderConversionPlan plan)
         {
             Console.WriteLine("WARNING: Conversion is incomplete. The Classic source was retained; no rollback was attempted.");
+            PrintWarnings(plan);
             PrintRecordList("Records confirmed in NSF", plan.ConfirmedRecordUids);
             PrintRecordList("Records still placed in Classic", plan.ClassicRecordUids);
             PrintRecordList("Records with unconfirmed conversion result", plan.UnconfirmedRecordUids);
@@ -239,6 +242,12 @@ namespace Commander
         }
 
         private static string Escape(string text) => KeeperNSFFolderConversionHelpers.SanitizeForDisplay(text);
+
+        private static void PrintWarnings(KeeperNSFFolderConversionPlan plan)
+        {
+            foreach (var warning in plan.Warnings)
+                Console.WriteLine($"WARNING: {Escape(warning)}");
+        }
     }
 
     internal class NsfConvertFolderOptions

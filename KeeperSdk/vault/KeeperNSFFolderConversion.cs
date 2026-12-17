@@ -144,6 +144,8 @@ namespace KeeperSecurity.Vault
         public IReadOnlyList<string> UnconfirmedRecordUids { get; internal set; } = Array.Empty<string>();
         public IReadOnlyList<KeeperNSFConversionDestinationAccess> DestinationAccess { get; internal set; } =
             Array.Empty<KeeperNSFConversionDestinationAccess>();
+        /// <summary>Access changes that do not stop conversion.</summary>
+        public List<string> Warnings { get; internal set; } = new List<string>();
         public IReadOnlyList<string> Issues
         {
             get { lock (_issues) return _issues.ToArray(); }
@@ -334,7 +336,8 @@ namespace KeeperSecurity.Vault
 
             var scopeBySourceUid = entries.ToDictionary(x => x.SourceUid,
                 x => GetClassicShareScopeUid(this.GetFolder(x.SourceUid)), StringComparer.Ordinal);
-            var recordGrants = BuildClassicRecordAccessPlan(placements, scopeBySourceUid, destinationAccess);
+            var warnings = new List<string>();
+            var recordGrants = BuildClassicRecordAccessPlan(placements, scopeBySourceUid, destinationAccess, warnings);
             var grants = new List<KeeperNSFFolderAccessGrantRequest>();
             foreach (var entry in entries)
             {
@@ -395,7 +398,8 @@ namespace KeeperSecurity.Vault
                 RecordUids = placements.Keys.ToArray(), SkippedPamRecordUids = skippedPam.ToArray(),
                 Retry = retry, Placements = placements, EntryBySourceUid = entryBySourceUid,
                 ScopeBySourceUid = scopeBySourceUid, Grants = grants, RecordGrants = recordGrants, AppShares = appShares,
-                ApplicationKeys = applicationKeys, Stage = 1, DestinationAccess = destinationAccessPreview
+                ApplicationKeys = applicationKeys, Stage = 1, DestinationAccess = destinationAccessPreview,
+                Warnings = warnings
             };
             try
             {
@@ -473,7 +477,8 @@ namespace KeeperSecurity.Vault
         private List<KeeperNSFConversionRecordGrant> BuildClassicRecordAccessPlan(
             Dictionary<string, List<string>> placements,
             Dictionary<string, string> scopeBySourceUid,
-            IReadOnlyList<FolderProto.FolderAccessData> destinationAccess)
+            IReadOnlyList<FolderProto.FolderAccessData> destinationAccess,
+            List<string> warnings)
         {
             var now = DateTimeOffset.UtcNow;
             var currentUid = Auth.AuthContext?.AccountUid?.Base64UrlEncode();
@@ -544,12 +549,12 @@ namespace KeeperSecurity.Vault
                         if (remaining.Length == 0) break;
                         var nextRole = MergeRecordRoles(remaining.Select(x => x.RecordRole));
                         if (nextRole != currentRole)
-                            throw new InvalidOperationException($"Classic record {placement.Key} access for {key.Uid} changes role before all access expires. Align the Classic share expirations and retry.");
+                            warnings.Add($"Classic record {placement.Key} access for {key.Uid} changes role before all access expires. Align the Classic share expirations and retry.");
                         currentRole = nextRole;
                     }
                     if (desired != classicRole && destinationRows?.Any(x =>
                         x.TlaProperties?.Expiration > now.ToUnixTimeMilliseconds()) == true)
-                        throw new InvalidOperationException($"Expiring destination access for {key.Uid} on record {placement.Key} cannot be preserved. Remove the destination expiration or convert at NSF root.");
+                        warnings.Add($"Expiring destination access for {key.Uid} on record {placement.Key} cannot be preserved. Remove the destination expiration or convert at NSF root.");
                     grants.Add(new KeeperNSFConversionRecordGrant
                     {
                         RecordUid = placement.Key, AccessorUid = key.Uid, AsTeam = key.Team,

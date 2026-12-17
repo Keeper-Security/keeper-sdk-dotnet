@@ -63,6 +63,7 @@ function ConvertTo-KeeperNSFFolder {
         if ($plan.SkippedPamRecordUids.Count -gt 0) {
             Write-Warning ('PAM records will remain in Classic: ' + ($plan.SkippedPamRecordUids -join ', '))
         }
+        foreach ($warning in $plan.Warnings) { Write-Warning (Format-KeeperConversionLabel $warning) }
         if ($DryRun) { return $plan }
         if ($Retry) {
             Write-Host 'Reviewing same-name NSF folders for retry...'
@@ -120,6 +121,7 @@ function ConvertTo-KeeperNSFFolder {
             Start-Sleep -Milliseconds 200
         }
         $result = $conversionTask.GetAwaiter().GetResult()
+        foreach ($warning in $result.Warnings) { Write-Warning (Format-KeeperConversionLabel $warning) }
         if (-not $result.Complete) {
             Write-Warning 'Conversion is partial. The Classic source was retained. Review the issues and retry.'
             Write-Host ('Records confirmed in NSF: {0}' -f $result.ConfirmedRecordUids.Count)
@@ -159,6 +161,7 @@ function ConvertTo-KeeperNSFFolder {
                 $plan.ConfirmedRecordUids.Count, $plan.ClassicRecordUids.Count, $plan.UnconfirmedRecordUids.Count)
             $createdCount = @($plan.Folders | Where-Object { $_.TargetUid -and -not $_.ReuseFolderUid }).Count
             Write-Host ('Folders created: {0}; folders reused: {1}.' -f $createdCount, $plan.ReusedFolders)
+            foreach ($warning in $plan.Warnings) { Write-Warning (Format-KeeperConversionLabel $warning) }
             foreach ($issue in $plan.Issues) { Write-Warning (Format-KeeperConversionLabel $issue) }
             Write-Host ('Retry: ConvertTo-KeeperNSFFolder "{0}" -Retry{1}' -f $plan.SourceUid, $(if ($plan.DestinationUid) { ' -FolderUid "' + $plan.DestinationUid + '"' } else { '' }))
         }
