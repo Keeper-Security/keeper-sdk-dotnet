@@ -201,6 +201,8 @@ For JSON search results, use `search --format json database` or `list --format j
 
 ### Record Management
 
+`nsf-record-history` is an alias of `record-history`; either name accepts classic or NSF records. For NSF records, `restore` saves the selected revision's typed fields as a new revision and asks for confirmation. Use `--force` to skip that prompt. NSF restore does not restore file contents or other data outside the typed record. Classic records use the server's revision revert operation.
+
 | Command | Alias | Description |
 |---------|-------|-------------|
 | `get` | | Get detailed information about records, folders, teams, etc. |
@@ -209,6 +211,7 @@ For JSON search results, use `search --format json database` or `list --format j
 | `rm` | | Remove record(s) |
 | `mv` | | Move record or folder to different location |
 | `record-history` | `nsf-record-history` | Display classic or NSF record version history |
+
 | `record-type-info` | `rti` | Get record type information |
 | `share-record` | | Manage record sharing permissions |
 | `nsf-record-add` | | Add an NSF record (`--folder`, `-t/--type`, `--title`, optional fields) |

@@ -2865,11 +2865,16 @@ function Get-KeeperRecordHistory {
         }
 
         $uid = $null
+        [KeeperSecurity.Vault.KeeperNSFRecord]$nsfRecord = $null
         if ($Record -is [string]) {
+            $Record = $Record.Trim()
+            if ([string]::IsNullOrEmpty($Record)) {
+                Write-Error 'Record UID or title is required.'
+                return
+            }
             $uid = $Record
             
             [KeeperSecurity.Vault.KeeperRecord]$classicRecord = $null
-            [KeeperSecurity.Vault.KeeperNSFRecord]$nsfRecord = $null
             if (-not $vault.TryGetKeeperRecord($uid, [ref]$classicRecord) -and
                 -not $vault.TryGetKeeperNSFRecord($uid, [ref]$nsfRecord)) {
                 $recordMatches = @($vault.KeeperRecords | Where-Object { $_.Title -ieq $Record }) +
@@ -3172,19 +3177,31 @@ function Get-KeeperRecordHistory {
                     "Record '$($revToRestore.KeeperRecord.Title)' (UID: $uid)",
                     "Restore to revision V.$Revision"
                 )) {
-                    [KeeperSecurity.Vault.KeeperNSFRecord]$nsfRecord = $null
                     if ($vault.TryGetKeeperNSFRecord($uid, [ref]$nsfRecord)) {
                         if ($revToRestore.KeeperRecord -isnot [KeeperSecurity.Vault.TypedRecord]) {
                             Write-Error 'NSF history revision is not a typed record'
                             return
                         }
+                        if ($revToRestore.KeeperRecord.Uid -cne $uid -or
+                            $null -eq $nsfRecord.RecordKey -or $nsfRecord.RecordKey.Length -eq 0) {
+                            Write-Error 'NSF history revision does not match the current record'
+                            return
+                        }
+                        $revToRestore.KeeperRecord.RecordKey = $nsfRecord.RecordKey
                         try {
+                            # The SDK writes historical typed content as a new NSF revision.
                             $vault.UpdateRecord($revToRestore.KeeperRecord).GetAwaiter().GetResult() | Out-Null
-                            $vault.SyncDown().GetAwaiter().GetResult() | Out-Null
                             Write-Host "`nRecord `"$($revToRestore.KeeperRecord.Title)`" revision V.$Revision has been restored`n" -ForegroundColor Green
                         }
                         catch {
-                            Write-Error "Failed to restore record: $_"
+                            Write-Error -ErrorRecord $_
+                            return
+                        }
+                        try {
+                            $vault.SyncDown().GetAwaiter().GetResult() | Out-Null
+                        }
+                        catch {
+                            Write-Warning "Record restored, but sync-down failed: $($_.Exception.Message)"
                         }
                         return
                     }
@@ -3200,8 +3217,13 @@ function Get-KeeperRecordHistory {
                         if ($response -and $response.Records.Count -gt 0) {
                             $result = $response.Records[0]
                             if ($result.Status -eq [Records.RecordModifyResult]::RsSuccess) {
-                                $vault.SyncDown().GetAwaiter().GetResult() | Out-Null
                                 Write-Host "`nRecord `"$($revToRestore.KeeperRecord.Title)`" revision V.$Revision has been restored`n" -ForegroundColor Green
+                                try {
+                                    $vault.SyncDown().GetAwaiter().GetResult() | Out-Null
+                                }
+                                catch {
+                                    Write-Warning "Record restored, but sync-down failed: $($_.Exception.Message)"
+                                }
                             } else {
                                 Write-Error "Failed to restore record: $(if ($result.Message) { $result.Message } else { $result.Status })"
                             }
