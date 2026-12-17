@@ -18,7 +18,16 @@ namespace KeeperSecurity
         {          
             public async Task<RecordHistory[]> GetRecordHistory(string recordUid)
             {
-                if (!TryGetKeeperRecord(recordUid, out var r))
+                byte[] recordKey;
+                if (TryGetKeeperRecord(recordUid, out var r))
+                {
+                    recordKey = r.RecordKey;
+                }
+                else if (TryGetKeeperNSFRecord(recordUid, out var nsfRecord))
+                {
+                    recordKey = nsfRecord.RecordKey;
+                }
+                else
                 {
                     throw new Exception($"Record UID {recordUid} not found");
                 }
@@ -26,7 +35,7 @@ namespace KeeperSecurity
                 var rs = await FetchRecordHistoryResponseAsync(Auth, recordUid)
                 .ConfigureAwait(false);
 
-                var history = ParseRecordHistory(r.RecordKey, rs.History);
+                var history = ParseRecordHistory(recordKey, rs.History);
                 history.Reverse();
                 return history.ToArray();
             }
