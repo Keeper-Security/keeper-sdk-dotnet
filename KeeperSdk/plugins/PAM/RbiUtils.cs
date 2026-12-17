@@ -324,8 +324,7 @@ namespace KeeperSecurity.Plugins.PAM
     {
       try
       {
-        return await PamVaultHelpers.ResolveRecordForEditAsync(
-          vault, identifier, PamRecordTypes.RemoteBrowserIsolation).ConfigureAwait(false);
+        return await PamVaultHelpers.ResolveRecordForEditAsync(vault, identifier).ConfigureAwait(false);
       }
       catch (PamRecordLookupException ex)
       {
