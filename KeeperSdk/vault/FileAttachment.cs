@@ -254,6 +254,12 @@ namespace KeeperSecurity.Vault
 
         private static async Task DownloadFromUrl(Uri uri, Stream outputStream, IWebProxy proxy)
         {
+            // The URL comes from the server response; never fetch the encrypted file over plain http.
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new KeeperInvalidParameter("Vault::DownloadAttachment", "url", uri.Scheme, "only https download URLs are allowed");
+            }
+
             var httpMessageHandler = new HttpClientHandler();
             if (proxy != null)
             {
@@ -330,7 +336,7 @@ namespace KeeperSecurity.Vault
             using var httpClient = new HttpClient(httpMessageHandler, true);
             var rs = await httpClient.PostAsync(upload.Url, content);
             if ((int) rs.StatusCode != upload.SuccessStatusCode)
-                throw new Exception($"File upload HTTP error: {rs.StatusCode}");
+                throw new VaultException($"File upload HTTP error: {rs.StatusCode}");
         }
 
         private async Task UploadPasswordAttachment(PasswordRecord record, IAttachmentUploadTask uploadTask)
@@ -412,6 +418,22 @@ namespace KeeperSecurity.Vault
 
         private async Task UploadTypedAttachment(TypedRecord record, IAttachmentUploadTask uploadTask)
         {
+            var (fileUid, fileKey) = await UploadTypedFileAsync(uploadTask);
+            if (record.LinkedKeys == null)
+            {
+                record.LinkedKeys = new Dictionary<string, byte[]>();
+            }
+            record.LinkedKeys[fileUid] = fileKey;
+
+            AddFileRef(record, fileUid);
+
+            await UpdateRecord(record);
+        }
+
+        // Encrypts the file, registers it with vault/files_add and uploads the data.
+        // Returns the new file record UID and its key; the caller links the file to a record.
+        private async Task<(string FileUid, byte[] FileKey)> UploadTypedFileAsync(IAttachmentUploadTask uploadTask)
+        {
             var fileStream = uploadTask.Stream;
             if (fileStream == null)
             {
@@ -475,11 +497,11 @@ namespace KeeperSecurity.Vault
             {
                 if (isScript)
                 {
-                    throw new Exception(
+                    throw new VaultException(
                         $"Uploading rotation script {uploadTask.Name}: only the record owner can attach post-rotation scripts.");
                 }
 
-                throw new Exception($"Uploading file {uploadTask.Name}: Get upload URL error ({uploadRs.Status}).");
+                throw new VaultException($"Uploading file {uploadTask.Name}: Get upload URL error ({uploadRs.Status}).");
             }
 
             var fileUpload = new UploadParameters
@@ -489,19 +511,15 @@ namespace KeeperSecurity.Vault
                 SuccessStatusCode = uploadRs.SuccessStatusCode,
                 Parameters = JsonUtils.ParseJson<Dictionary<string, string>>(Encoding.UTF8.GetBytes(uploadRs.Parameters))
             };
-            if (record.LinkedKeys == null)
-            {
-                record.LinkedKeys = new Dictionary<string, byte[]>();
-            }
-            record.LinkedKeys[fileUid] = fileKey;
-
             try
             {
                 await UploadSingleFile(fileUpload, encryptedData, Auth.Endpoint.WebProxy);
             }
             catch (Exception e)
             {
-                Trace.TraceError("Upload Thumbnail: {0}: \"{1}\"", e.GetType().Name, e.Message);
+                // Don't link a file record whose content never uploaded (only the thumbnail upload is best-effort).
+                Trace.TraceError("Upload File: {0}: \"{1}\"", e.GetType().Name, e.Message);
+                throw new VaultException($"Uploading file {uploadTask.Name}: {e.Message}", e);
             }
 
             if (encryptedThumb != null && !string.IsNullOrEmpty(uploadRs.ThumbnailParameters))
@@ -523,6 +541,11 @@ namespace KeeperSecurity.Vault
                 }
             }
 
+            return (fileUid, fileKey);
+        }
+
+        private static void AddFileRef(TypedRecord record, string fileUid)
+        {
             var facade = new TypedRecordFacade<TypedRecordFileRef>(record);
             if (facade.Fields.FileRef != null)
             {
@@ -536,8 +559,6 @@ namespace KeeperSecurity.Vault
                     uids.Add(fileUid);
                 }
             }
-
-            await UpdateRecord(record);
         }
     }
 }

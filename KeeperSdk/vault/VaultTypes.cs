@@ -2018,6 +2018,11 @@ namespace KeeperSecurity.Vault
         public VaultException(string message) : base(message)
         {
         }
+
+        /// <exclude/>
+        public VaultException(string message, Exception innerException) : base(message, innerException)
+        {
+        }
     }
 
     /// <summary>

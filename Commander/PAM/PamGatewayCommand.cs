@@ -441,6 +441,8 @@ namespace Commander.PAM
                 throw new PamGatewayNotFoundException(options.Gateway);
             }
 
+            EnsureGatewayAccess(controller, "edit the gateway");
+
             if (string.IsNullOrWhiteSpace(options.Name) && string.IsNullOrWhiteSpace(options.NodeId))
             {
                 throw new PamGatewayException("Nothing to do. Provide --name and/or --node-id to edit the gateway.");
@@ -501,6 +503,8 @@ namespace Commander.PAM
                 throw new PamGatewayNotFoundException(options.Gateway);
             }
 
+            EnsureGatewayAccess(controller, "remove the gateway");
+
             try
             {
                 await GatewayUtils.RemoveGatewayAsync(Context.Auth, controller.ControllerUid);
@@ -541,6 +545,8 @@ namespace Commander.PAM
                 throw new PamGatewayNotFoundException(options.Gateway);
             }
 
+            EnsureGatewayAccess(controller, "set max instances of the gateway");
+
             try
             {
                 await GatewayUtils.SetGatewayMaxInstancesAsync(
@@ -559,6 +565,17 @@ namespace Commander.PAM
 
             await SyncPamAsync();
             Console.WriteLine($"{controller.ControllerName}: max instance count set to {options.MaxInstances}");
+        }
+
+        private void EnsureGatewayAccess(PamController controller, string operation)
+        {
+            var vault = Context.Vault;
+            if (vault == null)
+            {
+                throw new VaultException("Vault is not available. Gateway changes require a connected vault session.");
+            }
+
+            GatewayUtils.EnsureGatewayApplicationAccess(vault, controller, operation);
         }
 
         private static bool TryResolveKsmApplication(VaultOnline vault, string identifier, out ApplicationRecord application)

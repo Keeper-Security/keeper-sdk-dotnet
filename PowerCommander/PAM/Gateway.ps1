@@ -70,6 +70,25 @@ function script:resolvePamSingleGatewayController {
     return $controller
 }
 
+function script:assertPamGatewayApplicationAccess {
+    Param (
+        [Parameter(Mandatory = $true)][object] $Controller,
+        [Parameter(Mandatory = $true)][string] $Operation
+    )
+
+    $vault = getVault
+    if (-not $vault) {
+        Write-Error -Message "Vault is not available. Gateway changes require a connected vault session." -ErrorAction Stop
+    }
+
+    try {
+        [KeeperSecurity.Plugins.PAM.GatewayUtils]::EnsureGatewayApplicationAccess($vault, $Controller, $Operation)
+    }
+    catch [KeeperSecurity.Plugins.PAM.PamException] {
+        Write-Error -Message (getPamErrorMessage -ErrorRecord $_) -ErrorAction Stop
+    }
+}
+
 function script:invokePamGatewayMutation {
     Param (
         [Parameter(Mandatory = $true)][scriptblock] $Action,
@@ -600,6 +619,8 @@ function Set-KeeperPamGateway {
         Write-Error -Message $_.Exception.Message -ErrorAction Stop
     }
 
+    assertPamGatewayApplicationAccess -Controller $controller -Operation 'edit the gateway'
+
     $auth = getPamAuth
     $hasName = -not [string]::IsNullOrWhiteSpace($Name)
     $hasNodeId = -not [string]::IsNullOrWhiteSpace($NodeId)
@@ -672,6 +693,8 @@ function Remove-KeeperPamGateway {
         Write-Error -Message $_.Exception.Message -ErrorAction Stop
     }
 
+    assertPamGatewayApplicationAccess -Controller $controller -Operation 'remove the gateway'
+
     $auth = getPamAuth
     $gatewayName = $controller.ControllerName
 
@@ -732,6 +755,8 @@ function Set-KeeperPamGatewayMaxInstances {
     catch [KeeperSecurity.Plugins.PAM.PamGatewayNotFoundException] {
         Write-Error -Message $_.Exception.Message -ErrorAction Stop
     }
+
+    assertPamGatewayApplicationAccess -Controller $controller -Operation 'set max instances of the gateway'
 
     $auth = getPamAuth
 

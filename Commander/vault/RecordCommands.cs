@@ -637,12 +637,18 @@ namespace Commander
             await context.Vault.UpdateRecord(record);
         }
 
-        public static async Task DownloadAttachmentCommand(this VaultContext context, DownloadAttachmentOptions options)
+        /// <summary>
+        /// Finds the classic record (by UID, path or title) or, failing that, the Keeper Drive (NSF) record
+        /// that an attachment command works on. Prints the reason and returns <c>false</c> when none is found.
+        /// </summary>
+        private static bool TryResolveAttachmentRecord(VaultContext context, string recordName,
+            out KeeperRecord record, out KeeperNSFRecord nsfRecord)
         {
-            if (context.Vault.TryGetKeeperRecord(options.RecordName, out var record))
+            nsfRecord = null;
+            if (context.Vault.TryGetKeeperRecord(recordName, out record))
             {
             }
-            else if (context.ResolvePath(options.RecordName, out var node, out var title))
+            else if (context.ResolvePath(recordName, out var node, out var title))
             {
                 foreach (var uid in node.Records)
                 {
@@ -654,9 +660,33 @@ namespace Commander
                 }
             }
 
+            // Not a classic record: try Keeper Drive (NSF) records by UID or title.
             if (record == null)
             {
-                Console.WriteLine($"Cannot resolve record {options.RecordName}");
+                try
+                {
+                    nsfRecord = context.Vault.ResolveKeeperNSFRecordStrict(recordName);
+                }
+                catch (AmbiguousNsfRecordException e)
+                {
+                    Console.WriteLine(e.Message);
+                    return false;
+                }
+            }
+
+            if (record == null && nsfRecord == null)
+            {
+                Console.WriteLine($"Cannot resolve record {recordName}");
+                return false;
+            }
+
+            return true;
+        }
+
+        public static async Task DownloadAttachmentCommand(this VaultContext context, DownloadAttachmentOptions options)
+        {
+            if (!TryResolveAttachmentRecord(context, options.RecordName, out var record, out var nsfRecord))
+            {
                 return;
             }
 
@@ -670,7 +700,10 @@ namespace Commander
                 options.OutputDirectory = dirEntry.FullName;
             }
 
-            var attas = context.Vault.RecordAttachments(record)
+            var allAttas = nsfRecord != null
+                ? context.Vault.RecordAttachments(nsfRecord)
+                : context.Vault.RecordAttachments(record);
+            var attas = allAttas
                 .Where(x =>
                 {
                     if (string.IsNullOrEmpty(options.FileName))
@@ -714,10 +747,19 @@ namespace Commander
                         continue;
                     }
 
+                    if (File.Exists(safePath) && !options.Overwrite)
+                    {
+                        Console.WriteLine($"Skipping {Path.GetFileName(safePath)}: file already exists. Use --overwrite to replace it.");
+                        continue;
+                    }
+
                     Console.Write($"Downloading {Path.GetFileName(safePath)} ...");
+                    // Download to a temporary file and move it into place only on success,
+                    // so a failed download never destroys an existing file or leaves a partial one.
+                    var tempPath = safePath + ".part";
                     try
                     {
-                        using (var stream = File.OpenWrite(safePath))
+                        using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write))
                         {
                             switch (atta)
                             {
@@ -727,14 +769,23 @@ namespace Commander
                                 case FileRecord fr:
                                     await context.Vault.DownloadFile(fr, stream);
                                     break;
+                                case KeeperNSFAttachment na:
+                                    await context.Vault.DownloadAttachment(nsfRecord, na.Id, stream);
+                                    break;
                             }
                         }
 
+                        if (File.Exists(safePath))
+                        {
+                            File.Delete(safePath);
+                        }
+                        File.Move(tempPath, safePath);
                         Console.WriteLine(" Done.");
                     }
                     catch (Exception e)
                     {
                         Console.WriteLine($"Failed: {e.Message}");
+                        try { File.Delete(tempPath); } catch (Exception) { /* best effort */ }
                     }
                 }
             }
@@ -746,24 +797,8 @@ namespace Commander
 
         public static async Task UploadAttachmentCommand(this VaultContext context, UploadAttachmentOptions options)
         {
-            if (context.Vault.TryGetKeeperRecord(options.RecordName, out var record))
+            if (!TryResolveAttachmentRecord(context, options.RecordName, out var record, out var nsfRecord))
             {
-            }
-            else if (context.ResolvePath(options.RecordName, out var node, out var title))
-            {
-                foreach (var uid in node.Records)
-                {
-                    if (!context.Vault.TryGetKeeperRecord(uid, out var r)) continue;
-                    if (string.CompareOrdinal(title, r.Title) != 0) continue;
-
-                    record = r;
-                    break;
-                }
-            }
-
-            if (record == null)
-            {
-                Console.WriteLine($"Cannot resolve record {options.RecordName}");
                 return;
             }
 
@@ -773,34 +808,47 @@ namespace Commander
                 return;
             }
 
-            var uploadTask = new FileAttachmentUploadTask(options.FileName);
-            await context.Vault.UploadAttachment(record, uploadTask);
+            var recordTitle = nsfRecord != null ? nsfRecord.Title : record.Title;
+            try
+            {
+                using (var uploadTask = new FileAttachmentUploadTask(options.FileName))
+                {
+                    Console.Write($"Uploading {Path.GetFileName(options.FileName)} ...");
+                    if (nsfRecord != null)
+                    {
+                        await context.Vault.UploadAttachment(nsfRecord, uploadTask);
+                    }
+                    else
+                    {
+                        await context.Vault.UploadAttachment(record, uploadTask);
+                    }
+                }
+
+                Console.WriteLine($" Done. Attached to record \"{recordTitle}\".");
+            }
+            catch (Exception)
+            {
+                Console.WriteLine(" Failed.");
+                // Let the command shell report the error, so scripts see a failed command.
+                throw;
+            }
         }
 
         public static async Task DeleteAttachmentCommand(this VaultContext context, DeleteAttachmentOptions options)
         {
-            if (context.Vault.TryGetKeeperRecord(options.RecordName, out var record))
+            if (!TryResolveAttachmentRecord(context, options.RecordName, out var record, out var nsfRecord))
             {
-            }
-            else if (context.ResolvePath(options.RecordName, out var node, out var title))
-            {
-                foreach (var uid in node.Records)
-                {
-                    if (!context.Vault.TryGetKeeperRecord(uid, out var r)) continue;
-                    if (string.CompareOrdinal(title, r.Title) != 0) continue;
-
-                    record = r;
-                    break;
-                }
-            }
-
-            if (record == null)
-            {
-                Console.WriteLine($"Cannot resolve record {options.RecordName}");
                 return;
             }
 
-            var attachments = context.Vault.RecordAttachments(record).ToArray();
+            IAttachment[] ListAttachments() => (nsfRecord != null
+                ? context.Vault.RecordAttachments(nsfRecord)
+                : context.Vault.RecordAttachments(record)).ToArray();
+            Task<bool> DeleteRecordAttachment(string attachmentId) => nsfRecord != null
+                ? context.Vault.DeleteAttachment(nsfRecord, attachmentId)
+                : context.Vault.DeleteAttachment(record, attachmentId);
+
+            var attachments = ListAttachments();
 
             if (attachments.Length == 0)
             {
@@ -817,7 +865,7 @@ namespace Commander
                 if (exactIdMatch != null)
                 {
                     Console.WriteLine($"Deleting attachment by ID '{fileName}':");
-                    var deleteSuccess = await context.Vault.DeleteAttachment(record, exactIdMatch.Id);
+                    var deleteSuccess = await DeleteRecordAttachment(exactIdMatch.Id);
 
                     if (deleteSuccess)
                     {
@@ -856,7 +904,7 @@ namespace Commander
                 var attachmentToDelete = attachmentsByName[0];
                 Console.WriteLine($"Deleting attachment '{fileName}':");
 
-                var deleteResult = await context.Vault.DeleteAttachment(record, attachmentToDelete.Id);
+                var deleteResult = await DeleteRecordAttachment(attachmentToDelete.Id);
 
                 if (deleteResult)
                 {
@@ -873,7 +921,7 @@ namespace Commander
                 Console.WriteLine($"  Files not found: {string.Join(", ", notFoundFiles)}");
 
                 // Refresh the array since there is a chance that some of the attachments are removed in earlier delete attachments call
-                attachments = context.Vault.RecordAttachments(record).ToArray();
+                attachments = ListAttachments();
                 Console.WriteLine("\nAvailable attachments:");
                 
                 foreach (var att in attachments)
@@ -1972,6 +2020,8 @@ namespace Commander
         [Option('f', "file", Required = false, Default = null, HelpText = "Attachment UID, name, or title")]
         public string FileName { get; set; }
 
+        [Option("overwrite", Required = false, Default = false, HelpText = "Replace files that already exist in the output directory")]
+        public bool Overwrite { get; set; }
 
         [Value(0, Required = true, MetaName = "record path or uid", HelpText = "Keeper Record")]
         public string RecordName { get; set; }

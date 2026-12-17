@@ -231,12 +231,67 @@ namespace Commander
             var hasTitle = options.Title != null;
             var hasType = options.RecordType != null;
             var hasNotes = options.Notes != null;
-            var hasFields = options.Fields != null && options.Fields.Any();
 
-            if (!hasTitle && !hasType && !hasNotes && !hasFields && !options.GeneratePassword)
+            // file=@path / file.<title>=@path add an attachment; file.<name>= (empty value) removes one.
+            List<string> plainSpecs;
+            List<NsfAttachmentUpload> addAttachments;
+            List<string> removeAttachments;
+            try
             {
-                Console.WriteLine("Error: At least one of --title, --type, --notes, --generate, or field values must be specified.");
+                SplitAttachmentSpecs(options.Fields, out plainSpecs, out addAttachments, out removeAttachments);
+            }
+            catch (ArgumentException ex)
+            {
+                Console.WriteLine($"Error: {ex.Message}");
                 return;
+            }
+            var hasFields = plainSpecs.Count > 0;
+            var hasAttachments = addAttachments.Count > 0 || removeAttachments.Count > 0;
+
+            if (!hasTitle && !hasType && !hasNotes && !hasFields && !hasAttachments && !options.GeneratePassword)
+            {
+                Console.WriteLine("Error: At least one of --title, --type, --notes, --generate, field values, or attachments (file=@<path>, file.<name or ID>=) must be specified.");
+                return;
+            }
+
+            KeeperNSFRecord nsfRecord = null;
+            // Removals are resolved to attachment IDs now, so uploading a file with the same name cannot change what is removed.
+            var removeTargets = new List<(string Name, string Id)>();
+            if (hasAttachments)
+            {
+                if (!context.Vault.TryGetKeeperNSFRecord(options.RecordUid, out nsfRecord))
+                {
+                    Console.WriteLine($"Error: NSF record '{options.RecordUid}' not found.");
+                    return;
+                }
+
+                foreach (var add in addAttachments)
+                {
+                    if (!File.Exists(add.Path))
+                    {
+                        Console.WriteLine($"Error: Upload attachment: file \"{add.Path}\" not found.");
+                        return;
+                    }
+                }
+
+                // Validate removals before changing anything.
+                var existing = context.Vault.RecordAttachments(nsfRecord).ToArray();
+                foreach (var name in removeAttachments)
+                {
+                    var matches = FindAttachmentMatches(existing, name);
+                    if (matches.Length > 1)
+                    {
+                        Console.WriteLine($"Error: There are multiple file attachments with name \"{name}\". Use attachment ID.");
+                        return;
+                    }
+                    if (matches.Length == 0)
+                    {
+                        Console.WriteLine($"Error: Attachment \"{name}\" not found on record '{options.RecordUid}'.");
+                        return;
+                    }
+
+                    removeTargets.Add((name, matches[0].Id));
+                }
             }
 
             if (hasType
@@ -254,7 +309,7 @@ namespace Commander
                 int parsedCount;
                 try
                 {
-                    fieldDict = NsfHelpers.ParseFieldSpecs(options.Fields, options.GeneratePassword, out parsedCount);
+                    fieldDict = NsfHelpers.ParseFieldSpecs(plainSpecs, options.GeneratePassword, out parsedCount);
                 }
                 catch (ArgumentException ex)
                 {
@@ -270,17 +325,133 @@ namespace Commander
 
             try
             {
-                await context.Vault.UpdateKeeperNSFRecord(
-                    options.RecordUid,
-                    hasTitle ? options.Title : null,
-                    hasType ? options.RecordType : null,
-                    hasNotes ? options.Notes : null,
-                    fieldDict);
-                Console.WriteLine($"Record '{options.RecordUid}' updated successfully.");
+                if (hasTitle || hasType || hasNotes || fieldDict != null)
+                {
+                    await context.Vault.UpdateKeeperNSFRecord(
+                        options.RecordUid,
+                        hasTitle ? options.Title : null,
+                        hasType ? options.RecordType : null,
+                        hasNotes ? options.Notes : null,
+                        fieldDict);
+                }
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"Error updating record: {ex.Message}");
+                return;
+            }
+
+            if (hasAttachments)
+            {
+                // Uploads run first and removals last, so a failed upload never leaves the record without its old file.
+                // Every step is committed on its own; the steps that completed are reported if one fails.
+                var completed = new List<string>();
+                try
+                {
+                    foreach (var add in addAttachments)
+                    {
+                        await context.Vault.SyncDown(false);
+                        context.Vault.TryGetKeeperNSFRecord(options.RecordUid, out nsfRecord);
+                        using (var uploadTask = new FileAttachmentUploadTask(add.Path))
+                        {
+                            if (!string.IsNullOrWhiteSpace(add.Title))
+                            {
+                                uploadTask.Title = add.Title;
+                            }
+                            Console.WriteLine($"Uploading {uploadTask.Name} ...");
+                            await context.Vault.UploadAttachment(nsfRecord, uploadTask);
+                            completed.Add($"uploaded \"{uploadTask.Name}\"");
+                        }
+                    }
+
+                    foreach (var target in removeTargets)
+                    {
+                        await context.Vault.SyncDown(false);
+                        context.Vault.TryGetKeeperNSFRecord(options.RecordUid, out nsfRecord);
+                        Console.WriteLine($"Removing {target.Name} ...");
+                        if (!await context.Vault.DeleteAttachment(nsfRecord, target.Id))
+                        {
+                            throw new VaultException($"Attachment \"{target.Name}\" (ID: {target.Id}) could not be removed.");
+                        }
+                        completed.Add($"removed \"{target.Name}\"");
+                    }
+                    await context.Vault.SyncDown(false);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Error updating attachments: {ex.Message}");
+                    Console.WriteLine(completed.Count > 0
+                        ? $"Completed before the error: {string.Join(", ", completed)}."
+                        : "No attachment changes were completed.");
+                    // Let the command shell report the error, so scripts see a failed command.
+                    throw;
+                }
+            }
+
+            Console.WriteLine($"Record '{options.RecordUid}' updated successfully.");
+        }
+
+        private sealed class NsfAttachmentUpload
+        {
+            public string Path;
+            public string Title;
+        }
+
+        private static IAttachment[] FindAttachmentMatches(IAttachment[] attachments, string name)
+        {
+            var byId = attachments.Where(x => string.Equals(x.Id, name, StringComparison.Ordinal)).ToArray();
+            if (byId.Length > 0) return byId;
+            return attachments.Where(x =>
+                string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(x.Title, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        }
+
+        private static void SplitAttachmentSpecs(IEnumerable<string> specs, out List<string> plain,
+            out List<NsfAttachmentUpload> adds, out List<string> removes)
+        {
+            plain = new List<string>();
+            adds = new List<NsfAttachmentUpload>();
+            removes = new List<string>();
+            foreach (var spec in specs ?? Enumerable.Empty<string>())
+            {
+                if (string.IsNullOrWhiteSpace(spec)) continue;
+                var eq = spec.IndexOf('=');
+                var key = (eq > 0 ? spec.Substring(0, eq) : spec).Trim();
+                var isFile = string.Equals(key, "file", StringComparison.OrdinalIgnoreCase)
+                    || key.StartsWith("file.", StringComparison.OrdinalIgnoreCase)
+                    || key.StartsWith("file:", StringComparison.OrdinalIgnoreCase);
+                if (!isFile || eq <= 0)
+                {
+                    plain.Add(spec);
+                    continue;
+                }
+
+                var label = key.Length > 5 ? key.Substring(5).Trim() : null;
+                var value = spec.Substring(eq + 1).Trim();
+                if (value.Length == 0)
+                {
+                    if (string.IsNullOrEmpty(label))
+                    {
+                        throw new ArgumentException(
+                            "\"file=\" needs an attachment name or ID to remove (file.<name or ID>=) or a path to upload (file=@<path>).");
+                    }
+                    removes.Add(label);
+                    continue;
+                }
+                if (!value.StartsWith("@"))
+                {
+                    // Only file=@<path> uploads; any other value belongs to an ordinary field such as a custom "file.x" text field.
+                    plain.Add(spec);
+                    continue;
+                }
+                value = value.Substring(1);
+                // Only "~" or "~/" refers to the current user's home folder; "~user" is not supported.
+                if (value == "~" || value.StartsWith("~/") || value.StartsWith("~\\"))
+                {
+                    value = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                        value.Substring(1).TrimStart('/', '\\'));
+                }
+                adds.Add(new NsfAttachmentUpload { Path = value, Title = label });
             }
         }
 
@@ -1212,7 +1383,7 @@ namespace Commander
         [Option('g', "generate", Required = false, HelpText = "Generate random password")]
         public bool GeneratePassword { get; set; }
 
-        [Value(1, Required = false, HelpText = "Fields: c.<type>.<label>=value (or c.<type>:<label>) for custom; f.<type>=value for standard only; c.<label>=value creates custom text; empty value clears (password=$GEN generates a password)")]
+        [Value(1, Required = false, HelpText = "Fields: c.<type>.<label>=value (or c.<type>:<label>) for custom; f.<type>=value for standard only; c.<label>=value creates custom text; empty value clears (password=$GEN generates a password). Attachments: file=@<path> or file.<title>=@<path> uploads; file.<name or ID>= (empty value) removes")]
         public IEnumerable<string> Fields { get; set; }
     }
 
