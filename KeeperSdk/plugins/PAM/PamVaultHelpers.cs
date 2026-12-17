@@ -7,6 +7,16 @@ using KeeperSecurity.Vault;
 
 namespace KeeperSecurity.Plugins.PAM
 {
+  internal sealed class PamFieldEditException : Exception
+  {
+    internal PamFieldEditException(string message) : base(message) { }
+  }
+
+  internal sealed class PamRecordLookupException : InvalidOperationException
+  {
+    internal PamRecordLookupException(string message) : base(message) { }
+  }
+
   /// <summary>
   /// Folder display info for PAM configuration list/detail output.
   /// </summary>
@@ -23,6 +33,7 @@ namespace KeeperSecurity.Plugins.PAM
   /// </summary>
   public static class PamVaultHelpers
   {
+    // Used only when the vault has no schema for this record type.
     private static readonly HashSet<string> SeedFieldFallbackTypes = new(StringComparer.Ordinal)
     {
       "pamDatabase", "pamDirectory", "pamMachine", PamRecordTypes.RemoteBrowser,
@@ -51,17 +62,18 @@ namespace KeeperSecurity.Plugins.PAM
     {
       if (record.FindTypedField("trafficEncryptionSeed", null, out var existing))
       {
+        if (existing is not TypedField<string> seedField)
+        {
+          throw new PamFieldEditException($"Unable to update traffic encryption seed on record {record.Uid}: field has an unexpected type.");
+        }
+
         if (existing.Count > 0 && !string.IsNullOrEmpty(existing.GetValueAt(0)?.ToString()))
         {
           return false;
         }
 
         var replacement = Convert.ToBase64String(CryptoUtils.GetRandomBytes(32));
-        existing.ObjectValue = replacement;
-        if (!string.Equals(existing.GetValueAt(0)?.ToString(), replacement, StringComparison.Ordinal))
-        {
-          throw new InvalidOperationException($"Unable to update traffic encryption seed on record {record.Uid}.");
-        }
+        seedField.TypedValue = replacement;
 
         return true;
       }
@@ -84,7 +96,7 @@ namespace KeeperSecurity.Plugins.PAM
       {
         if (field is not TypedField<FieldPamRemoteBrowserSettings> typed)
         {
-          throw new InvalidOperationException(
+          throw new PamFieldEditException(
             $"Unable to edit remote browser settings on record {record.Uid}: field has an unexpected type.");
         }
 
@@ -177,23 +189,29 @@ namespace KeeperSecurity.Plugins.PAM
 
       if (matches.Count > 1)
       {
-        throw new InvalidOperationException($"Record name '{identifier}' is not unique. Use record UID.");
+        throw new PamRecordLookupException($"Record name '{identifier}' is not unique. Use record UID.");
       }
 
       return null;
     }
 
     internal static async Task<TypedRecord> ResolveRecordForEditAsync(
-      VaultOnline vault, string identifier)
+      VaultOnline vault, string identifier, IEnumerable<string> allowedTypes)
     {
-      var record = ResolveRecord(vault, identifier, null);
+      if (TryGetTypedRecord(vault, identifier, out var byUid))
+      {
+        return byUid;
+      }
+      var record = ResolveRecord(vault, identifier, allowedTypes);
       if (record != null || vault == null || string.IsNullOrWhiteSpace(identifier))
       {
         return record;
       }
 
       await vault.SyncDown().ConfigureAwait(false);
-      return ResolveRecord(vault, identifier, null);
+      return TryGetTypedRecord(vault, identifier, out byUid)
+        ? byUid
+        : ResolveRecord(vault, identifier, allowedTypes);
     }
 
     public static SharedFolder FindSharedFolderForRecord(VaultOnline vault, string recordUid, string folderUidHint = null)

@@ -138,7 +138,7 @@ namespace KeeperSecurity.Plugins.PAM
     {
       var recordType = record.TypeName ?? "";
       var isRemoteBrowser = string.Equals(recordType, PamRecordTypes.RemoteBrowser, StringComparison.Ordinal);
-      var isCloudResource = string.Equals(recordType, "pamCloudResource", StringComparison.Ordinal);
+      var isCloudResource = string.Equals(recordType, PamRecordTypes.CloudResource, StringComparison.Ordinal);
       var browserKeyEvents = isRemoteBrowser || isCloudResource;
       var connectionsEnabled = string.Equals(options.Connections, "on", StringComparison.OrdinalIgnoreCase);
       var connectionsTri = PamRotationGraph.ConvertAllowedSetting(options.Connections);
@@ -180,7 +180,7 @@ namespace KeeperSecurity.Plugins.PAM
 
       var adminUid = ResolveAdminUid(vault, options.AdminUser, recordType);
       var dagAffecting = !string.IsNullOrWhiteSpace(options.Configuration)
-                        || !string.IsNullOrWhiteSpace(options.AdminUser)
+                        || adminUid != null
                         || !string.IsNullOrWhiteSpace(options.LaunchUser)
                         || options.ClearLaunchUser
                         || options.Connections != null
@@ -193,12 +193,14 @@ namespace KeeperSecurity.Plugins.PAM
         recordDirty = PamVaultHelpers.EnsureTrafficEncryptionSeed(vault, record);
         if (browserKeyEvents && options.KeyEvents != null)
         {
-          recordDirty |= ApplyRemoteBrowserKeyEvents(vault, record, options.KeyEvents, isCloudResource);
+          recordDirty |= isCloudResource
+            ? ApplyCloudKeyEvents(vault, record, options.KeyEvents)
+            : ApplyRemoteBrowserKeyEvents(vault, record, options.KeyEvents);
         }
 
-        recordDirty |= ApplyPamSettings(record, options, connectionsEnabled, browserKeyEvents);
+        recordDirty |= ApplyPamSettings(record, options);
       }
-      catch (InvalidOperationException ex)
+      catch (PamFieldEditException ex)
       {
         throw new PamConnectionException(ex.Message, ex);
       }
@@ -405,8 +407,7 @@ namespace KeeperSecurity.Plugins.PAM
 
       if (!LaunchCredentialRecordTypes.Contains(recordType))
       {
-        throw new PamConnectionException(
-          "--admin-user is only supported for pamMachine, pamDatabase, and pamDirectory records.");
+        return null;
       }
 
       var admin = PamVaultHelpers.ResolveRecord(vault, adminUser.Trim(), new[] { "pamUser" });
@@ -477,18 +478,20 @@ namespace KeeperSecurity.Plugins.PAM
     {
       try
       {
-        // Resolve without a type filter so EnsureRecordType can distinguish an unsupported type from a missing record.
-        return await PamVaultHelpers.ResolveRecordForEditAsync(vault, identifier).ConfigureAwait(false);
+        // Filter title matches, while the shared resolver still returns an unsupported record by UID for a clear type error.
+        var allowed = PamRecordTypes.ConnectionResource.Concat(PamRecordTypes.Configuration);
+        return await PamVaultHelpers.ResolveRecordForEditAsync(vault, identifier, allowed).ConfigureAwait(false);
       }
-      catch (InvalidOperationException ex)
+      catch (PamRecordLookupException ex)
       {
         throw new PamConnectionException(ex.Message, ex);
       }
     }
 
-    internal static bool ApplyPamSettings(
-      TypedRecord record, PamConnectionEditOptions options, bool connectionsOn, bool browserKeyEvents)
+    internal static bool ApplyPamSettings(TypedRecord record, PamConnectionEditOptions options)
     {
+      var connectionsOn = string.Equals(options.Connections, "on", StringComparison.OrdinalIgnoreCase);
+      var browserKeyEvents = PamRecordTypes.RemoteBrowserIsolation.Contains(record.TypeName ?? "");
       var dirty = false;
       var protocolRequested = options.Protocol != null;
       var portRequested = options.ConnectionsOverridePort != null;
@@ -579,29 +582,36 @@ namespace KeeperSecurity.Plugins.PAM
     /// <summary>
     /// Apply --key-events to pamRemoteBrowserSettings.connection.
     /// </summary>
-    internal static bool ApplyRemoteBrowserKeyEvents(
-      VaultOnline vault, TypedRecord record, string keyEvents, bool isCloudResource)
+    internal static bool ApplyCloudKeyEvents(VaultOnline vault, TypedRecord record, string keyEvents)
     {
-      if (isCloudResource)
+      record.FindTypedField("pamRemoteBrowserSettings", null, out var existing);
+      if (existing is TypedField<FieldPamRemoteBrowserSettings> typed)
       {
-        record.FindTypedField("pamRemoteBrowserSettings", null, out var existing);
-        if (existing is TypedField<FieldPamRemoteBrowserSettings> typed
-            && typed.Values.FirstOrDefault()?.Connection?.RecordingIncludeKeys
+        if (typed.Values.FirstOrDefault()?.Connection?.RecordingIncludeKeys
             == PamRotationGraph.ConvertAllowedSetting(keyEvents))
         {
           return false;
         }
-
-        if (string.Equals(keyEvents, "default", StringComparison.OrdinalIgnoreCase)
-            && !(existing is TypedField<FieldPamRemoteBrowserSettings> current
-                 && current.Values.FirstOrDefault()?.Connection?.RecordingIncludeKeys != null))
-        {
-          return false;
-        }
+      }
+      else if (existing == null && PamRotationGraph.ConvertAllowedSetting(keyEvents) == null)
+      {
+        return false;
       }
 
+      return ApplyRemoteBrowserKeyEventsCore(vault, record, keyEvents, ensureProtocol: false);
+    }
+
+    internal static bool ApplyRemoteBrowserKeyEvents(
+      VaultOnline vault, TypedRecord record, string keyEvents)
+    {
+      return ApplyRemoteBrowserKeyEventsCore(vault, record, keyEvents, ensureProtocol: true);
+    }
+
+    private static bool ApplyRemoteBrowserKeyEventsCore(
+      VaultOnline vault, TypedRecord record, string keyEvents, bool ensureProtocol)
+    {
       var dirty = PamVaultHelpers.EnsureRemoteBrowserSettings(
-        vault, record, out var settingsField, out var connection, ensureProtocol: !isCloudResource);
+        vault, record, out var settingsField, out var connection, ensureProtocol);
       dirty |= ApplyKeyEvents(connection, keyEvents);
       if (!dirty)
       {
