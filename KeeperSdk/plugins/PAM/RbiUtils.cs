@@ -86,7 +86,7 @@ namespace KeeperSecurity.Plugins.PAM
         PamRecordTypes.RemoteBrowserIsolation);
 
       var result = new PamRbiEditResult { RecordUid = record.Uid };
-      var isCloudResource = string.Equals(record.TypeName, "pamCloudResource", StringComparison.Ordinal);
+      var isCloudResource = string.Equals(record.TypeName, PamRecordTypes.CloudResource, StringComparison.Ordinal);
 
       bool dirty;
       TypedField<FieldPamRemoteBrowserSettings> settingsField;
@@ -97,7 +97,7 @@ namespace KeeperSecurity.Plugins.PAM
         dirty |= PamVaultHelpers.EnsureRemoteBrowserSettings(
           vault, record, out settingsField, out connection, ensureProtocol: !isCloudResource);
       }
-      catch (InvalidOperationException ex)
+      catch (PamFieldEditException ex)
       {
         throw new PamRbiException(ex.Message, ex);
       }
@@ -324,9 +324,10 @@ namespace KeeperSecurity.Plugins.PAM
     {
       try
       {
-        return await PamVaultHelpers.ResolveRecordForEditAsync(vault, identifier).ConfigureAwait(false);
+        return await PamVaultHelpers.ResolveRecordForEditAsync(
+          vault, identifier, PamRecordTypes.RemoteBrowserIsolation).ConfigureAwait(false);
       }
-      catch (InvalidOperationException ex)
+      catch (PamRecordLookupException ex)
       {
         throw new PamRbiException(ex.Message, ex);
       }

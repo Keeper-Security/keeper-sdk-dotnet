@@ -24,12 +24,13 @@ namespace KeeperSecurity.Plugins.PAM
       "pamRemoteBrowser");
 
     public const string RemoteBrowser = "pamRemoteBrowser";
+    public const string CloudResource = "pamCloudResource";
 
     public static readonly HashSet<string> ConnectionResource = Create(
-      "pamMachine", "pamDatabase", "pamDirectory", RemoteBrowser, "pamCloudResource");
+      "pamMachine", "pamDatabase", "pamDirectory", RemoteBrowser, CloudResource);
 
     public static readonly HashSet<string> RemoteBrowserIsolation = Create(
-      RemoteBrowser, "pamCloudResource");
+      RemoteBrowser, CloudResource);
 
     public static bool IsOfType(string recordType, ISet<string> set)
     {
@@ -58,7 +59,7 @@ namespace KeeperSecurity.Plugins.PAM
     /// PAM resource types that support workflow configuration.
     /// </summary>
     public static readonly HashSet<string> Workflow = Create(
-      "pamCloudResource",
+      CloudResource,
       "pamMachine",
       "pamDirectory",
       "pamDatabase",
