@@ -93,14 +93,14 @@ namespace KeeperSecurity.Vault
                         if (vault.TryGetSharedFolder(node.SharedFolderUid, out var sf))
                         {
                             folderKey = sf.SharedFolderKey;
-                            var accountUid = vault.Auth.AuthContext.AccountUid.Base64UrlEncode();
+                            var accountUid = vault.Auth.AuthContext.AccountUid?.Base64UrlEncode();
                             var username = vault.Auth.Username;
                             var canManageRecords = sf.UsersPermissions.Any(permission =>
                                 (!permission.Expiration.HasValue || permission.Expiration > DateTimeOffset.UtcNow) &&
                                 (permission.ManageRecords || permission.Owner) &&
                                 (permission.UserType == UserType.User &&
-                                 (string.Equals(permission.Uid, accountUid, StringComparison.Ordinal) ||
-                                  string.Equals(permission.Name, username, StringComparison.OrdinalIgnoreCase)) ||
+                                 ((accountUid != null && string.Equals(permission.Uid, accountUid, StringComparison.Ordinal)) ||
+                                  (username != null && string.Equals(permission.Name, username, StringComparison.OrdinalIgnoreCase))) ||
                                  permission.UserType == UserType.Team && vault.TryGetTeam(permission.Uid, out _)));
                             if (!canManageRecords)
                             {

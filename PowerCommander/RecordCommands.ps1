@@ -1879,14 +1879,14 @@ function Add-KeeperRecord {
                 $createdRecord = $vault.CreateRecord($record, $folderUid).GetAwaiter().GetResult()
             }
             catch {
-                $message = $_.Exception.GetBaseException().Message
+                $cause = $_.Exception.GetBaseException()
                 if ($Format -eq 'json') {
-                    [PSCustomObject]@{ status = 'error'; message = $message } | ConvertTo-Json -Compress
+                    [PSCustomObject]@{ status = 'error'; message = $cause.Message } | ConvertTo-Json -Compress
                 }
-                else {
-                    Write-Warning $message
-                }
-                return
+                $errorRecord = [System.Management.Automation.ErrorRecord]::new(
+                    $cause, 'KeeperRecordCreateFailed',
+                    [System.Management.Automation.ErrorCategory]::InvalidOperation, $folderUid)
+                $PSCmdlet.ThrowTerminatingError($errorRecord)
             }
             
             if (-not [string]::IsNullOrEmpty($SelfDestruct)) {
