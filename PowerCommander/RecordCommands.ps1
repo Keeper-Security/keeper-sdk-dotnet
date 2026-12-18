@@ -245,6 +245,84 @@ function script:Test-KeeperRestrictedRecordType {
     return [bool]($ids | Where-Object { [int]$_ -eq $type.Id })
 }
 
+# ---- propertyFile record type: "keyValuePairs" field support ----------------------------------
+
+function script:Test-KeeperKeyValuePairsFieldKey {
+    param([string] $FieldKey)
+    return $FieldKey -match '^(?i:[fc]\.)?keyValuePairs(?:[.=]|$)'
+}
+
+# Parses a field value: '@file', '$JSON:json' or inline 'KEY=VALUE; KEY2=VALUE2' (parsing is done by the SDK).
+# Objects (hashtable / PSCustomObject / arrays) are converted to JSON first.
+function script:ConvertTo-KeeperKeyValuePairInput {
+    param($Value, [string] $GroupName)
+    if (-not ('KeeperSecurity.Vault.KeyValuePairsLoader' -as [type])) {
+        throw 'The loaded KeeperSdk.dll does not support propertyFile (keyValuePairs). Copy the rebuilt KeeperSdk.dll into the module folder and start a new PowerShell session.'
+    }
+    try {
+        if ($Value -isnot [string]) {
+            $json = ConvertTo-Json -InputObject $Value -Depth 100 -Compress
+            return , [KeeperSecurity.Vault.KeyValuePairsLoader]::FromJson($json, $GroupName)
+        }
+        return , [KeeperSecurity.Vault.KeyValuePairsLoader]::ParseValue($Value, $GroupName)
+    }
+    catch {
+        # report the SDK message without the "Exception calling ..." wrapper
+        $inner = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+        throw [System.ArgumentException]::new($inner.Message)
+    }
+}
+
+# Adds, replaces or removes keyValuePairs groups on a typed record.
+#   keyValuePairs=...            unnamed group of the standard (or unlabeled custom) field
+#   f.keyValuePairs.NAME=...     add/replace standard group NAME, other groups preserved
+#   keyValuePairs.LABEL=... / c.keyValuePairs.LABEL=...   custom field labeled LABEL
+# An empty value clears the groups (or removes the named group / custom field).
+function script:Set-KeeperRecordKeyValuePairs {
+    param([KeeperSecurity.Vault.TypedRecord] $Record, [string] $FieldKey, $Value, [bool] $AutoMask = $true)
+    $custom = $false
+    $label = ''
+    if ($FieldKey -match '^(?i:f\.keyValuePairs)(?:\.(.*))?$') { $label = $Matches[1] }
+    elseif ($FieldKey -match '^(?i:c\.keyValuePairs)(?:\.(.*))?$') { $custom = $true; $label = $Matches[1] }
+    elseif ($FieldKey -match '^(?i:keyValuePairs)\.(.+)$') { $custom = $true; $label = $Matches[1] }
+    elseif ($FieldKey -notmatch '^(?i:keyValuePairs)$') { throw "Invalid keyValuePairs field specification '$FieldKey'." }
+    if ($null -eq $label) { $label = '' }
+
+    if ($null -eq $Value) { $Value = '' }
+    elseif ($Value -isnot [string]) { $Value = '$JSON:' + (ConvertTo-Json -InputObject $Value -Depth 100 -Compress) }
+
+    try {
+        $hasPairs = [KeeperSecurity.Vault.KeyValuePairsRecordExtensions]::AssignKeyValuePairs($Record, $label, $custom, $Value, $AutoMask)
+    }
+    catch {
+        $inner = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+        throw [System.ArgumentException]::new($inner.Message)
+    }
+    if (-not $hasPairs) {
+        Write-Warning "Field `"keyValuePairs`": no key/value pairs found in `"$Value`""
+    }
+}
+
+# Builds [NAME=]FILE arguments from -KeyValueFile ('=' separates NAME only if the whole value is not a file).
+function script:ConvertTo-KeeperKeyValueFileSpec {
+    param([string] $File)
+    $key = $null
+    $value = $null
+    [KeeperSecurity.Vault.KeyValuePairsUtils]::GetFileFieldSpec($File, [ref]$key, [ref]$value)
+    return @{ Key = $key; Value = $value }
+}
+
+# Masked, display-ready copy of a keyValuePairs group.
+function script:ConvertTo-KeeperPairGroupView {
+    param($Group, [bool] $Unmask)
+    $masked = [KeeperSecurity.Vault.KeyValuePairsUtils]::MaskGroup($Group, $Unmask)
+    [ordered]@{
+        id    = $masked.Id
+        name  = $masked.Name
+        pairs = @($masked.Pairs | ForEach-Object { [ordered]@{ key = $_.Key; value = $_.Value; notes = $_.Notes } })
+    }
+}
+
 function Get-KeeperRecordListItems {
     Param(
         [Parameter(Mandatory = $true)][KeeperSecurity.Vault.VaultOnline] $Vault,
@@ -390,7 +468,10 @@ function ConvertTo-KeeperClassicRecordJson {
                 $values = @(
                     for ($i = 0; $i -lt $field.Count; $i++) {
                         $value = $field.GetValueAt($i)
-                        if (([KeeperSecurity.Vault.RecordSecurity]::IsSensitive($field) -or
+                        if ($value -is [KeeperSecurity.Vault.FieldTypeKeyValuePairs]) {
+                            ConvertTo-KeeperPairGroupView $value $Unmask.IsPresent
+                        }
+                        elseif (([KeeperSecurity.Vault.RecordSecurity]::IsSensitive($field) -or
                             (Test-KeeperGetFieldSensitive $field.FieldName) -or
                             (Test-KeeperGetFieldSensitive $field.FieldLabel)) -and
                             -not $Unmask.IsPresent) {
@@ -483,6 +564,23 @@ function Show-KeeperClassicRecordDetail {
     elseif ($Record -is [KeeperSecurity.Vault.TypedRecord]) {
         foreach ($field in @($Record.Fields) + @($Record.Custom)) {
             $label = [KeeperSecurity.Utils.RecordTypesUtils]::GetTypedFieldName($field)
+            if ($field.FieldName -ieq 'keyValuePairs') {
+                $allGroups = @(for ($g = 0; $g -lt $field.Count; $g++) { $field.GetValueAt($g) })
+                $groups = @($allGroups | Where-Object { $_.Pairs | Where-Object { $_.Key -or $_.Value } })
+                if ($groups.Count -eq 0) { continue }
+                Write-DetailRow $label ''
+                foreach ($group in $groups) {
+                    if ($group.Name) { Write-DetailRow "  $($group.Name)" '' }
+                    foreach ($pair in ($group.Pairs | Where-Object { $_.Key -or $_.Value })) {
+                        $text = if ([KeeperSecurity.Vault.KeyValuePairsUtils]::IsPasswordKey($pair.Key)) {
+                            [KeeperSecurity.Vault.RecordSecurity]::Mask($pair.Value, $Unmask.IsPresent)
+                        } else { $pair.Value }
+                        if ($pair.Notes) { $text += "  ($($pair.Notes))" }
+                        Write-DetailRow "    $($pair.Key)" $text
+                    }
+                }
+                continue
+            }
             $values = @([KeeperSecurity.Utils.RecordTypesUtils]::GetTypedFieldValues($field))
             for ($i = 0; $i -lt [Math]::Max($values.Count, 1); $i++) {
                 $value = if ($i -lt $values.Count) { $values[$i] } else { '' }
@@ -1523,6 +1621,19 @@ function Add-KeeperRecord {
 	.Parameter Format
 	Output format: table (default) or json. json returns record_uid and, when -SelfDestruct is used, share_url.
 
+	.Parameter KeyValuePair
+	propertyFile (keyValuePairs) pairs for the unnamed group: "KEY=VALUE; KEY2=VALUE2" (';' or new line
+	separated) or $JSON:<json>. Repeatable. Typed records only.
+
+	.Parameter KeyValueFile
+	Loads a .env, .properties, .json, .yaml, .yml or .toml file as a keyValuePairs group: [NAME=]FILE.
+	The file name is the group name unless NAME is given. Repeatable. YAML/TOML need YamlDotNet.dll /
+	Tomlyn.dll in the module folder.
+
+	.Parameter NoAutoMask
+	Keep password-like keys (password, secret, token, API_KEY...) as plain pairs instead of storing them
+	as masked custom password fields.
+
 	.Parameter Fields
 	A list of record Fields. See DESCRIPTION
     
@@ -1602,6 +1713,14 @@ function Add-KeeperRecord {
     Creates a login record with a custom passphrase (5 words, "-" separator, caps and digits on).
 
     .EXAMPLE
+    PS> Add-KeeperRecord -RecordType propertyFile -Title "App config" -KeyValuePair "PORT=443; APP_ENV=prod"
+    PS> Add-KeeperRecord -RecordType propertyFile -Title "App config" "f.keyValuePairs.Overrides=PORT=8443; APP_ENV=staging"
+    PS> Add-KeeperRecord -RecordType propertyFile -Title "App config" -KeyValueFile Overrides=./overrides.env
+    PS> Add-KeeperRecord -Uid <recordUid> "f.keyValuePairs.Overrides=PORT=8443"
+    f.keyValuePairs.NAME=... adds or replaces group NAME and preserves other groups; an empty value removes it.
+    keyValuePairs.LABEL=... addresses a custom keyValuePairs field labeled LABEL.
+
+    .EXAMPLE
     PS> Add-KeeperRecord -Uid <recordUid> -GeneratePassphrase
     Updates an existing record's password field with a new generated passphrase (default rules).
 
@@ -1624,6 +1743,9 @@ function Add-KeeperRecord {
         [Parameter()] [string] $Notes,
         [Parameter()] [string] $SelfDestruct,
         [Parameter()] [ValidateSet('table', 'json')] [string] $Format = 'table',
+        [Parameter()] [string[]] $KeyValuePair,
+        [Parameter()] [string[]] $KeyValueFile,
+        [Parameter()] [switch] $NoAutoMask,
         [Parameter(ValueFromRemainingArguments = $true)] $Extra
     )
 
@@ -1738,6 +1860,25 @@ function Add-KeeperRecord {
             if (-not (Set-KeeperPassphraseField -FieldDict $fields -PassphraseRuleValues $PassphraseRuleValues)) {
                 return
             }
+        }
+
+        # keyValuePairs fields are handled separately (several groups may be supplied)
+        $pairSpecs = [System.Collections.Generic.List[object]]::new()
+        foreach ($name in @($fields.Keys)) {
+            if (Test-KeeperKeyValuePairsFieldKey $name) {
+                $pairSpecs.Add(@{ Key = $name; Value = $fields[$name] })
+                $fields.Remove($name)
+            }
+        }
+        foreach ($text in @($KeyValuePair)) {
+            if ($null -ne $text) { $pairSpecs.Add(@{ Key = 'keyValuePairs'; Value = $text }) }
+        }
+        foreach ($file in @($KeyValueFile)) {
+            if ($file) { $pairSpecs.Add((ConvertTo-KeeperKeyValueFileSpec $file)) }
+        }
+        if ($pairSpecs.Count -gt 0 -and $record -isnot [KeeperSecurity.Vault.TypedRecord]) {
+            Write-Error -Message 'keyValuePairs fields are supported by typed records only (for example -RecordType propertyFile).' -ErrorAction Stop
+            return
         }
 
         foreach ($fieldName in $fields.Keys) {
@@ -1856,6 +1997,13 @@ function Add-KeeperRecord {
                     }
                 }
             }
+        }
+        foreach ($spec in $pairSpecs) {
+            $pairValue = $spec.Value
+            if ($pairValue -is [securestring]) {
+                $pairValue = (New-Object PSCredential 'a', $pairValue).GetNetworkCredential().Password
+            }
+            Set-KeeperRecordKeyValuePairs -Record $record -FieldKey $spec.Key -Value $pairValue -AutoMask (-not $NoAutoMask.IsPresent)
         }
         $saveRecord = $true
     }
@@ -3011,8 +3159,9 @@ function Get-KeeperRecordHistory {
                                 if ($prevField) { $pv = Get-TypedFieldValueString -Field $prevField }
                             }
                             & $addDiff "($($label.ToLower()))" $cv $pv `
-                                ([KeeperSecurity.Vault.RecordSecurity]::IsSensitive($field.FieldName, $field.FieldLabel)) `
-                                ([KeeperSecurity.Vault.RecordSecurity]::IsPassword($field.FieldName, $field.FieldLabel))
+                                ([KeeperSecurity.Vault.RecordSecurity]::IsSensitive($field.FieldName, $field.FieldLabel) -or
+                                    [KeeperSecurity.Vault.RecordSecurity]::ContainsPasswordPair($field)) `
+                                ([KeeperSecurity.Vault.RecordSecurity]::IsPassword($field))
                         }
                     }
                     if ($fieldSet.Previous) {
@@ -3023,8 +3172,9 @@ function Get-KeeperRecordHistory {
                             if ($sameField) { continue }
                             $label = if ($field.FieldLabel) { $field.FieldLabel } else { $field.FieldName }
                             & $addDiff "($($label.ToLower()))" '' (Get-TypedFieldValueString -Field $field) `
-                                ([KeeperSecurity.Vault.RecordSecurity]::IsSensitive($field.FieldName, $field.FieldLabel)) `
-                                ([KeeperSecurity.Vault.RecordSecurity]::IsPassword($field.FieldName, $field.FieldLabel))
+                                ([KeeperSecurity.Vault.RecordSecurity]::IsSensitive($field.FieldName, $field.FieldLabel) -or
+                                    [KeeperSecurity.Vault.RecordSecurity]::ContainsPasswordPair($field)) `
+                                ([KeeperSecurity.Vault.RecordSecurity]::IsPassword($field))
                         }
                     }
                 }
@@ -3092,7 +3242,8 @@ function Get-KeeperRecordHistory {
                             foreach ($field in $fieldSet) {
                                 $label = if ($field.FieldLabel) { $field.FieldLabel } else { $field.FieldName }
                                 & $addField $label.ToLower() (Get-TypedFieldValueString -Field $field) `
-                                    ([KeeperSecurity.Vault.RecordSecurity]::IsSensitive($field.FieldName, $field.FieldLabel))
+                                    ([KeeperSecurity.Vault.RecordSecurity]::IsSensitive($field.FieldName, $field.FieldLabel) -or
+                                        [KeeperSecurity.Vault.RecordSecurity]::ContainsPasswordPair($field))
                             }
                         }
                     }

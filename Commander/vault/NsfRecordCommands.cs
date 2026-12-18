@@ -196,18 +196,22 @@ namespace Commander
                     return;
                 }
             }
+            var fieldSpecs = VaultContext.GetFieldSpecs(options.Fields, options.KeyValuePairs, options.KeyValueFiles).ToArray();
             Dictionary<string, object> fieldDict = null;
-            if ((options.Fields != null && options.Fields.Any()) || options.GeneratePassword)
+            if (fieldSpecs.Length > 0 || options.GeneratePassword)
             {
                 try
                 {
-                    fieldDict = NsfHelpers.ParseFieldSpecs(options.Fields, options.GeneratePassword, out _);
+                    fieldDict = NsfHelpers.ParseFieldSpecs(fieldSpecs, options.GeneratePassword, out _,
+                        !options.NoAutoMask);
                 }
                 catch (ArgumentException ex)
                 {
                     Console.WriteLine($"Error: {ex.Message}");
                     return;
                 }
+
+                NsfHelpers.RemoveEmptyNsfKeyValuePairGroups(fieldDict);
             }
 
             try
@@ -231,7 +235,8 @@ namespace Commander
             var hasTitle = options.Title != null;
             var hasType = options.RecordType != null;
             var hasNotes = options.Notes != null;
-            var hasFields = options.Fields != null && options.Fields.Any();
+            var fieldSpecs = VaultContext.GetFieldSpecs(options.Fields, options.KeyValuePairs, options.KeyValueFiles).ToArray();
+            var hasFields = fieldSpecs.Length > 0;
 
             if (!hasTitle && !hasType && !hasNotes && !hasFields && !options.GeneratePassword)
             {
@@ -254,7 +259,8 @@ namespace Commander
                 int parsedCount;
                 try
                 {
-                    fieldDict = NsfHelpers.ParseFieldSpecs(options.Fields, options.GeneratePassword, out parsedCount);
+                    fieldDict = NsfHelpers.ParseFieldSpecs(fieldSpecs, options.GeneratePassword, out parsedCount,
+                        !options.NoAutoMask);
                 }
                 catch (ArgumentException ex)
                 {
@@ -265,6 +271,11 @@ namespace Commander
                 {
                     Console.WriteLine("Error: No valid field values were parsed. Use key=value (e.g. login=a12).");
                     return;
+                }
+
+                if (fieldDict != null && context.Vault.TryGetKeeperNSFRecord(options.RecordUid, out var existingRecord))
+                {
+                    NsfHelpers.MergeNsfKeyValuePairs(existingRecord, fieldDict);
                 }
             }
 
@@ -1174,7 +1185,7 @@ namespace Commander
         }
     }
 
-    class NsfRecordAddOptions
+    class NsfRecordAddOptions : KeyValuePairsOptions
     {
         [Option("folder", Required = false, HelpText = "folder name or UID to store record")]
         public string FolderUid { get; set; }
@@ -1195,7 +1206,7 @@ namespace Commander
         public IEnumerable<string> Fields { get; set; }
     }
 
-    class NsfRecordUpdateOptions
+    class NsfRecordUpdateOptions : KeyValuePairsOptions
     {
         [Value(0, Required = true, HelpText = "Record UID")]
         public string RecordUid { get; set; }

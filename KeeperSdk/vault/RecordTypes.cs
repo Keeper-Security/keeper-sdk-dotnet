@@ -468,6 +468,92 @@ namespace KeeperSecurity.Vault
     }
 
     /// <summary>
+    /// A single key/value entry in a "keyValuePairs" group.
+    /// </summary>
+    [DataContract]
+    public class KeyValuePairEntry : IExtensibleDataObject
+    {
+        /// <summary>Gets or sets the key.</summary>
+        [DataMember(Name = "key", EmitDefaultValue = true)]
+        public string Key { get; set; } = "";
+
+        /// <summary>Gets or sets the value.</summary>
+        [DataMember(Name = "value", EmitDefaultValue = true)]
+        public string Value { get; set; } = "";
+
+        /// <summary>Gets or sets the notes.</summary>
+        [DataMember(Name = "notes", EmitDefaultValue = true)]
+        public string Notes { get; set; } = "";
+
+        /// <exclude />
+        public ExtensionDataObject ExtensionData { get; set; }
+    }
+
+    /// <summary>
+    /// "keyValuePairs" field type: a named group of key/value pairs (propertyFile record type).
+    /// Each value of the field is one group.
+    /// </summary>
+    [DataContract]
+    public class FieldTypeKeyValuePairs : FieldTypeBase, IFieldTypeSerialize
+    {
+        /// <summary>Gets or sets the group id.</summary>
+        [DataMember(Name = "id", EmitDefaultValue = true)]
+        public string Id { get; set; } = "";
+
+        /// <summary>Gets or sets the group name.</summary>
+        [DataMember(Name = "name", EmitDefaultValue = true)]
+        public string Name { get; set; } = "";
+
+        /// <summary>Gets or sets the key/value pairs.</summary>
+        [DataMember(Name = "pairs", EmitDefaultValue = true)]
+        public List<KeyValuePairEntry> Pairs { get; set; } = new List<KeyValuePairEntry>();
+
+        private static readonly string[] GroupElements = { "id", "name" };
+
+        /// <inheritdoc />
+        public IEnumerable<string> Elements => GroupElements;
+
+        /// <inheritdoc />
+        public IEnumerable<string> ElementValues
+        {
+            get
+            {
+                yield return Id;
+                yield return Name;
+            }
+        }
+
+        /// <inheritdoc />
+        public bool SetElementValue(string element, string value)
+        {
+            switch (element)
+            {
+                case "id": Id = value; return true;
+                case "name": Name = value; return true;
+                default: return false;
+            }
+        }
+
+        /// <summary>
+        /// Sets pairs from inline text: <c>KEY=VALUE</c> entries separated by ';' or new lines.
+        /// </summary>
+        public void SetValueAsString(string value)
+        {
+            Pairs = KeyValuePairsUtils.ParseText(value);
+            if (string.IsNullOrEmpty(Id))
+            {
+                Id = CryptoUtils.GenerateUid();
+            }
+        }
+
+        /// <inheritdoc />
+        public string GetValueAsString()
+        {
+            return KeyValuePairsUtils.ExportGroup(this);
+        }
+    }
+
+    /// <summary>
     /// "host" field type
     /// </summary>
     [DataContract]
@@ -1622,6 +1708,7 @@ namespace KeeperSecurity.Vault
                 new FieldType("pamRemoteBrowserSettings", typeof(FieldPamRemoteBrowserSettings),
                     "{'connection': {'protocol': 'http'}}", "PAM Remote Browser Isolation settings"),
                 new FieldType("schedule", typeof(FieldSchedule), "{'type': '', 'time': '', 'cron', 'month': '', 'weekday': '', 'monthDay': ''}", "schedule information"),
+                new FieldType("keyValuePairs", typeof(FieldTypeKeyValuePairs), "{'id': '', 'name': '', 'pairs': []}", "named groups of key/value pairs; can be loaded from .env, .properties, .json, .yaml, .toml files"),
             };
 
             foreach (var t in types)
@@ -1645,6 +1732,7 @@ namespace KeeperSecurity.Vault
                 new RecordField("birthDate", _fieldTypes["date"], RecordFieldMultiple.Never),
                 new RecordField("securityQuestion", _fieldTypes["securityQuestion"], RecordFieldMultiple.Always),
                 new RecordField("fileRef", _fieldTypes["fileRef"], RecordFieldMultiple.Always),
+                new RecordField("keyValuePairs", _fieldTypes["keyValuePairs"], RecordFieldMultiple.Optional),
 
                 new RecordField("pamResources", _fieldTypes["pamResources"], RecordFieldMultiple.Never),
                 new RecordField("pamSettings", _fieldTypes["pamSettings"], RecordFieldMultiple.Never),

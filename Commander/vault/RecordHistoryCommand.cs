@@ -241,7 +241,8 @@ namespace Commander
                         var value = string.Join(", ", field.GetTypedFieldValues());
                         if (!string.IsNullOrEmpty(value))
                         {
-                            WriteField(label.ToLower(), RecordSecurity.IsSensitive(field) ? RecordSecurity.Mask(value, unmask) : value);
+                            WriteField(label.ToLower(), RecordSecurity.IsSensitive(field) || RecordSecurity.ContainsPasswordPair(field)
+                                ? RecordSecurity.Mask(value, unmask) : value);
                             passwordRevealed |= unmask && RecordSecurity.IsPassword(field);
                         }
                     }
@@ -412,7 +413,7 @@ namespace Commander
                             diffs.Add(new FieldDiff
                             {
                                 Field = $"({label.ToLower()})", NewValue = value, OldValue = "",
-                                Sensitive = RecordSecurity.IsSensitive(field),
+                                Sensitive = RecordSecurity.IsSensitive(field) || RecordSecurity.ContainsPasswordPair(field),
                                 Password = RecordSecurity.IsPassword(field)
                             });
                         }
@@ -445,7 +446,7 @@ namespace Commander
                             diffs.Add(new FieldDiff
                             {
                                 Field = $"({label.ToLower()})", NewValue = currentValue, OldValue = previousValue,
-                                Sensitive = RecordSecurity.IsSensitive(field),
+                                Sensitive = RecordSecurity.IsSensitive(field) || RecordSecurity.ContainsPasswordPair(field),
                                 Password = RecordSecurity.IsPassword(field)
                             });
                         }
@@ -463,7 +464,7 @@ namespace Commander
                         diffs.Add(new FieldDiff
                         {
                             Field = $"({label.ToLowerInvariant()})", NewValue = "", OldValue = oldValue,
-                            Sensitive = RecordSecurity.IsSensitive(field),
+                            Sensitive = RecordSecurity.IsSensitive(field) || RecordSecurity.ContainsPasswordPair(field),
                             Password = RecordSecurity.IsPassword(field)
                         });
                     }

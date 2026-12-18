@@ -54,6 +54,8 @@
     <Content Include="PowerCommander.format.ps1xml" />
     <Content Include="PowerCommander.types.ps1xml" />
     <Content Include="README.md" />
+    <Content Include="Tomlyn.dll" />
+    <Content Include="YamlDotNet.dll" />
     <Content Include="..\KeeperSdk\auth\WindowsWebAuthnSecurityKeyUI.cs">
       <Link>WindowsWebAuthnSecurityKeyUI.cs</Link>
     </Content>

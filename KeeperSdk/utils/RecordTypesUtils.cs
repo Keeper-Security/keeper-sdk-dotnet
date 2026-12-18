@@ -354,6 +354,14 @@ namespace KeeperSecurity.Utils
                                     }
 
                                     break;
+                                case FieldTypeKeyValuePairs ftkv:
+                                    var pairCount = ftkv.Pairs?.Count ?? 0;
+                                    if (!string.IsNullOrEmpty(ftkv.Name) || pairCount > 0)
+                                    {
+                                        yield return $"{ftkv.Name} ({pairCount} pairs)".Trim();
+                                    }
+
+                                    break;
                                 case FieldTypeKeyPair ftpk:
                                     if (!string.IsNullOrEmpty(ftpk.PrivateKey) && !string.IsNullOrEmpty(ftpk.PublicKey))
                                     {

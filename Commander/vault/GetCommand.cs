@@ -266,6 +266,31 @@ namespace Commander
                             totps.AddRange(sf.Values.Where(x => !string.IsNullOrEmpty(x)));
                         }
                     }
+                    else if (f is TypedField<FieldTypeKeyValuePairs> kvf)
+                    {
+                        var groups = kvf.Values
+                            .Select(g => (Group: g, Pairs: g.Pairs.Where(p => !string.IsNullOrEmpty(p.Key) || !string.IsNullOrEmpty(p.Value)).ToList()))
+                            .Where(x => x.Pairs.Count > 0)
+                            .ToList();
+                        if (groups.Count == 0) continue;
+                        tab.AddRow($"{f.GetTypedFieldName()}:", "");
+                        foreach (var (group, pairs) in groups)
+                        {
+                            if (!string.IsNullOrEmpty(group.Name))
+                            {
+                                tab.AddRow($"  {group.Name}:", "");
+                            }
+
+                            foreach (var pair in pairs)
+                            {
+                                var line = KeyValuePairsUtils.IsPasswordKey(pair.Key)
+                                    ? RecordSecurity.Mask(pair.Value, unmask)
+                                    : pair.Value ?? "";
+                                if (!string.IsNullOrEmpty(pair.Notes)) line += $"  ({pair.Notes})";
+                                tab.AddRow($"    {pair.Key}:", line);
+                            }
+                        }
+                    }
                     else
                     {
                         var label = f.GetTypedFieldName();
@@ -423,8 +448,17 @@ namespace Commander
         {
             var values = Enumerable.Range(0, field.Count)
                 .Select(i => field.GetValueAt(i))
-                .Select(value => (RecordSecurity.IsSensitive(field) || IsGetFieldSensitive(field.FieldName) || IsGetFieldSensitive(field.FieldLabel)) && !unmask
-                    ? (object)RecordSecurity.Mask(value?.ToString(), false) : value)
+                .Select(value =>
+                {
+                    if (value is FieldTypeKeyValuePairs pairs)
+                    {
+                        return (object)(unmask ? pairs : KeyValuePairsUtils.MaskGroup(pairs));
+                    }
+
+                    return (RecordSecurity.IsSensitive(field) || IsGetFieldSensitive(field.FieldName) || IsGetFieldSensitive(field.FieldLabel)) && !unmask
+                        ? RecordSecurity.Mask(value?.ToString(), false)
+                        : value;
+                })
                 .ToArray();
             var json = new Dictionary<string, object>
             {

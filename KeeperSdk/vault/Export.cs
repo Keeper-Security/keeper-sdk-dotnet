@@ -220,10 +220,11 @@ namespace KeeperSecurity
                             var key = string.IsNullOrEmpty(fieldLabel) 
                                 ? $"${fieldName}" 
                                 : $"${fieldName}:{fieldLabel}";
-                            
-                            if (IsValidFieldValue(field.ObjectValue))
+
+                            var fieldValue = GetFieldExportValue(field);
+                            if (IsValidFieldValue(fieldValue))
                             {
-                                customFields[key] = field.ObjectValue;
+                                customFields[key] = fieldValue;
                             }
                         }
                     }
@@ -238,10 +239,11 @@ namespace KeeperSecurity
                         var key = string.IsNullOrEmpty(fieldLabel) 
                             ? $"${fieldName}" 
                             : $"${fieldName}:{fieldLabel}";
-                        
-                        if (IsValidFieldValue(field.ObjectValue))
+
+                        var fieldValue = GetFieldExportValue(field);
+                        if (IsValidFieldValue(fieldValue))
                         {
-                            customFields[key] = field.ObjectValue;
+                            customFields[key] = fieldValue;
                         }
                     }
                 }
@@ -252,6 +254,13 @@ namespace KeeperSecurity
                 }
 
                 return record;
+            }
+
+            private static object GetFieldExportValue(ITypedField field)
+            {
+                return field is TypedField<FieldTypeKeyValuePairs> keyValuePairs
+                    ? keyValuePairs.Values.ToArray()
+                    : field.ObjectValue;
             }
 
             /// <summary>

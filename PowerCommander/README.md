@@ -82,6 +82,27 @@ Implementation: SQLite assemblies are loaded from `StorageUtils` with `AssemblyR
 | [Get-KeeperPasswordVisible](Get-KeeperPasswordVisible)                               |                  | Show/hide secret fields setting
 | [Set-KeeperPasswordVisible](Get-KeeperPasswordVisible)                               |                  | Sets whether password fields should be visible or not
 
+### Property file (propertyFile) records
+
+`Add-KeeperRecord` supports `keyValuePairs` fields for the `propertyFile` record type:
+
+```powershell
+Add-KeeperRecord -RecordType propertyFile -Title "App config" -KeyValuePair "PORT=443; APP_ENV=prod"
+Add-KeeperRecord -RecordType propertyFile -Title "App config" "f.keyValuePairs.Overrides=PORT=8443; APP_ENV=staging"
+Add-KeeperRecord -RecordType propertyFile -Title "App config" -KeyValueFile Overrides=./overrides.env
+Add-KeeperRecord -Uid <record-uid> "f.keyValuePairs.Overrides=PORT=8443"
+```
+
+`-KeyValuePair` fills the unnamed group; `f.keyValuePairs.NAME=...` adds or replaces group `NAME` and keeps other groups
+(an empty value removes it); `keyValuePairs.LABEL=...` addresses a custom field labeled `LABEL`. Files may be `.env`,
+`.properties`, `.json`, `.yaml`, `.yml` or `.toml` (YAML/TOML need `YamlDotNet.dll` / `Tomlyn.dll` in the module folder).
+Password-like keys (`API_KEY`, `password`, `token`...) are stored as masked password fields unless `-NoAutoMask` is used.
+
+An empty value clears: `-KeyValuePair ""` clears the unnamed group, `f.keyValuePairs.NAME=` removes group `NAME`. An empty `-KeyValueFile` value is ignored.
+
+`Add-KeeperNSFRecord` / `Edit-KeeperNSFRecord` accept the same `-KeyValuePair`, `-KeyValueFile`, `-NoAutoMask` options and `f.keyValuePairs.NAME=...` specs;
+when editing, groups that are not mentioned are preserved. `Get-KeeperRecord` / `Get-KeeperNSFRecord` mask password-like pair values unless `-Unmask` is used.
+
 ### Trash Management Cmdlets
 
 Trash status values are `Record`, `Share` (an orphaned shared record), `Folder` (a deleted shared folder or its records), `NSF Record`, and `NSF Folder`.
