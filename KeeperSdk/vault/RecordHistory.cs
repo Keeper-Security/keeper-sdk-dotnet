@@ -36,7 +36,11 @@ namespace KeeperSecurity
                 var separator = reference.Replace('\\', '/').LastIndexOf('/');
                 if (separator >= 0)
                 {
-                    return ResolveRecordHistoryPath(reference.Replace('\\', '/'), separator);
+                    var pathResult = ResolveRecordHistoryPath(reference.Replace('\\', '/'), separator);
+                    if (pathResult.Status != RecordUidResolutionStatus.NotFound)
+                    {
+                        return pathResult;
+                    }
                 }
 
                 var records = KeeperRecords.Select(record =>
@@ -473,12 +477,7 @@ namespace KeeperSecurity
                         return null;
                     case TypedRecord tr when tr.FindTypedField("host", null, out var rf):
                     {
-                        var totp = rf.GetExternalValue();
-                        if (!string.IsNullOrEmpty(totp))
-                        {
-                            Debug.WriteLine(totp);
-                        }
-                        return totp;
+                        return rf.GetExternalValue();
                     }
                     default:
                         return "";
@@ -493,12 +492,7 @@ namespace KeeperSecurity
                         return null;
                     case TypedRecord tr when tr.FindTypedField("address", null, out var rf):
                     {
-                        var totp = rf.GetExternalValue();
-                        if (!string.IsNullOrEmpty(totp))
-                        {
-                            Debug.WriteLine(totp);
-                        }
-                        return totp;
+                        return rf.GetExternalValue();
                     }
                     default:
                         return "";
@@ -513,12 +507,7 @@ namespace KeeperSecurity
                         return null;
                     case TypedRecord tr when tr.FindTypedField("paymentCard", null, out var rf):
                     {
-                        var totp = rf.GetExternalValue();
-                        if (!string.IsNullOrEmpty(totp))
-                        {
-                            Debug.WriteLine(totp);
-                        }
-                        return totp;
+                        return rf.GetExternalValue();
                     }
                     default:
                         return "";

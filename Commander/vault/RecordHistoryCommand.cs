@@ -36,6 +36,11 @@ namespace Commander
                 if (resolution.Status == RecordUidResolutionStatus.Ambiguous)
                 {
                     Console.WriteLine($"Error: Multiple records found matching '{options.Record}'. Please use UID.");
+                    Console.WriteLine($"{"Title",-30} UID");
+                    foreach (var match in resolution.Matches)
+                    {
+                        Console.WriteLine($"{match.Title,-30} {match.Uid}");
+                    }
                     return;
                 }
                 var recordUid = resolution.Uid;
