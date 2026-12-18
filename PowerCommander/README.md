@@ -279,12 +279,14 @@ For NSF field updates, the first dot or colon after `c.` or `f.` separates the f
 
 
 ### Reporting Cmdlets
+`nsf-record-history` is an alias of `Get-KeeperRecordHistory`; either name accepts classic or NSF records. Restore saves the selected revision as a new update and queues a revision-restored audit event. NSF restore writes typed record data and does not restore file contents outside that data. PowerShell retains its existing `-WhatIf` and `-Confirm` support.
+
 | Cmdlet name                                             | Alias            | Description
 |---------------------------------------------------------|------------------|----------------------------
 | [Get-KeeperPasswordReport](https://docs.keeper.io/en/keeperpam/commander-sdk/keeper-commander-sdks/sdk-command-reference/miscellaneous-commands#power-commander-12)                                |                  | Retrieves password report based on policy and strengths
 | [Get-KeeperFileReport](https://docs.keeper.io/en/keeperpam/commander-sdk/keeper-commander-sdks/sdk-command-reference/record-commands#power-commander-5)                                    | file-report      | List records with file attachments and optionally verify download accessibility
 | [Find-KeeperDuplicateRecords](https://docs.keeper.io/en/keeperpam/commander-sdk/keeper-commander-sdks/sdk-command-reference/record-commands#power-commander-4)                             | find-duplicates  | Find records with duplicate passwords or other criteria
-| [Get-KeeperRecordHistory](https://docs.keeper.io/en/keeperpam/commander-sdk/keeper-commander-sdks/sdk-command-reference/record-commands#power-commander-2)                                 | krh              | Get version history for a Keeper record
+| [Get-KeeperRecordHistory](https://docs.keeper.io/en/keeperpam/commander-sdk/keeper-commander-sdks/sdk-command-reference/record-commands#power-commander-2)                                 | krh, nsf-record-history | Get and restore version history for a classic or NSF record
 | [Get-KeeperAuditReport](https://docs.keeper.io/en/keeperpam/commander-sdk/keeper-commander-sdks/sdk-command-reference/reporting-commands-1/audit-report-command#powercommander)                               | kar              | Run an enterprise audit trail report
 | [Get-KeeperUserReport](https://docs.keeper.io/en/keeperpam/commander-sdk/keeper-commander-sdks/sdk-command-reference/reporting-commands-1/user-report-command#powercommander)                                | user-report      | Run an enterprise user report
 | [Get-KeeperShareReport](https://docs.keeper.io/en/keeperpam/commander-sdk/keeper-commander-sdks/sdk-command-reference/reporting-commands-1/share-report-command#powercommander)                               |                  | Show a report of shared records and shared folders with multiple modes: summary, per-record detail, per-user, owner report, and shared folders listing

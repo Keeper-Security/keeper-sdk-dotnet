@@ -2853,43 +2853,44 @@ function Get-KeeperRecordHistory {
             return
         }
 
-        $uid = $null
+        $recordReference = $null
         if ($Record -is [string]) {
-            $uid = $Record
-            
-            [KeeperSecurity.Vault.KeeperRecord]$rec = $null
-            if (-not $vault.TryGetKeeperRecord($uid, [ref]$rec)) {
-                $recordMatches = @($vault.KeeperRecords | Where-Object { $_.Title -ieq $Record })
-                if ($recordMatches.Count -eq 0) {
-                    $recordMatches = @($vault.KeeperRecords | Where-Object { $_.Title -like "*$Record*" })
-                }
-                
-                if ($recordMatches.Count -eq 0) {
-                    Write-Error "Record '$Record' not found"
-                    return
-                }
-                elseif ($recordMatches.Count -gt 1) {
-                    Write-Error "Multiple records found for '$Record'. Please use UID."
-                    Write-Host ("{0,-30} {1}" -f "Title", "UID") -ForegroundColor Cyan
-                    Write-Host ("{0,-30} {1}" -f "-----", "---") -ForegroundColor Gray
-                    foreach ($m in $recordMatches) {
-                        Write-Host ("{0,-30} {1}" -f $m.Title, $m.Uid)
-                    }
-                    return
-                }
-                $uid = $recordMatches[0].Uid
-            }
+            $recordReference = $Record
         }
         elseif ($null -ne $Record.Uid) {
-            $uid = $Record.Uid
+            $recordReference = $Record.Uid
+        }
+        elseif ($null -ne $Record.RecordUid) {
+            $recordReference = $Record.RecordUid
         }
         else {
             Write-Error "Invalid record parameter. Provide a UID, title, or record object."
             return
         }
 
+        $resolution = $vault.ResolveRecordHistoryUid($recordReference)
+        if ($resolution.Status -eq [KeeperSecurity.Vault.RecordUidResolutionStatus]::NotFound) {
+            Write-Error 'Enter name of existing record'
+            return
+        }
+        if ($resolution.Status -eq [KeeperSecurity.Vault.RecordUidResolutionStatus]::Ambiguous) {
+            Write-Error "Multiple records found for '$recordReference'. Please use UID."
+            Write-Host ("{0,-30} {1}" -f "Title", "UID") -ForegroundColor Cyan
+            Write-Host ("{0,-30} {1}" -f "-----", "---") -ForegroundColor Gray
+            foreach ($match in $resolution.Matches) {
+                Write-Host ("{0,-30} {1}" -f $match.Title, $match.Uid)
+            }
+            return
+        }
+        $uid = $resolution.Uid
+
         try {
-            $history = $vault.GetRecordHistory($uid).GetAwaiter().GetResult()
+            $loadResult = $vault.TryGetRecordHistory($uid).GetAwaiter().GetResult()
+            if ($loadResult.Error) {
+                Write-Error $loadResult.Error
+                return
+            }
+            $history = $loadResult.History
         }
         catch {
             Write-Error "Failed to get record history: $_"
@@ -3004,11 +3005,11 @@ function Get-KeeperRecordHistory {
                     if ($fieldSet.Current) {
                         foreach ($field in $fieldSet.Current) {
                             $label = if ($field.FieldLabel) { $field.FieldLabel } else { $field.FieldName }
-                            $cv = Get-TypedFieldValueString -Field $field
+                            $cv = [KeeperSecurity.Vault.RecordHistoryValueFormatter]::FieldToText($field)
                             $pv = $null
                             if (-not $isFirst -and $fieldSet.Previous) {
                                 $prevField = $fieldSet.Previous | Where-Object { $_.FieldName -eq $field.FieldName } | Select-Object -First 1
-                                if ($prevField) { $pv = Get-TypedFieldValueString -Field $prevField }
+                                if ($prevField) { $pv = [KeeperSecurity.Vault.RecordHistoryValueFormatter]::FieldToText($prevField) }
                             }
                             & $addDiff "($($label.ToLower()))" $cv $pv `
                                 ([KeeperSecurity.Vault.RecordSecurity]::IsSensitive($field.FieldName, $field.FieldLabel)) `
@@ -3022,7 +3023,7 @@ function Get-KeeperRecordHistory {
                             }).Count -gt 0
                             if ($sameField) { continue }
                             $label = if ($field.FieldLabel) { $field.FieldLabel } else { $field.FieldName }
-                            & $addDiff "($($label.ToLower()))" '' (Get-TypedFieldValueString -Field $field) `
+                            & $addDiff "($($label.ToLower()))" '' ([KeeperSecurity.Vault.RecordHistoryValueFormatter]::FieldToText($field)) `
                                 ([KeeperSecurity.Vault.RecordSecurity]::IsSensitive($field.FieldName, $field.FieldLabel)) `
                                 ([KeeperSecurity.Vault.RecordSecurity]::IsPassword($field.FieldName, $field.FieldLabel))
                         }
@@ -3091,7 +3092,7 @@ function Get-KeeperRecordHistory {
                         if ($fieldSet) {
                             foreach ($field in $fieldSet) {
                                 $label = if ($field.FieldLabel) { $field.FieldLabel } else { $field.FieldName }
-                                & $addField $label.ToLower() (Get-TypedFieldValueString -Field $field) `
+                                & $addField $label.ToLower() ([KeeperSecurity.Vault.RecordHistoryValueFormatter]::FieldToText($field)) `
                                     ([KeeperSecurity.Vault.RecordSecurity]::IsSensitive($field.FieldName, $field.FieldLabel))
                             }
                         }
@@ -3149,29 +3150,24 @@ function Get-KeeperRecordHistory {
                     "Record '$($revToRestore.KeeperRecord.Title)' (UID: $uid)",
                     "Restore to revision V.$Revision"
                 )) {
-                    $request = New-Object Records.RecordsRevertRequest
-                    $revert = New-Object Records.RecordRevert
-                    $revert.RecordUid = [Google.Protobuf.ByteString]::CopyFrom([KeeperSecurity.Utils.CryptoUtils]::Base64UrlDecode($uid))
-                    $revert.RevertToRevision = $revToRestore.Revision
-                    $request.Records.Add($revert)
-
                     try {
-                        $response = $vault.Auth.ExecuteAuthRest("vault/records_revert", $request, [Records.RecordsModifyResponse]).GetAwaiter().GetResult()
-
-                        if ($response -and $response.Records.Count -gt 0) {
-                            $result = $response.Records[0]
-                            if ($result.Status -eq [Records.RecordModifyResult]::RsSuccess) {
-                                $vault.SyncDown().GetAwaiter().GetResult() | Out-Null
-                                Write-Host "`nRecord `"$($revToRestore.KeeperRecord.Title)`" revision V.$Revision has been restored`n" -ForegroundColor Green
-                            } else {
-                                Write-Error "Failed to restore record: $(if ($result.Message) { $result.Message } else { $result.Status })"
-                            }
-                        } else {
-                            Write-Error "Failed to restore record: No response from server"
+                        if ($resolution.IsNsf) {
+                            $vault.RestoreNsfRecordRevision($uid, $revToRestore).GetAwaiter().GetResult() | Out-Null
                         }
+                        else {
+                            $vault.RestoreClassicRecordRevision($uid, $revToRestore).GetAwaiter().GetResult() | Out-Null
+                        }
+                        Write-Host "`nRecord `"$($revToRestore.KeeperRecord.Title)`" revision V.$Revision has been restored`n" -ForegroundColor Green
                     }
                     catch {
-                        Write-Error "Failed to restore record: $_"
+                        Write-Error -ErrorRecord $_
+                        return
+                    }
+                    try {
+                        $vault.SyncDown().GetAwaiter().GetResult() | Out-Null
+                    }
+                    catch {
+                        Write-Warning "Record restored, but sync-down failed: $($_.Exception.Message)"
                     }
                 }
             }
@@ -3179,6 +3175,7 @@ function Get-KeeperRecordHistory {
     }
 }
 New-Alias -Name krh -Value Get-KeeperRecordHistory
+New-Alias -Name nsf-record-history -Value Get-KeeperRecordHistory
 
 
 function Get-RecordFields {
