@@ -4,19 +4,18 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
-using KeeperSecurity.Vault;
 using Tomlyn;
 using YamlDotNet.Serialization;
-using ZeroDep;
 
-namespace Commander
+namespace KeeperSecurity.Vault
 {
     /// <summary>
     /// Loads "keyValuePairs" groups (propertyFile record type) from inline text, JSON or property files
-    /// (.env, .properties, .json, .toml, .yaml, .yml, .properties). Each source becomes one group.
+    /// (.env, .properties, .json, .toml, .yaml, .yml). Each source becomes one group.
     /// </summary>
-    internal static class KeyValuePairsLoader
+    public static class KeyValuePairsLoader
     {
         private static readonly HashSet<string> PairProperties =
             new HashSet<string>(new[] { "key", "value", "notes" }, StringComparer.Ordinal);
@@ -33,10 +32,197 @@ namespace Commander
                 case bool b: return b ? "true" : "false";
                 case IDictionary _:
                 case IList _:
-                    return Json.Serialize(value);
+                    return ToJson(value);
                 case IFormattable f: return f.ToString(null, CultureInfo.InvariantCulture);
                 default: return value.ToString();
             }
+        }
+
+        /// <summary>
+        /// Minimal JSON text reader: objects -> ordered dictionaries, arrays -> lists,
+        /// numbers -> their literal text, true/false -> bool, null -> null.
+        /// </summary>
+        private sealed class JsonTextReader
+        {
+            private readonly string _text;
+            private int _pos;
+
+            public JsonTextReader(string text)
+            {
+                _text = text ?? "";
+            }
+
+            public object ReadDocument()
+            {
+                var value = ReadValue();
+                SkipWhitespace();
+                if (_pos < _text.Length) throw Error("unexpected character");
+                return value;
+            }
+
+            private Exception Error(string message)
+            {
+                return new FormatException($"{message} at position {_pos}");
+            }
+
+            private void SkipWhitespace()
+            {
+                while (_pos < _text.Length && char.IsWhiteSpace(_text[_pos])) _pos++;
+            }
+
+            private object ReadValue()
+            {
+                SkipWhitespace();
+                if (_pos >= _text.Length) throw Error("unexpected end of data");
+                switch (_text[_pos])
+                {
+                    case '{': return ReadObject();
+                    case '[': return ReadArray();
+                    case '"': return ReadString();
+                    case 't': ReadLiteral("true"); return true;
+                    case 'f': ReadLiteral("false"); return false;
+                    case 'n': ReadLiteral("null"); return null;
+                    default: return ReadNumber();
+                }
+            }
+
+            private void ReadLiteral(string literal)
+            {
+                if (string.CompareOrdinal(_text, _pos, literal, 0, literal.Length) != 0) throw Error("invalid token");
+                _pos += literal.Length;
+            }
+
+            private string ReadNumber()
+            {
+                var start = _pos;
+                while (_pos < _text.Length && "+-0123456789.eE".IndexOf(_text[_pos]) >= 0) _pos++;
+                if (_pos == start) throw Error("unexpected character");
+                return _text.Substring(start, _pos - start);
+            }
+
+            private Dictionary<string, object> ReadObject()
+            {
+                var result = new Dictionary<string, object>();
+                _pos++;
+                SkipWhitespace();
+                if (_pos < _text.Length && _text[_pos] == '}')
+                {
+                    _pos++;
+                    return result;
+                }
+
+                while (true)
+                {
+                    SkipWhitespace();
+                    if (_pos >= _text.Length || _text[_pos] != '"') throw Error("property name expected");
+                    var key = ReadString();
+                    SkipWhitespace();
+                    if (_pos >= _text.Length || _text[_pos] != ':') throw Error("':' expected");
+                    _pos++;
+                    result[key] = ReadValue();
+                    SkipWhitespace();
+                    if (_pos >= _text.Length) throw Error("unexpected end of data");
+                    if (_text[_pos] == ',') { _pos++; continue; }
+                    if (_text[_pos] == '}') { _pos++; return result; }
+                    throw Error("',' or '}' expected");
+                }
+            }
+
+            private List<object> ReadArray()
+            {
+                var result = new List<object>();
+                _pos++;
+                SkipWhitespace();
+                if (_pos < _text.Length && _text[_pos] == ']')
+                {
+                    _pos++;
+                    return result;
+                }
+
+                while (true)
+                {
+                    result.Add(ReadValue());
+                    SkipWhitespace();
+                    if (_pos >= _text.Length) throw Error("unexpected end of data");
+                    if (_text[_pos] == ',') { _pos++; continue; }
+                    if (_text[_pos] == ']') { _pos++; return result; }
+                    throw Error("',' or ']' expected");
+                }
+            }
+
+            private string ReadString()
+            {
+                var sb = new StringBuilder();
+                _pos++;
+                while (_pos < _text.Length)
+                {
+                    var ch = _text[_pos++];
+                    if (ch == '"') return sb.ToString();
+                    if (ch != '\\')
+                    {
+                        sb.Append(ch);
+                        continue;
+                    }
+
+                    if (_pos >= _text.Length) break;
+                    var escaped = _text[_pos++];
+                    switch (escaped)
+                    {
+                        case 'b': sb.Append('\b'); break;
+                        case 'f': sb.Append('\f'); break;
+                        case 'n': sb.Append('\n'); break;
+                        case 'r': sb.Append('\r'); break;
+                        case 't': sb.Append('\t'); break;
+                        case 'u':
+                            if (_pos + 4 > _text.Length || !IsHex(_text.Substring(_pos, 4))) throw Error("invalid unicode escape");
+                            sb.Append((char) int.Parse(_text.Substring(_pos, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture));
+                            _pos += 4;
+                            break;
+                        default: sb.Append(escaped); break;
+                    }
+                }
+
+                throw Error("unterminated string");
+            }
+        }
+
+        private static string ToJson(object value)
+        {
+            switch (value)
+            {
+                case null: return "null";
+                case string s: return JsonQuote(s);
+                case bool b: return b ? "true" : "false";
+                case IDictionary d:
+                    return "{" + string.Join(",", d.Cast<DictionaryEntry>()
+                        .Select(e => JsonQuote(ToStr(e.Key)) + ":" + ToJson(e.Value))) + "}";
+                case IEnumerable items:
+                    return "[" + string.Join(",", items.Cast<object>().Select(ToJson)) + "]";
+                case IFormattable f: return f.ToString(null, CultureInfo.InvariantCulture);
+                default: return JsonQuote(value.ToString());
+            }
+        }
+
+        private static string JsonQuote(string s)
+        {
+            var sb = new StringBuilder("\"");
+            foreach (var ch in s)
+            {
+                switch (ch)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (ch < ' ') sb.Append("\\u").Append(((int) ch).ToString("x4", CultureInfo.InvariantCulture));
+                        else sb.Append(ch);
+                        break;
+                }
+            }
+
+            return sb.Append('"').ToString();
         }
 
         private static bool IsEmptyContainer(object value)
@@ -95,7 +281,7 @@ namespace Commander
                 if (invalid != null || list.Count > 0 && list.Cast<object>().Any(x => x == null))
                 {
                     throw new ArgumentException(
-                        $"Invalid key/value pair: {Json.Serialize(invalid)}. Expected an object like {{\"key\": \"...\", \"value\": \"...\"}}");
+                        $"Invalid key/value pair: {ToJson(invalid)}. Expected an object like {{\"key\": \"...\", \"value\": \"...\"}}");
                 }
 
                 return list.Cast<IDictionary>().Select(x => KeyValuePairsUtils.NewPair(
@@ -140,7 +326,7 @@ namespace Commander
             object obj;
             try
             {
-                obj = Json.Deserialize(json);
+                obj = new JsonTextReader(json).ReadDocument();
             }
             catch (Exception e)
             {
@@ -364,6 +550,7 @@ namespace Commander
             }
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static object ParseYaml(string text)
         {
             try
@@ -377,6 +564,7 @@ namespace Commander
             }
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static object ParseToml(string text)
         {
             try

@@ -149,5 +149,45 @@ namespace KeeperSecurity.Vault
                 .Where(p => p != null && (!string.IsNullOrEmpty(p.Key) || !string.IsNullOrEmpty(p.Value)))
                 .Select(p => $"{p.Key}={p.Value}"));
         }
+
+        /// <summary>
+        /// Returns a copy of the group with the values of password-type keys masked.
+        /// </summary>
+        public static FieldTypeKeyValuePairs MaskGroup(FieldTypeKeyValuePairs group, bool unmask = false)
+        {
+            return new FieldTypeKeyValuePairs
+            {
+                Id = group.Id,
+                Name = group.Name,
+                Pairs = group.Pairs?.Select(pair => new KeyValuePairEntry
+                {
+                    Key = pair.Key,
+                    Value = IsPasswordKey(pair.Key) ? RecordSecurity.Mask(pair.Value, unmask) : pair.Value,
+                    Notes = pair.Notes,
+                    ExtensionData = pair.ExtensionData,
+                }).ToList() ?? new List<KeyValuePairEntry>(),
+                ExtensionData = group.ExtensionData,
+            };
+        }
+
+        /// <summary>
+        /// Converts a <c>[NAME=]FILE</c> argument into a field key and value:
+        /// <c>keyValuePairs</c> / <c>@FILE</c>, or <c>f.keyValuePairs.NAME</c> / <c>@FILE</c> when NAME is given.
+        /// '=' separates NAME only when the whole argument is not an existing file.
+        /// </summary>
+        public static void GetFileFieldSpec(string file, out string fieldKey, out string value)
+        {
+            var eq = file.IndexOf('=');
+            if (eq <= 0 || System.IO.File.Exists(file))
+            {
+                fieldKey = "keyValuePairs";
+                value = $"@{file}";
+            }
+            else
+            {
+                fieldKey = $"f.keyValuePairs.{file.Substring(0, eq)}";
+                value = $"@{file.Substring(eq + 1)}";
+            }
+        }
     }
 }

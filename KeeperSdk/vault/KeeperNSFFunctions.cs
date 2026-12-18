@@ -127,7 +127,9 @@ namespace KeeperSecurity.Vault
                 && string.IsNullOrEmpty(f.Label));
         }
 
-        private static void ApplyNsfFieldUpdates(NsfRecordData dataObj, IDictionary<string, object> fields)
+        // createStandardFields: a new record has no fields yet, so explicit standard keys (f.NAME) create them.
+        private static void ApplyNsfFieldUpdates(NsfRecordData dataObj, IDictionary<string, object> fields,
+            bool createStandardFields = false)
         {
             if (dataObj == null || fields == null)
             {
@@ -178,8 +180,8 @@ namespace KeeperSecurity.Vault
                     existing = FindNsfField(dataObj.Custom, fieldType, fieldLabel);
                 }
 
-                // Standard fields must already be present, even when the supplied value is empty.
-                if (isStandard && existing == null)
+                // Standard fields of an existing record must already be present, even when the supplied value is empty.
+                if (isStandard && existing == null && !createStandardFields)
                 {
                     throw new ArgumentException($"Field type {fieldType} not found for record type {dataObj.Type}.");
                 }
@@ -219,7 +221,7 @@ namespace KeeperSecurity.Vault
                 Fields = new List<NsfRecordFieldData>(),
             };
 
-            ApplyNsfFieldUpdates(data, fields);
+            ApplyNsfFieldUpdates(data, fields, createStandardFields: true);
             return data;
         }
 
