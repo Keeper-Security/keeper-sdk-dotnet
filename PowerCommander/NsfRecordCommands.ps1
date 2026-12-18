@@ -480,7 +480,9 @@ function Script:Parse-KeeperNSFFieldSpecs {
             Add-KeeperNSFKeyValuePairsSpec -FieldDict $fieldDict -Key $key -Value $val -AutoMask $AutoMask
             continue
         }
-        if ($fieldType -ieq 'password' -and [string]::IsNullOrEmpty($val)) {
+        # An empty value removes a custom password field (c.password.<label>=); the standard password stays required.
+        $passwordKey = Split-KeeperNSFFieldKey -FieldKey $key
+        if ($fieldType -ieq 'password' -and [string]::IsNullOrEmpty($val) -and -not ($passwordKey.IsCustom -and $passwordKey.Label)) {
             throw "Password value cannot be empty. Use -GeneratePassword or '$($script:KdNsfGenerateFieldValueToken)' in single quotes."
         }
         if ($fieldType -ieq 'password' -and $val -ceq $script:KdNsfGenerateFieldValueToken) {

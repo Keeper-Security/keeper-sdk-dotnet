@@ -252,325 +252,25 @@ function script:Test-KeeperKeyValuePairsFieldKey {
     return $FieldKey -match '^(?i:[fc]\.)?keyValuePairs(?:[.=]|$)'
 }
 
-function script:ConvertTo-KeeperPairString {
-    param($Value)
-    if ($null -eq $Value) { return '' }
-    if ($Value -is [bool]) { return $Value.ToString().ToLowerInvariant() }
-    if ($Value -is [System.Collections.IDictionary] -or ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string])) {
-        return (ConvertTo-Json -InputObject $Value -Depth 100 -Compress)
-    }
-    if ($Value -is [System.IFormattable]) {
-        return $Value.ToString($null, [System.Globalization.CultureInfo]::InvariantCulture)
-    }
-    return [string]$Value
-}
-
-# Normalizes parsed JSON/YAML/TOML content into ordered dictionaries and object[] lists.
-function script:ConvertTo-KeeperPairObject {
-    param($Value)
-    if ($null -eq $Value -or $Value -is [string] -or $Value.GetType().IsPrimitive -or $Value -is [decimal]) { return $Value }
-    if ($Value -is [System.Collections.IDictionary]) {
-        $map = [ordered]@{}
-        foreach ($entry in $Value.GetEnumerator()) { $map[[string]$entry.Key] = ConvertTo-KeeperPairObject $entry.Value }
-        return $map
-    }
-    if ($Value -is [System.Collections.Generic.IDictionary[string, object]]) {
-        $map = [ordered]@{}
-        foreach ($entry in $Value.GetEnumerator()) { $map[$entry.Key] = ConvertTo-KeeperPairObject $entry.Value }
-        return $map
-    }
-    if ($Value -is [System.Management.Automation.PSCustomObject]) {
-        $map = [ordered]@{}
-        foreach ($property in $Value.PSObject.Properties) { $map[$property.Name] = ConvertTo-KeeperPairObject $property.Value }
-        return $map
-    }
-    if ($Value -is [System.Collections.IEnumerable]) {
-        $items = [System.Collections.Generic.List[object]]::new()
-        foreach ($item in $Value) { $items.Add((ConvertTo-KeeperPairObject $item)) }
-        return , $items.ToArray()
-    }
-    return $Value
-}
-
-function script:Test-KeeperPairObject {
-    param($Value)
-    if ($Value -isnot [System.Collections.IDictionary] -or -not $Value.Contains('key')) { return $false }
-    foreach ($key in $Value.Keys) { if ([string]$key -cnotin @('key', 'value', 'notes')) { return $false } }
-    return $true
-}
-
-function script:Test-KeeperPairGroupObject {
-    param($Value)
-    if ($Value -isnot [System.Collections.IDictionary] -or -not $Value.Contains('pairs') -or
-        $Value['pairs'] -isnot [System.Collections.IList]) { return $false }
-    foreach ($key in $Value.Keys) { if ([string]$key -cnotin @('id', 'name', 'pairs')) { return $false } }
-    return $true
-}
-
-function script:Add-KeeperFlattenedPairs {
-    param([string] $Prefix, $Value, $Pairs)
-    if ($Value -is [System.Collections.IDictionary] -and $Value.Count -gt 0) {
-        foreach ($key in $Value.Keys) {
-            Add-KeeperFlattenedPairs $(if ($Prefix) { "$Prefix.$key" } else { [string]$key }) $Value[$key] $Pairs
-        }
-    }
-    elseif ($Value -is [System.Collections.IList] -and $Value.Count -gt 0) {
-        for ($i = 0; $i -lt $Value.Count; $i++) { Add-KeeperFlattenedPairs "$Prefix[$i]" $Value[$i] $Pairs }
-    }
-    elseif ($Prefix) {
-        $text = if ($null -eq $Value -or $Value -is [System.Collections.IDictionary] -or
-            ($Value -is [System.Collections.IList])) { '' } else { ConvertTo-KeeperPairString $Value }
-        $Pairs.Add([KeeperSecurity.Vault.KeyValuePairsUtils]::NewPair($Prefix, $text))
-    }
-}
-
-function script:ConvertTo-KeeperKeyValuePairs {
-    param($Value)
-    $pairs = [System.Collections.Generic.List[KeeperSecurity.Vault.KeyValuePairEntry]]::new()
-    if (Test-KeeperPairObject $Value) { $Value = @(, $Value) }
-    if ($Value -is [System.Collections.IList]) {
-        foreach ($item in $Value) {
-            if (-not (Test-KeeperPairObject $item)) {
-                throw 'Invalid key/value pair. Expected an object like {"key": "...", "value": "..."}'
-            }
-            $text = if ($item.Contains('value')) { ConvertTo-KeeperPairString $item['value'] } else { '' }
-            $notes = if ($item.Contains('notes')) { ConvertTo-KeeperPairString $item['notes'] } else { '' }
-            $pairs.Add([KeeperSecurity.Vault.KeyValuePairsUtils]::NewPair((ConvertTo-KeeperPairString $item['key']), $text, $notes))
-        }
-        return , $pairs
-    }
-    if ($Value -is [System.Collections.IDictionary]) {
-        Add-KeeperFlattenedPairs '' $Value $pairs
-        return , $pairs
-    }
-    throw 'Expected an object or an array of {"key": "...", "value": "..."} objects'
-}
-
-function script:ConvertTo-KeeperKeyValuePairGroups {
-    param($Value, [string] $GroupName)
-    $Value = ConvertTo-KeeperPairObject $Value
-    $groups = [System.Collections.Generic.List[KeeperSecurity.Vault.FieldTypeKeyValuePairs]]::new()
-    if (Test-KeeperPairGroupObject $Value) { $Value = @(, $Value) }
-    if ($Value -is [System.Collections.IList] -and $Value.Count -gt 0 -and
-        -not @($Value | Where-Object { -not (Test-KeeperPairGroupObject $_) })) {
-        foreach ($item in $Value) {
-            $id = if ($item.Contains('id')) { ConvertTo-KeeperPairString $item['id'] } else { $null }
-            $name = if ($item.Contains('name')) { ConvertTo-KeeperPairString $item['name'] } else { '' }
-            $groups.Add([KeeperSecurity.Vault.KeyValuePairsUtils]::NewGroup((ConvertTo-KeeperKeyValuePairs $item['pairs']), $name, $id))
-        }
-    }
-    else {
-        $groups.Add([KeeperSecurity.Vault.KeyValuePairsUtils]::NewGroup((ConvertTo-KeeperKeyValuePairs $Value), $GroupName))
-    }
-    return , $groups
-}
-
-function script:ConvertFrom-KeeperJsonText {
-    param([string] $Json)
-    try {
-        $data = ConvertFrom-Json -InputObject $Json -ErrorAction Stop
-    }
-    catch {
-        throw "Invalid JSON: $($_.Exception.Message)"
-    }
-    # Windows PowerShell unrolls top-level arrays; keep them as a list
-    if ($Json.TrimStart().StartsWith('[')) { return , (ConvertTo-KeeperPairObject @($data)) }
-    return ConvertTo-KeeperPairObject $data
-}
-
-function script:Split-KeeperTextLines {
-    param([string] $Text)
-    return $Text.Replace("`r`n", "`n").Replace("`r", "`n").Split("`n")
-}
-
-function script:ConvertFrom-KeeperEnvText {
-    param([string] $Text)
-    $pairs = [System.Collections.Generic.List[KeeperSecurity.Vault.KeyValuePairEntry]]::new()
-    foreach ($raw in (Split-KeeperTextLines $Text)) {
-        $line = $raw.Trim()
-        if ($line.Length -eq 0 -or $line[0] -eq '#') { continue }
-        if ($line.StartsWith('export ', [System.StringComparison]::Ordinal)) { $line = $line.Substring(7).TrimStart() }
-        $eq = $line.IndexOf('=')
-        if ($eq -lt 0) { continue }
-        $key = $line.Substring(0, $eq)
-        if ($key.Trim().Length -eq 0) { continue }
-        $value = $line.Substring($eq + 1).Trim()
-        if ($value.Length -gt 0 -and ($value[0] -eq '"' -or $value[0] -eq "'")) {
-            $quote = $value[0]
-            $end = $value.IndexOf($quote, 1)
-            while ($end -gt 0 -and $quote -eq '"' -and $value[$end - 1] -eq '\') { $end = $value.IndexOf($quote, $end + 1) }
-            if ($end -gt 0) {
-                $value = $value.Substring(1, $end - 1)
-                if ($quote -eq '"') { $value = $value.Replace('\n', "`n").Replace('\"', '"').Replace('\\', '\') }
-            }
-        }
-        else {
-            for ($i = 1; $i -lt $value.Length; $i++) {
-                if ($value[$i] -eq '#' -and [char]::IsWhiteSpace($value[$i - 1])) { $value = $value.Substring(0, $i).TrimEnd(); break }
-            }
-        }
-        $pairs.Add([KeeperSecurity.Vault.KeyValuePairsUtils]::NewPair($key, $value))
-    }
-    return , $pairs
-}
-
-function script:ConvertFrom-KeeperPropertyEscape {
-    param([string] $Text)
-    $sb = [System.Text.StringBuilder]::new()
-    $i = 0
-    while ($i -lt $Text.Length) {
-        $ch = $Text[$i]
-        if ($ch -ne '\' -or $i + 1 -ge $Text.Length) { [void]$sb.Append($ch); $i++; continue }
-        $escaped = $Text[$i + 1]
-        if ($escaped -eq 'u' -and $i + 6 -le $Text.Length -and $Text.Substring($i + 2, 4) -match '^[0-9a-fA-F]{4}$') {
-            [void]$sb.Append([char][Convert]::ToInt32($Text.Substring($i + 2, 4), 16))
-            $i += 6
-            continue
-        }
-        switch -CaseSensitive ($escaped) {
-            't' { [void]$sb.Append("`t") }
-            'n' { [void]$sb.Append("`n") }
-            'r' { [void]$sb.Append("`r") }
-            'f' { [void]$sb.Append([char]12) }
-            default { [void]$sb.Append($escaped) }
-        }
-        $i += 2
-    }
-    return $sb.ToString()
-}
-
-function script:ConvertFrom-KeeperPropertiesText {
-    param([string] $Text)
-    # join continued lines (odd number of trailing backslashes), skip comments
-    $lines = [System.Collections.Generic.List[string]]::new()
-    $buffer = [System.Text.StringBuilder]::new()
-    $continued = $false
-    foreach ($raw in (Split-KeeperTextLines $Text)) {
-        $line = if ($continued) { $raw.Trim() } else { $raw.TrimStart() }
-        if (-not $continued -and ($line.Length -eq 0 -or $line[0] -eq '#' -or $line[0] -eq '!')) { continue }
-        $trailing = $line.Length - $line.TrimEnd('\').Length
-        if ($trailing % 2 -eq 1) { [void]$buffer.Append($line.Substring(0, $line.Length - 1)); $continued = $true; continue }
-        $lines.Add($buffer.ToString() + $line)
-        [void]$buffer.Clear()
-        $continued = $false
-    }
-    if ($continued) { $lines.Add($buffer.ToString()) }
-
-    $pairs = [System.Collections.Generic.List[KeeperSecurity.Vault.KeyValuePairEntry]]::new()
-    foreach ($line in $lines) {
-        $keyEnd = $line.Length
-        $i = 0
-        while ($i -lt $line.Length) {
-            $ch = $line[$i]
-            if ($ch -eq '\') { $i += 2; continue }
-            if ($ch -eq '=' -or $ch -eq ':' -or [char]::IsWhiteSpace($ch)) { $keyEnd = $i; break }
-            $i++
-        }
-        $keyEnd = [Math]::Min($keyEnd, $line.Length)
-        $rest = $line.Substring($keyEnd).TrimStart()
-        if ($rest.Length -gt 0 -and ($rest[0] -eq '=' -or $rest[0] -eq ':')) { $rest = $rest.Substring(1).TrimStart() }
-        $key = ConvertFrom-KeeperPropertyEscape $line.Substring(0, $keyEnd)
-        if ($key.Length -gt 0) {
-            $pairs.Add([KeeperSecurity.Vault.KeyValuePairsUtils]::NewPair($key, (ConvertFrom-KeeperPropertyEscape $rest)))
-        }
-    }
-    return , $pairs
-}
-
-# YAML/TOML parsing needs the optional YamlDotNet / Tomlyn assemblies next to the module.
-function script:Import-KeeperOptionalAssembly {
-    param([string] $TypeName, [string] $AssemblyFile)
-    if ($TypeName -as [type]) { return }
-    $path = Join-Path $PSScriptRoot $AssemblyFile
-    if (Test-Path -LiteralPath $path) { Add-Type -Path $path -ErrorAction Stop }
-    if (-not ($TypeName -as [type])) {
-        throw "$AssemblyFile is required to read this file type but was not found in the module folder."
-    }
-}
-
-function script:Read-KeeperKeyValuePairFile {
-    param([string] $Path, [string] $GroupName)
-    $fullPath = $Path
-    if ($Path -eq '~' -or $Path.StartsWith('~/', [System.StringComparison]::Ordinal) -or $Path.StartsWith('~\', [System.StringComparison]::Ordinal)) {
-        $fullPath = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)) $Path.Substring(1).TrimStart('/', '\')
-    }
-    elseif ($Path.StartsWith('~', [System.StringComparison]::Ordinal)) {
-        throw "Property file `"$Path`": named-user home expansion (~username) is not supported."
-    }
-    if (-not [System.IO.File]::Exists($fullPath)) { throw "Property file `"$Path`" not found" }
-
-    $extension = [System.IO.Path]::GetExtension($fullPath).ToLowerInvariant()
-    if (-not $extension -and [System.IO.Path]::GetFileName($fullPath) -ieq '.env') { $extension = '.env' }
-    $name = if ($null -ne $GroupName -and $GroupName.Length -gt 0) { $GroupName } else { [System.IO.Path]::GetFileName($fullPath) }
-    $content = [System.IO.File]::ReadAllText($fullPath, (New-Object System.Text.UTF8Encoding $false))
-
-    try {
-        switch ($extension) {
-            '.env' { $pairs = ConvertFrom-KeeperEnvText $content }
-            '.properties' { $pairs = ConvertFrom-KeeperPropertiesText $content }
-            '.json' { return ConvertTo-KeeperKeyValuePairGroups (ConvertFrom-KeeperJsonText $content) $name }
-            { $_ -in '.yaml', '.yml' } {
-                Import-KeeperOptionalAssembly 'YamlDotNet.Serialization.DeserializerBuilder' 'YamlDotNet.dll'
-                $data = (New-Object YamlDotNet.Serialization.DeserializerBuilder).Build().Deserialize($content, [object])
-                if ($null -eq $data) { $data = @() }
-                return ConvertTo-KeeperKeyValuePairGroups $data $name
-            }
-            '.toml' {
-                Import-KeeperOptionalAssembly 'Tomlyn.TomlSerializer' 'Tomlyn.dll'
-                $data = [Tomlyn.TomlSerializer]::Deserialize[System.Collections.Generic.Dictionary[string, object]]($content)
-                return ConvertTo-KeeperKeyValuePairGroups $data $name
-            }
-            default {
-                throw "unsupported type `"$(if ($extension) { $extension } else { '(none)' })`". Supported: .env, .properties, .json, .yaml, .yml, .toml"
-            }
-        }
-    }
-    catch {
-        throw "Property file `"$Path`": $($_.Exception.Message)"
-    }
-    $groups = [System.Collections.Generic.List[KeeperSecurity.Vault.FieldTypeKeyValuePairs]]::new()
-    $groups.Add([KeeperSecurity.Vault.KeyValuePairsUtils]::NewGroup($pairs, $name))
-    return , $groups
-}
-
-# Parses a field value: '@file', '$JSON:json' or inline 'KEY=VALUE; KEY2=VALUE2'.
+# Parses a field value: '@file', '$JSON:json' or inline 'KEY=VALUE; KEY2=VALUE2' (parsing is done by the SDK).
+# Objects (hashtable / PSCustomObject / arrays) are converted to JSON first.
 function script:ConvertTo-KeeperKeyValuePairInput {
     param($Value, [string] $GroupName)
-    if (-not ('KeeperSecurity.Vault.KeyValuePairEntry' -as [type])) {
+    if (-not ('KeeperSecurity.Vault.KeyValuePairsLoader' -as [type])) {
         throw 'The loaded KeeperSdk.dll does not support propertyFile (keyValuePairs). Copy the rebuilt KeeperSdk.dll into the module folder and start a new PowerShell session.'
     }
-    if ($Value -isnot [string]) { return ConvertTo-KeeperKeyValuePairGroups $Value $GroupName }
-    if ($Value.StartsWith('$JSON:', [System.StringComparison]::OrdinalIgnoreCase)) {
-        return ConvertTo-KeeperKeyValuePairGroups (ConvertFrom-KeeperJsonText $Value.Substring(6)) $GroupName
+    try {
+        if ($Value -isnot [string]) {
+            $json = ConvertTo-Json -InputObject $Value -Depth 100 -Compress
+            return , [KeeperSecurity.Vault.KeyValuePairsLoader]::FromJson($json, $GroupName)
+        }
+        return , [KeeperSecurity.Vault.KeyValuePairsLoader]::ParseValue($Value, $GroupName)
     }
-    if ($Value.StartsWith('@')) { return Read-KeeperKeyValuePairFile $Value.Substring(1).Trim() $GroupName }
-    $groups = [System.Collections.Generic.List[KeeperSecurity.Vault.FieldTypeKeyValuePairs]]::new()
-    $pairs = [KeeperSecurity.Vault.KeyValuePairsUtils]::ParseText($Value)
-    $groups.Add([KeeperSecurity.Vault.KeyValuePairsUtils]::NewGroup($pairs, $GroupName))
-    return , $groups
-}
-
-function script:Remove-KeeperPairPasswordFields {
-    param([KeeperSecurity.Vault.TypedRecord] $Record, [string] $GroupName, $KeepLabels)
-    if ([string]::IsNullOrEmpty($GroupName)) { return }
-    $prefix = $GroupName + '.'
-    $stale = @($Record.Custom | Where-Object {
-            $_.FieldName -ieq 'password' -and $_.FieldLabel -and
-            $_.FieldLabel.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) -and
-            ($null -eq $KeepLabels -or -not $KeepLabels.Contains($_.FieldLabel))
-        })
-    foreach ($field in $stale) { [void]$Record.Custom.Remove($field) }
-}
-
-function script:Set-KeeperPairPasswordField {
-    param([KeeperSecurity.Vault.TypedRecord] $Record, [string] $Label, [string] $Value)
-    $field = $Record.Custom | Where-Object { $_.FieldName -ieq 'password' -and $_.FieldLabel -ieq $Label } | Select-Object -First 1
-    if (-not $field) {
-        $field = [KeeperSecurity.Vault.VaultDataExtensions]::CreateTypedField('password', $Label)
-        $Record.Custom.Add($field)
+    catch {
+        # report the SDK message without the "Exception calling ..." wrapper
+        $inner = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+        throw [System.ArgumentException]::new($inner.Message)
     }
-    while ($field.Count -gt 0) { $field.DeleteValueAt(0) }
-    $field.ObjectValue = $Value
 }
 
 # Adds, replaces or removes keyValuePairs groups on a typed record.
@@ -582,105 +282,44 @@ function script:Set-KeeperRecordKeyValuePairs {
     param([KeeperSecurity.Vault.TypedRecord] $Record, [string] $FieldKey, $Value, [bool] $AutoMask = $true)
     $custom = $false
     $label = ''
-    $groupName = $null
-    if ($FieldKey -match '^(?i:f\.keyValuePairs)(?:\.(.*))?$') { $label = $Matches[1]; if ($label) { $groupName = $label } }
+    if ($FieldKey -match '^(?i:f\.keyValuePairs)(?:\.(.*))?$') { $label = $Matches[1] }
     elseif ($FieldKey -match '^(?i:c\.keyValuePairs)(?:\.(.*))?$') { $custom = $true; $label = $Matches[1] }
     elseif ($FieldKey -match '^(?i:keyValuePairs)\.(.+)$') { $custom = $true; $label = $Matches[1] }
     elseif ($FieldKey -notmatch '^(?i:keyValuePairs)$') { throw "Invalid keyValuePairs field specification '$FieldKey'." }
     if ($null -eq $label) { $label = '' }
 
-    $target = $null
-    if (-not $custom) {
-        $target = $Record.Fields | Where-Object { $_.FieldName -ieq 'keyValuePairs' } | Select-Object -First 1
-    }
-    if (-not $target) {
-        $customLabel = if ($custom) { $label } else { '' }
-        $target = $Record.Custom | Where-Object { $_.FieldName -ieq 'keyValuePairs' -and [string]$_.FieldLabel -ieq $customLabel } | Select-Object -First 1
-    }
+    if ($null -eq $Value) { $Value = '' }
+    elseif ($Value -isnot [string]) { $Value = '$JSON:' + (ConvertTo-Json -InputObject $Value -Depth 100 -Compress) }
 
-    if ($null -eq $Value -or ($Value -is [string] -and $Value.Length -eq 0)) {
-        if (-not $target) { return }
-        if ($groupName) {
-            for ($i = $target.Values.Count - 1; $i -ge 0; $i--) {
-                if ($target.Values[$i].Name -ceq $groupName) { $target.Values.RemoveAt($i) }
-            }
-            Remove-KeeperPairPasswordFields $Record $groupName $null
-        }
-        elseif ($custom) {
-            [void]$Record.Custom.Remove($target)
-        }
-        else {
-            foreach ($g in @($target.Values)) { Remove-KeeperPairPasswordFields $Record $g.Name $null }
-            $target.Values.Clear()
-            foreach ($f in @($Record.Custom | Where-Object { $_.FieldName -ieq 'keyValuePairs' -and -not $_.FieldLabel })) {
-                [void]$Record.Custom.Remove($f)
-            }
-        }
-        return
+    try {
+        $hasPairs = [KeeperSecurity.Vault.KeyValuePairsRecordExtensions]::AssignKeyValuePairs($Record, $label, $custom, $Value, $AutoMask)
     }
-
-    try { $groups = ConvertTo-KeeperKeyValuePairInput $Value $groupName }
-    catch { throw [System.ArgumentException]::new("Field `"keyValuePairs`": $($_.Exception.Message)") }
-    if (-not @($groups | Where-Object { $_.Pairs.Count -gt 0 })) {
+    catch {
+        $inner = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+        throw [System.ArgumentException]::new($inner.Message)
+    }
+    if (-not $hasPairs) {
         Write-Warning "Field `"keyValuePairs`": no key/value pairs found in `"$Value`""
-    }
-
-    if (-not $target) {
-        $target = [KeeperSecurity.Vault.VaultDataExtensions]::CreateTypedField('keyValuePairs', $(if ($custom) { $label } else { '' }))
-        $Record.Custom.Add($target)
-    }
-    foreach ($group in $groups) {
-        $hadPairs = $group.Pairs.Count -gt 0
-        $keep = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-        if ($AutoMask) {
-            $plain = $null
-            $passwords = $null
-            [KeeperSecurity.Vault.KeyValuePairsUtils]::SplitPasswordPairs($group.Pairs, [ref]$plain, [ref]$passwords)
-            foreach ($pair in $passwords) {
-                if ([string]::IsNullOrEmpty($pair.Value)) { continue }
-                $passwordLabel = if ($group.Name) { "$($group.Name).$($pair.Key)" } else { $pair.Key }
-                [void]$keep.Add($passwordLabel)
-                Set-KeeperPairPasswordField $Record $passwordLabel $pair.Value
-            }
-            $group.Pairs = $plain
-        }
-        if ($hadPairs -and $group.Name) { Remove-KeeperPairPasswordFields $Record $group.Name $keep }
-
-        $existing = -1
-        for ($i = 0; $i -lt $target.Values.Count; $i++) {
-            if ($target.Values[$i].Name -ceq $group.Name) { $existing = $i; break }
-        }
-        if ($group.Pairs.Count -eq 0) {
-            if ($hadPairs -and $existing -ge 0) { $target.Values.RemoveAt($existing) }
-            continue
-        }
-        if ($existing -ge 0) { $target.Values[$existing].Pairs = $group.Pairs } else { $target.Values.Add($group) }
     }
 }
 
 # Builds [NAME=]FILE arguments from -KeyValueFile ('=' separates NAME only if the whole value is not a file).
 function script:ConvertTo-KeeperKeyValueFileSpec {
     param([string] $File)
-    $eq = $File.IndexOf('=')
-    if ($eq -le 0 -or [System.IO.File]::Exists($File)) { return @{ Key = 'keyValuePairs'; Value = "@$File" } }
-    return @{ Key = "f.keyValuePairs.$($File.Substring(0, $eq))"; Value = "@$($File.Substring($eq + 1))" }
+    $key = $null
+    $value = $null
+    [KeeperSecurity.Vault.KeyValuePairsUtils]::GetFileFieldSpec($File, [ref]$key, [ref]$value)
+    return @{ Key = $key; Value = $value }
 }
 
 # Masked, display-ready copy of a keyValuePairs group.
 function script:ConvertTo-KeeperPairGroupView {
     param($Group, [bool] $Unmask)
+    $masked = [KeeperSecurity.Vault.KeyValuePairsUtils]::MaskGroup($Group, $Unmask)
     [ordered]@{
-        id    = $Group.Id
-        name  = $Group.Name
-        pairs = @($Group.Pairs | ForEach-Object {
-                [ordered]@{
-                    key   = $_.Key
-                    value = if ([KeeperSecurity.Vault.KeyValuePairsUtils]::IsPasswordKey($_.Key)) {
-                        [KeeperSecurity.Vault.RecordSecurity]::Mask($_.Value, $Unmask)
-                    } else { $_.Value }
-                    notes = $_.Notes
-                }
-            })
+        id    = $masked.Id
+        name  = $masked.Name
+        pairs = @($masked.Pairs | ForEach-Object { [ordered]@{ key = $_.Key; value = $_.Value; notes = $_.Notes } })
     }
 }
 

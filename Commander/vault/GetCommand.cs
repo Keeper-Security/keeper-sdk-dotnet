@@ -452,7 +452,7 @@ namespace Commander
                 {
                     if (value is FieldTypeKeyValuePairs pairs)
                     {
-                        return (object)(unmask ? pairs : MaskKeyValuePairs(pairs));
+                        return (object)(unmask ? pairs : KeyValuePairsUtils.MaskGroup(pairs));
                     }
 
                     return (RecordSecurity.IsSensitive(field) || IsGetFieldSensitive(field.FieldName) || IsGetFieldSensitive(field.FieldLabel)) && !unmask
@@ -467,25 +467,6 @@ namespace Commander
             };
             if (!string.IsNullOrEmpty(field.FieldLabel)) json["label"] = field.FieldLabel;
             return json;
-        }
-
-        internal static FieldTypeKeyValuePairs MaskKeyValuePairs(FieldTypeKeyValuePairs group)
-        {
-            return new FieldTypeKeyValuePairs
-            {
-                Id = group.Id,
-                Name = group.Name,
-                Pairs = group.Pairs?.Select(pair => new KeyValuePairEntry
-                {
-                    Key = pair.Key,
-                    Value = KeyValuePairsUtils.IsPasswordKey(pair.Key)
-                        ? RecordSecurity.Mask(pair.Value, false)
-                        : pair.Value,
-                    Notes = pair.Notes,
-                    ExtensionData = pair.ExtensionData,
-                }).ToList() ?? new List<KeyValuePairEntry>(),
-                ExtensionData = group.ExtensionData,
-            };
         }
 
         private static bool IsGetFieldSensitive(string name)

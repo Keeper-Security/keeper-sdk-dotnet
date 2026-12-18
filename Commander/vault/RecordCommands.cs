@@ -122,16 +122,8 @@ namespace Commander
             specs.AddRange((keyValuePairs ?? Enumerable.Empty<string>()).Select(x => $"keyValuePairs={x}"));
             foreach (var file in (keyValueFiles ?? Enumerable.Empty<string>()).Where(x => !string.IsNullOrEmpty(x)))
             {
-                // '=' separates NAME from FILE only when the whole argument is not an existing file
-                var eq = file.IndexOf('=');
-                if (eq <= 0 || File.Exists(file))
-                {
-                    specs.Add($"keyValuePairs=@{file}");
-                }
-                else
-                {
-                    specs.Add($"f.keyValuePairs.{file.Substring(0, eq)}=@{file.Substring(eq + 1)}");
-                }
+                KeyValuePairsUtils.GetFileFieldSpec(file, out var fieldKey, out var fieldValue);
+                specs.Add($"{fieldKey}={fieldValue}");
             }
 
             return specs;
@@ -209,7 +201,7 @@ namespace Commander
                         }
                         catch (ArgumentException e)
                         {
-                            Console.WriteLine($"Error: Field \"keyValuePairs\": {e.Message}");
+                            Console.WriteLine($"Error: {e.Message}");
                         }
                     }
                     else
@@ -310,12 +302,6 @@ namespace Commander
             }
         }
 
-        private static bool IsKeyValuePairsField(ITypedField field, bool unlabeledOnly)
-        {
-            return string.Equals(field.FieldName, "keyValuePairs", StringComparison.InvariantCultureIgnoreCase)
-                   && (!unlabeledOnly || string.IsNullOrEmpty(field.FieldLabel));
-        }
-
         /// <summary>
         /// Adds, replaces or removes "keyValuePairs" groups.
         /// <c>keyValuePairs=...</c> adds an unnamed standard group;
@@ -323,136 +309,12 @@ namespace Commander
         /// <c>keyValuePairs.LABEL=...</c> and <c>c.keyValuePairs.LABEL=...</c> address a labeled custom field.
         /// An empty standard-field value clears the groups (or removes the named group).
         /// </summary>
-        private void AssignKeyValuePairs(TypedRecord typed, CmdLineRecordField field, bool autoMaskPairs)
+        private static void AssignKeyValuePairs(TypedRecord typed, CmdLineRecordField field, bool autoMaskPairs)
         {
-            var isCustom = field.CustomSection == true;
-            var label = field.FieldLabel ?? "";
-            var groupName = isCustom || label.Length == 0 ? null : label;
-
-            TypedField<FieldTypeKeyValuePairs> target = null;
-            if (!isCustom)
-            {
-                target = typed.Fields.FirstOrDefault(x => IsKeyValuePairsField(x, false)) as TypedField<FieldTypeKeyValuePairs>;
-            }
-
-            if (target == null)
-            {
-                target = typed.Custom.FirstOrDefault(x => IsKeyValuePairsField(x, false)
-                    && string.Equals(x.FieldLabel ?? "", isCustom ? label : "", StringComparison.InvariantCultureIgnoreCase))
-                    as TypedField<FieldTypeKeyValuePairs>;
-            }
-
-            if (string.IsNullOrEmpty(field.Value))
-            {
-                if (target == null) return;
-                if (groupName != null)
-                {
-                    target.Values.RemoveAll(x => string.Equals(x.Name, groupName, StringComparison.Ordinal));
-                    RemoveKeyValuePairPasswordFields(typed, groupName, null);
-                }
-                else if (isCustom)
-                {
-                    typed.Custom.Remove(target);
-                }
-                else
-                {
-                    foreach (var existingGroup in target.Values.Where(x => !string.IsNullOrEmpty(x.Name)).ToArray())
-                    {
-                        RemoveKeyValuePairPasswordFields(typed, existingGroup.Name, null);
-                    }
-
-                    target.Values.Clear();
-                    typed.Custom.RemoveAll(x => IsKeyValuePairsField(x, true));
-                }
-
-                return;
-            }
-
-            List<FieldTypeKeyValuePairs> groups;
-            try
-            {
-                groups = KeyValuePairsLoader.ParseValue(field.Value, groupName);
-            }
-            catch (ArgumentException e)
-            {
-                throw new ArgumentException($"Field \"keyValuePairs\": {e.Message}");
-            }
-
-            if (groups.All(x => x.Pairs.Count == 0))
+            if (!typed.AssignKeyValuePairs(field.FieldLabel, field.CustomSection == true, field.Value, autoMaskPairs))
             {
                 Console.WriteLine($"Warning: Field \"keyValuePairs\": no key/value pairs found in \"{field.Value}\"");
             }
-
-            if (target == null)
-            {
-                target = (TypedField<FieldTypeKeyValuePairs>) new RecordTypeField("keyValuePairs", isCustom ? label : "").CreateTypedField();
-                typed.Custom.Add(target);
-            }
-
-            foreach (var group in groups)
-            {
-                var hadInputPairs = group.Pairs.Count > 0;
-                var passwordLabels = new HashSet<string>(StringComparer.InvariantCultureIgnoreCase);
-                if (autoMaskPairs)
-                {
-                    KeyValuePairsUtils.SplitPasswordPairs(group.Pairs, out var plain, out var passwords);
-                    foreach (var pair in passwords)
-                    {
-                        if (string.IsNullOrEmpty(pair.Value)) continue;
-                        var passwordLabel = string.IsNullOrEmpty(group.Name) ? pair.Key : $"{group.Name}.{pair.Key}";
-                        passwordLabels.Add(passwordLabel);
-                        var passwordField = typed.Custom.FirstOrDefault(x =>
-                            string.Equals(x.FieldName, "password", StringComparison.InvariantCultureIgnoreCase)
-                            && string.Equals(x.FieldLabel ?? "", passwordLabel, StringComparison.InvariantCultureIgnoreCase)) as TypedField<string>;
-                        if (passwordField == null)
-                        {
-                            passwordField = (TypedField<string>) new RecordTypeField("password", passwordLabel).CreateTypedField();
-                            typed.Custom.Add(passwordField);
-                        }
-
-                        passwordField.Values.Clear();
-                        passwordField.Values.Add(pair.Value);
-                    }
-
-                    group.Pairs = plain;
-                }
-
-                if (hadInputPairs && !string.IsNullOrEmpty(group.Name))
-                {
-                    RemoveKeyValuePairPasswordFields(typed, group.Name, passwordLabels);
-                }
-
-                if (group.Pairs.Count == 0)
-                {
-                    if (hadInputPairs)
-                    {
-                        target.Values.RemoveAll(x => string.Equals(x.Name, group.Name, StringComparison.Ordinal));
-                    }
-
-                    continue;
-                }
-
-                var existing = target.Values.FirstOrDefault(x => string.Equals(x.Name, group.Name, StringComparison.Ordinal));
-                if (existing != null)
-                {
-                    existing.Pairs = group.Pairs;
-                }
-                else
-                {
-                    target.Values.Add(group);
-                }
-            }
-        }
-
-        private static void RemoveKeyValuePairPasswordFields(TypedRecord typed, string groupName,
-            ISet<string> keepLabels)
-        {
-            if (string.IsNullOrEmpty(groupName)) return;
-            var prefix = groupName + ".";
-            typed.Custom.RemoveAll(field =>
-                string.Equals(field.FieldName, "password", StringComparison.InvariantCultureIgnoreCase)
-                && field.FieldLabel?.StartsWith(prefix, StringComparison.InvariantCultureIgnoreCase) == true
-                && (keepLabels == null || !keepLabels.Contains(field.FieldLabel)));
         }
 
         private void VerifyTypedFields(CmdLineRecordField[] fields, RecordType recordType)

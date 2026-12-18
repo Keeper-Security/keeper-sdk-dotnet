@@ -346,8 +346,11 @@ namespace Commander
                     }
 
                     var fieldType = GetNsfFieldType(key);
+                    // An empty value removes a custom password field (c.password.<label>=); the standard password stays required.
+                    KeeperNSFFieldKey.Split(key, out _, out var passwordFieldLabel, out var passwordIsCustom, out _);
                     if (string.Equals(fieldType, "password", StringComparison.OrdinalIgnoreCase)
-                        && string.IsNullOrEmpty(val))
+                        && string.IsNullOrEmpty(val)
+                        && !(passwordIsCustom && !string.IsNullOrEmpty(passwordFieldLabel)))
                     {
                         throw new ArgumentException($"Password value cannot be empty. Use --generate or password={GenerateFieldValueToken}.");
                     }
