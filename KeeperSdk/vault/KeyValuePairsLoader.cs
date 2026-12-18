@@ -579,7 +579,7 @@ namespace KeeperSecurity.Vault
 
         /// <summary>
         /// Loads a property file as groups; the format is selected by file extension
-        /// (.env, .properties, .json). The group is named <paramref name="name"/> or, when omitted, after the file.
+        /// (.env, .properties, .json). The group is named <paramref name="name"/> or when omitted, after the file.
         /// </summary>
         public static List<FieldTypeKeyValuePairs> ParseFile(string fileName, string name)
         {
