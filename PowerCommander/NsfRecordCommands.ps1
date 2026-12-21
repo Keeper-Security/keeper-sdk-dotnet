@@ -2498,7 +2498,14 @@ function Remove-KeeperNSFRecord {
 
         Write-Host ""
         Write-Host "=== Keeper NSF Remove Preview ===" -ForegroundColor Cyan
-        $previewResult = $vault.RemoveKeeperNSFRecords($removals, $true).GetAwaiter().GetResult()
+        try {
+            $previewResult = $vault.RemoveKeeperNSFRecords($removals, $true).GetAwaiter().GetResult()
+        }
+        catch {
+            # Includes the delete-permission check: nothing is removed when it fails.
+            Write-Error -Message $_.Exception.Message
+            return
+        }
         Write-KeeperNSFRemoveImpact -Response $previewResult.PreviewResponse
 
         $previewErrors = @($previewResult.PreviewResponse.Results | Where-Object {
@@ -2777,7 +2784,14 @@ function Remove-KeeperNSFRecords {
 
     Write-Host ""
     Write-Host "=== Keeper NSF Remove Preview ===" -ForegroundColor Cyan
-    $previewResult = $vault.RemoveKeeperNSFRecords($removals, $true).GetAwaiter().GetResult()
+    try {
+        $previewResult = $vault.RemoveKeeperNSFRecords($removals, $true).GetAwaiter().GetResult()
+    }
+    catch {
+        # Includes the delete-permission check: nothing is removed when it fails.
+        Write-Error -Message $_.Exception.Message
+        return
+    }
     Write-KeeperNSFRemoveImpact -Response $previewResult.PreviewResponse
 
     $previewErrors = @($previewResult.PreviewResponse.Results | Where-Object {

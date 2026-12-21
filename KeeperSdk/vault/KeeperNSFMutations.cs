@@ -2098,6 +2098,11 @@ namespace KeeperSecurity.Vault
                 throw new KeeperInvalidParameter(nameof(RemoveKeeperNSFRecords), "removals", "", "at least one record required");
             }
 
+            // Stop before calling the server if the user does not own the record or have can_delete access.
+            var deniedRecords = await KeeperNSFAccessHelpers.EvaluateKeeperNSFDeletePermissionsAsync(
+                this, null, validRemovals.Select(r => r.RecordUid)).ConfigureAwait(false);
+            ThrowIfKeeperNSFDeleteDenied(deniedRecords, "record");
+
             var mergedPreview = new RemoveResponse();
             var confirmedChunkCount = 0;
             var failedChunkCount = 0;
@@ -2153,6 +2158,19 @@ namespace KeeperSecurity.Vault
             };
         }
 
+        // Return one error for the whole batch. If any item is denied, nothing is deleted.
+        private static void ThrowIfKeeperNSFDeleteDenied(IReadOnlyDictionary<string, string> denied, string kind)
+        {
+            if (denied == null || denied.Count == 0)
+            {
+                return;
+            }
+
+            var lines = denied.Select(pair => $"{kind} {pair.Key}: {pair.Value}");
+            throw new VaultException(
+                $"Cannot remove {denied.Count} {kind}(s); nothing was removed. {string.Join(" ", lines)}");
+        }
+
         // Single-chunk preview; auto-confirms when dryRun is false and the server returns a token.
         private async Task<KeeperNSFRemoveResult> ExecuteKeeperNSFRecordRemovalChunkAsync(
             IReadOnlyList<KeeperNSFRecordRemoval> removals, bool dryRun)
@@ -2202,6 +2220,11 @@ namespace KeeperSecurity.Vault
             var validated = ValidateKeeperNSFFolderRemovals(removals);
             var fingerprint = BuildFolderRemovalPreviewFingerprint(
                 validated, MaxKeeperNSFFolderRemovalBatchSize);
+
+            // Stop before calling the server if the user does not own the folder or have can_delete access.
+            var deniedFolders = await KeeperNSFAccessHelpers.EvaluateKeeperNSFDeletePermissionsAsync(
+                this, validated.Select(r => r.FolderUid), null).ConfigureAwait(false);
+            ThrowIfKeeperNSFDeleteDenied(deniedFolders, "folder");
 
             var mergedPreview = new RemoveResponse();
             var confirmedChunkCount = 0;
