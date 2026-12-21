@@ -2,6 +2,33 @@
 
 . "$PSScriptRoot/NsfBatchSampleData.ps1"
 
+# A folder name cannot contain a single "/". It looks like a path. Use "//" for a normal "/".
+# Returns the folder name, or $null if the name is empty or contains a single "/".
+function ConvertTo-KeeperNSFFolderName {
+    param([string] $Name)
+
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $null }
+
+    $sb = New-Object System.Text.StringBuilder
+    for ($i = 0; $i -lt $Name.Length; $i++) {
+        $ch = $Name[$i]
+        if ($ch -ne '/') {
+            [void]$sb.Append($ch)
+        }
+        elseif ($i + 1 -lt $Name.Length -and $Name[$i + 1] -eq '/') {
+            [void]$sb.Append('/')
+            $i++
+        }
+        else {
+            return $null
+        }
+    }
+
+    $result = $sb.ToString().Trim()
+    if ($result.Length -eq 0) { return $null }
+    return $result
+}
+
 function New-KeeperNSFFolder {
     <#
 	.Synopsis
@@ -11,10 +38,10 @@ function New-KeeperNSFFolder {
 	Creates a new folder in Keeper NSF using the v3 API.
 
 	.Parameter Name
-	Name of the folder to create.
+	Name of the folder to create. Use "//" for a literal "/"; a single "/" is rejected (set the parent with -ParentFolderUid).
 
 	.Parameter ParentFolderUid
-	UID of the parent folder. If omitted, the folder is created at root level.
+	UID, name, or path of an existing parent folder. If omitted, the folder is created at root level.
 
 	.Parameter Color
 	Optional color for the folder.
@@ -46,9 +73,29 @@ function New-KeeperNSFFolder {
 
     $inheritPermissions = -not $NoInheritPermissions.IsPresent
 
+    $folderName = ConvertTo-KeeperNSFFolderName -Name $Name
+    if (-not $folderName) {
+        Write-Host "Error: Character `"/`" is reserved in a folder name. Use `"//`" for a literal slash, or pass the parent with -ParentFolderUid." -ForegroundColor Red
+        return
+    }
+
     try {
-        $folderUid = $vault.CreateKeeperNSFFolder($Name, $ParentFolderUid, $Color, $inheritPermissions).GetAwaiter().GetResult()
-        Write-Host "Folder '$Name' created successfully (UID: $folderUid)." -ForegroundColor Green
+        $parentUid = $null
+        if (-not [string]::IsNullOrWhiteSpace($ParentFolderUid)) {
+            # The parent can be a UID, a name or a path; it must already exist.
+            $parent = $vault.ResolveKeeperNSFFolderStrict($ParentFolderUid)
+            if (-not $parent) {
+                Write-Host "Error: Parent Nested Share Folder `"$ParentFolderUid`" was not found. Run sync-down first." -ForegroundColor Red
+                return
+            }
+            # "/" or "root" resolves to the vault root (not a real parent folder): create at root level.
+            if ($parent.FolderUid -ne 'AAAAAAAAAAAAAAAAAPmtNA') {
+                $parentUid = $parent.FolderUid
+            }
+        }
+
+        $folderUid = $vault.CreateKeeperNSFFolder($folderName, $parentUid, $Color, $inheritPermissions).GetAwaiter().GetResult()
+        Write-Host "Folder '$folderName' created successfully (UID: $folderUid)." -ForegroundColor Green
         return $folderUid
     }
     catch {

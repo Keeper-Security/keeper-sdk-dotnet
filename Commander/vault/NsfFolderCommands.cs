@@ -10,16 +10,66 @@ namespace Commander
 {
     internal static class NsfFolderCommandExtensions
     {
+        // A folder name cannot use a single "/". It looks like a path.
+        // Use "//" to represent a normal "/".
+        internal static bool TryParseNsfFolderName(string input, out string name)
+        {
+            name = null;
+            if (string.IsNullOrWhiteSpace(input)) return false;
+
+            var sb = new System.Text.StringBuilder();
+            for (var i = 0; i < input.Length; i++)
+            {
+                if (input[i] != '/')
+                {
+                    sb.Append(input[i]);
+                }
+                else if (i + 1 < input.Length && input[i + 1] == '/')
+                {
+                    sb.Append('/');
+                    i++;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            name = sb.ToString().Trim();
+            return name.Length > 0;
+        }
+
         public static async Task NsfMkdirCommand(this VaultContext context, NsfMkdirOptions options)
         {
+            if (!TryParseNsfFolderName(options.Name, out var folderName))
+            {
+                Console.WriteLine("Error: Character \"/\" is reserved in a folder name. Use \"//\" for a literal slash, " +
+                                  "or pass the parent with --parent.");
+                return;
+            }
+
             try
             {
+                string parentUid = null;
+                if (!string.IsNullOrWhiteSpace(options.ParentFolderUid))
+                {
+                    // The parent can be a UID, name, or path. It must already exist.
+                    var parent = NsfHelpers.ResolveNsfFolderByUidOrName(context.Vault, options.ParentFolderUid);
+                    if (parent == null)
+                    {
+                        Console.WriteLine($"Error: Parent Nested Share Folder \"{options.ParentFolderUid}\" was not found. Run sync-down or nsf-list first.");
+                        return;
+                    }
+                    // "/" or "root" means the vault's root level, not an actual folder.
+                    parentUid = context.Vault.TryGetKeeperNSFFolder(parent.FolderUid, out _) ? parent.FolderUid : null;
+                }
+
                 var folderUid = await context.Vault.CreateKeeperNSFFolder(
-                    options.Name,
-                    options.ParentFolderUid,
+                    folderName,
+                    parentUid,
                     options.Color,
                     !options.NoInheritPermissions);
-                Console.WriteLine($"Folder '{options.Name}' created successfully (UID: {folderUid}).");
+                Console.WriteLine($"Folder '{folderName}' created successfully (UID: {folderUid}).");
             }
             catch (Exception ex)
             {
@@ -439,10 +489,10 @@ namespace Commander
 
     class NsfMkdirOptions
     {
-        [Value(0, Required = true, HelpText = "Folder name")]
+        [Value(0, Required = true, HelpText = "Folder name (use \"//\" for a literal \"/\"; set the parent with --parent)")]
         public string Name { get; set; }
 
-        [Option("parent", Required = false, HelpText = "Parent folder UID")]
+        [Option("parent", Required = false, HelpText = "Existing parent folder UID, name, or path")]
         public string ParentFolderUid { get; set; }
 
         [Option("color", Required = false, HelpText = "Folder color")]
