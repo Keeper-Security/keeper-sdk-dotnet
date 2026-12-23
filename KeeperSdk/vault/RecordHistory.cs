@@ -217,7 +217,8 @@ namespace KeeperSecurity
                 // NSF restore writes historical typed content as a new revision.
                 // Use the current record key even if the historical entry used an older key.
                 typed.RecordKey = recordKey;
-                await UpdateRecord(typed).ConfigureAwait(false);
+                await UpdateRecordAsync(typed, true, preserveTypedFields: true,
+                    retryNsfOutOfSync: false).ConfigureAwait(false);
                 QueueRevisionRestored(recordUid);
             }
 

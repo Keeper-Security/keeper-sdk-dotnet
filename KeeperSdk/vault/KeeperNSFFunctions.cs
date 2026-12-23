@@ -2969,7 +2969,7 @@ namespace KeeperSecurity.Vault
         /// <summary>
         /// Updates a Keeper NSF typed record via vault/records/v3/update.
         /// </summary>
-        public static async Task UpdateKeeperNSFTypedRecordInternal(this VaultOnline vault, TypedRecord typed)
+        public static async Task UpdateKeeperNSFTypedRecordInternal(this VaultOnline vault, TypedRecord typed, bool preserveTypedFields = false)
         {
             if (vault == null)
             {
@@ -2998,7 +2998,10 @@ namespace KeeperSecurity.Vault
             }
 
             typed.RecordKey = recordKey;
-            vault.AdjustTypedRecord(typed);
+            if (!preserveTypedFields)
+            {
+                vault.AdjustTypedRecord(typed);
+            }
 
             var recordData = typed.ExtractRecordV3Data();
             var jsonData = VaultExtensions.PadRecordData(JsonUtils.DumpJson(recordData));

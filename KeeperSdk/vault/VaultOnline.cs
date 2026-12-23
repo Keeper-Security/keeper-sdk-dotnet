@@ -228,7 +228,8 @@ namespace KeeperSecurity.Vault
         }
 
         /// <summary>Updates a classic or NSF typed record.</summary>
-        private async Task<KeeperRecord> UpdateRecordAsync(KeeperRecord record, bool skipExtra)
+        private async Task<KeeperRecord> UpdateRecordAsync(KeeperRecord record, bool skipExtra,
+            bool preserveTypedFields = false, bool retryNsfOutOfSync = true)
         {
             if (record is TypedRecord typed
                 && !string.IsNullOrEmpty(typed.Uid)
@@ -241,10 +242,10 @@ namespace KeeperSecurity.Vault
                 {
                     try
                     {
-                        await this.UpdateKeeperNSFTypedRecordInternal(typed).ConfigureAwait(false);
+                        await this.UpdateKeeperNSFTypedRecordInternal(typed, preserveTypedFields).ConfigureAwait(false);
                         return typed;
                     }
-                    catch (KeeperApiException e) when (IsRecordOutOfSync(e) && attempt < maxOutOfSyncRetries)
+                    catch (KeeperApiException e) when (retryNsfOutOfSync && IsRecordOutOfSync(e) && attempt < maxOutOfSyncRetries)
                     {
                         attempt++;
                         var refreshed = await this.GetRefreshedKeeperNSFRecordAsync(typed.Uid).ConfigureAwait(false);
