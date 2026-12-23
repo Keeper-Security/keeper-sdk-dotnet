@@ -4104,7 +4104,7 @@ namespace KeeperSecurity.Vault
                     }
                 }
 
-                if (hasDirect || (!hasDirect && !hasInherited))
+                if (hasDirect)
                 {
                     needRevoke[i] = true;
                     pendingRevoke.Add((i, BuildRecordRevokePermissions(recordUid, pkRs.AccountUid)));

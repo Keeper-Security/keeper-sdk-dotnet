@@ -203,6 +203,11 @@ namespace Commander
                 }
             }
             Dictionary<string, object> fieldDict = null;
+            if (options.GeneratePassword && options.GeneratePassphrase)
+            {
+                Console.WriteLine("Error: --generate and --generate-passphrase cannot be used together.");
+                return;
+            }
             if ((options.Fields != null && options.Fields.Any()) || options.GeneratePassword || options.GeneratePassphrase)
             {
                 try
