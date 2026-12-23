@@ -489,7 +489,9 @@ function Add-KeeperNSFRecord {
                 $fieldDict[$key] = $parsed.Dictionary[$key]
             }
         }
-        $passwordPolicy = Get-KeeperGeneratedPasswordPolicy -Vault $vault -Url (Get-KeeperPolicyUrl -Fields $fieldDict)
+        $passwordPolicy = if ($GeneratePassword.IsPresent -or $generatePassphrase -or (Test-KeeperGeneratedFieldToken -Fields $fieldDict)) {
+            Get-KeeperGeneratedPasswordPolicy -Vault $vault -Url (Get-KeeperPolicyUrl -Fields $fieldDict)
+        } else { $null }
         if ($GeneratePassword.IsPresent) {
             Remove-KeeperPasswordFields -Fields $fieldDict
             try {
@@ -943,7 +945,9 @@ function Edit-KeeperNSFRecord {
                 return
             }
         }
-        $passwordPolicy = Get-KeeperGeneratedPasswordPolicy -Vault $vault -Url (Get-KeeperPolicyUrl -Fields $fieldDict -Record $resolvedRecord)
+        $passwordPolicy = if ($GeneratePassword.IsPresent -or $generatePassphrase -or (Test-KeeperGeneratedFieldToken -Fields $fieldDict)) {
+            Get-KeeperGeneratedPasswordPolicy -Vault $vault -Url (Get-KeeperPolicyUrl -Fields $fieldDict -Record $resolvedRecord)
+        } else { $null }
         if ($GeneratePassword.IsPresent) {
             Remove-KeeperPasswordFields -Fields $fieldDict
             $fieldDict['password'] = New-KeeperGeneratedPassword -Policy $passwordPolicy -Options (New-KeeperPolicyPasswordOptions -Policy $passwordPolicy)
