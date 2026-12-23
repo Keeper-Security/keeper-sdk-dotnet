@@ -3943,7 +3943,7 @@ namespace KeeperSecurity.Vault
             catch (Exception ex)
             {
                 Trace.TraceWarning(
-                    $"KeeperNSF: Could not batch-fetch record access for unshare; will revoke and deny: {ex.Message}");
+                    $"KeeperNSF: Could not batch-fetch record access for unshare: {ex.Message}");
             }
 
             var accessFlags = BuildRecordUserAccessFlags(accessDetails);
@@ -4346,7 +4346,7 @@ namespace KeeperSecurity.Vault
                 var data = ra?.Data;
                 if (data == null) continue;
                 if (data.AccessType != FolderProto.AccessType.AtUser) continue;
-                if (data.Owner) continue;
+                if (data.Owner || data.DeniedAccess) continue;
                 if (data.RecordUid == null || data.RecordUid.IsEmpty) continue;
                 if (data.AccessTypeUid == null || data.AccessTypeUid.IsEmpty) continue;
 
