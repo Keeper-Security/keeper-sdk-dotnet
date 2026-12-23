@@ -72,8 +72,6 @@ namespace KeeperSecurity.Vault
         public static async Task<KeeperRecord> AddRecordToFolder(this VaultOnline vault, KeeperRecord record,
             string folderUid = null)
         {
-            record.Uid = CryptoUtils.GenerateUid();
-            record.RecordKey = CryptoUtils.GenerateEncryptionKey();
             FolderNode node = null;
             if (!string.IsNullOrEmpty(folderUid))
             {
@@ -95,6 +93,19 @@ namespace KeeperSecurity.Vault
                         if (vault.TryGetSharedFolder(node.SharedFolderUid, out var sf))
                         {
                             folderKey = sf.SharedFolderKey;
+                            var accountUid = vault.Auth.AuthContext.AccountUid?.Base64UrlEncode();
+                            var username = vault.Auth.Username;
+                            var canManageRecords = sf.UsersPermissions.Any(permission =>
+                                (!permission.Expiration.HasValue || permission.Expiration > DateTimeOffset.UtcNow) &&
+                                (permission.ManageRecords || permission.Owner) &&
+                                (permission.UserType == UserType.User &&
+                                 ((accountUid != null && string.Equals(permission.Uid, accountUid, StringComparison.Ordinal)) ||
+                                  (username != null && string.Equals(permission.Name, username, StringComparison.OrdinalIgnoreCase))) ||
+                                 permission.UserType == UserType.Team && vault.TryGetTeam(permission.Uid, out _)));
+                            if (!canManageRecords)
+                            {
+                                throw new VaultException("You do not have permission to add records to this shared folder.");
+                            }
                         }
 
                         if (folderKey == null)
@@ -105,6 +116,9 @@ namespace KeeperSecurity.Vault
                         break;
                 }
             }
+
+            record.Uid = CryptoUtils.GenerateUid();
+            record.RecordKey = CryptoUtils.GenerateEncryptionKey();
 
             if (record is PasswordRecord pr)
             {
