@@ -86,9 +86,14 @@ namespace Commander
             return options;
         }
 
+        public static bool RotateRecordPassword(this IVault vault, KeeperRecord record)
+        {
+            return RotateRecordPassword(vault, record, null, null);
+        }
+
         public static bool RotateRecordPassword(this IVault vault, KeeperRecord record,
-            PasswordGenerationOptions defaultOptions = null,
-            Func<PasswordGenerationOptions, string> generator = null)
+            PasswordGenerationOptions defaultOptions,
+            Func<PasswordGenerationOptions, string> generator)
         {
             if (record == null)
             {

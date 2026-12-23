@@ -93,12 +93,18 @@ function Set-KeeperPassphraseField {
             }
             $minimumWords = Get-KeeperPolicyProperty $Policy 'passphrase-length'
             if ($minimumWords) {
+                if ($ruleParts.Count -ge 1 -and $ruleParts[0] -and $passphraseOptions.WordCount -lt [int]$minimumWords) {
+                    throw "Enterprise passphrase policy requires at least $minimumWords words."
+                }
                 $passphraseOptions.WordCount = [Math]::Max($passphraseOptions.WordCount, [int]$minimumWords)
                 [void][KeeperSecurity.Utils.PassphraseGenerator]::ValidateWordCount($passphraseOptions.WordCount)
             }
             $allowedSeparators = Get-KeeperPolicyProperty $Policy 'passphrase-separator'
             if ($allowedSeparators) { $allowedSeparators = ([string]$allowedSeparators).Replace([char]0x2423, ' ') }
             if ($allowedSeparators -and -not $allowedSeparators.Contains($passphraseOptions.Separator)) {
+                if ($ruleParts.Count -ge 2 -and $ruleParts[1]) {
+                    throw "Passphrase separator '$($passphraseOptions.Separator)' is not allowed by enterprise policy."
+                }
                 $selectedSeparator = $null
                 foreach ($candidate in '-._?! '.ToCharArray()) {
                     if ($allowedSeparators.IndexOf($candidate) -lt 0) { continue }
@@ -111,12 +117,20 @@ function Set-KeeperPassphraseField {
                 $passphraseOptions.Separator = $selectedSeparator
             }
             $capitalize = Get-KeeperPolicyProperty $Policy 'passphrase-capitalize'
+            if ($capitalize -eq $true -and $ruleParts.Count -ge 3 -and -not $passphraseOptions.UseCaps) {
+                throw 'Enterprise passphrase policy requires capitalized words.'
+            }
             if ($null -ne $capitalize -and $ruleParts.Count -lt 3) {
                 $passphraseOptions.UseCaps = [bool]$capitalize
             }
             $number = Get-KeeperPolicyProperty $Policy 'passphrase-number'
             if ($null -eq $number) { $number = $true }
-            if ($ruleParts.Count -ge 4) { $number = $passphraseOptions.UseDigits }
+            if ($ruleParts.Count -ge 4) {
+                if ($number -eq $true -and -not $passphraseOptions.UseDigits) {
+                    throw 'Enterprise passphrase policy requires a digit.'
+                }
+                $number = $passphraseOptions.UseDigits
+            }
             $passphraseOptions.UseDigits = $false
         }
 

@@ -314,19 +314,24 @@ namespace Commander
                 return false;
             }
 
-            if (!TryGetEnforcement("restrict_record_types", out var enforcement)) return false;
+            var enforcements = Vault.Auth.AuthContext.Enforcements;
+            if (enforcements == null || !enforcements.TryGetValue("restrict_record_types", out var raw)) return false;
             try
             {
+                if (!(raw is string enforcement) || string.IsNullOrWhiteSpace(enforcement))
+                    throw new SerializationException("Policy value is empty or is not text.");
                 var policy = JsonUtils.ParseJson<RestrictedRecordTypesPolicy>(Encoding.UTF8.GetBytes(enforcement));
+                if (policy == null || (policy.Standard == null && policy.Enterprise == null))
+                    throw new SerializationException("Policy has no record type lists.");
                 var restrictedIds = recordType.Scope == RecordTypeScope.Standard
                     ? policy.Standard
                     : recordType.Scope == RecordTypeScope.Enterprise ? policy.Enterprise : null;
                 return restrictedIds?.Contains(recordType.Id) == true;
             }
-            catch (SerializationException ex)
+            catch (Exception ex) when (ex is SerializationException || ex is ArgumentException || ex is FormatException)
             {
-                Debug.WriteLine($"Unable to parse restrict_record_types enforcement: {ex.Message}");
-                return false;
+                Console.WriteLine($"Warning: Cannot read restrict_record_types policy ({ex.Message}); record type changes are blocked.");
+                return true;
             }
         }
 
@@ -355,7 +360,7 @@ namespace Commander
 
         private static int PolicyCharacterCount(bool? use, int? minimum)
         {
-            return use == true ? (minimum.GetValueOrDefault(1) > 0 ? minimum.GetValueOrDefault(1) : -1) : 0;
+            return use == true ? Math.Max(minimum.GetValueOrDefault(1), 1) : use == false ? -1 : 0;
         }
 
         internal IEnumerable<string> ValidatePasswordPolicy(IEnumerable<string> passwords, GeneratedPasswordComplexityPolicy policy = null)
@@ -373,13 +378,13 @@ namespace Commander
                 {
                     var specialCount = string.IsNullOrEmpty(policy.Special)
                         ? password.Count(x => !char.IsLetterOrDigit(x))
-                        : password.Count(x => policy.Special.IndexOf(x) >= 0);
-                    var required = policy.SpecialMin.GetValueOrDefault(1);
-                    if (required > 0 && specialCount < required)
+                        : password.Count(x => !char.IsLetterOrDigit(x) && policy.Special.IndexOf(x) >= 0);
+                    var required = Math.Max(policy.SpecialMin.GetValueOrDefault(1), 1);
+                    if (specialCount < required)
                         yield return $"Password must contain at least {required} special character(s).";
-                    if (required <= 0 && password.Any(x => !char.IsLetterOrDigit(x)))
-                        yield return "Password must not contain special characters.";
                 }
+                if (policy.SpecialUse == false && password.Any(x => !char.IsLetterOrDigit(x)))
+                    yield return "Password must not contain special characters.";
                 if (!string.IsNullOrEmpty(policy.Special) && password.Any(x => !char.IsLetterOrDigit(x) && policy.Special.IndexOf(x) < 0))
                     yield return "Password contains a special character not allowed by policy.";
             }
@@ -388,17 +393,23 @@ namespace Commander
         private static IEnumerable<string> CheckClass(string password, bool? use, int? minimum,
             Func<char, bool> predicate, string label)
         {
+            if (use == false)
+            {
+                if (password.Any(predicate)) yield return $"Password must not contain {label} characters.";
+                yield break;
+            }
             if (use != true) yield break;
-            var required = minimum.GetValueOrDefault(1);
+            var required = Math.Max(minimum.GetValueOrDefault(1), 1);
             var count = password.Count(predicate);
-            if (required > 0 && count < required)
+            if (count < required)
                 yield return $"Password must contain at least {required} {label} character(s).";
-            if (required <= 0 && count > 0)
-                yield return $"Password must not contain {label} characters.";
         }
 
         internal string GeneratePolicyPassword(PasswordGenerationOptions options, GeneratedPasswordComplexityPolicy policy = null)
         {
+            if (policy?.SpecialUse == true && !string.IsNullOrEmpty(policy.Special)
+                && !policy.Special.Any(ch => !char.IsLetterOrDigit(ch)))
+                throw new InvalidOperationException("Enterprise password policy requires special characters, but its allowed set contains none.");
             const int maxAttempts = 100;
             for (var attempt = 0; attempt < maxAttempts; attempt++)
             {
@@ -421,14 +432,24 @@ namespace Commander
 
             const string supportedSeparators = "-._?! ";
             var allowed = policy?.PassphraseSeparator?.Replace('\u2423', ' ');
-            var separator = separatorOverride != null ? separatorOverride.Replace('\u2423', ' ')[0] : string.IsNullOrWhiteSpace(allowed)
+            var separator = !string.IsNullOrEmpty(separatorOverride) ? separatorOverride.Replace('\u2423', ' ')[0] : string.IsNullOrWhiteSpace(allowed)
                 ? '-'
                 : supportedSeparators.FirstOrDefault(ch => allowed.IndexOf(ch) >= 0);
             if (separator == '\0' || supportedSeparators.IndexOf(separator) < 0)
                 throw new InvalidOperationException("Enterprise passphrase policy has no supported separator.");
+            if (!string.IsNullOrWhiteSpace(allowed) && allowed.IndexOf(separator) < 0)
+                throw new ArgumentException($"Passphrase separator '{separator}' is not allowed by enterprise policy.");
+            if (separatorOverride?.Replace('\u2423', ' ').Length > 1)
+                throw new ArgumentException("Passphrase separator must be one character.");
 
             var wordCount = Math.Max(PassphraseGenerator.MinWordCount,
                 Math.Min(PassphraseGenerator.MaxWordCount, wordCountOverride ?? policy?.PassphraseLength ?? PassphraseGenerator.MinWordCount));
+            if (policy?.PassphraseLength > wordCount)
+                throw new ArgumentException($"Enterprise passphrase policy requires at least {policy.PassphraseLength} words.");
+            if (policy?.PassphraseCapitalize == true && capitalizeOverride == false)
+                throw new ArgumentException("Enterprise passphrase policy requires capitalized words.");
+            if (policy?.PassphraseNumber == true && numberOverride == false)
+                throw new ArgumentException("Enterprise passphrase policy requires a digit.");
             var options = new PassphraseGenerationOptions
             {
                 WordCount = wordCount,
@@ -463,10 +484,9 @@ namespace Commander
                 yield break;
             }
             var separator = allowed.FirstOrDefault(ch => passphrase.IndexOf(ch) >= 0);
-            if (separator == '\0') separator = supportedSeparators.FirstOrDefault(ch => passphrase.IndexOf(ch) >= 0);
             if (separator == '\0')
             {
-                yield return "Passphrase must contain a separator.";
+                yield return "Passphrase must contain an allowed separator.";
                 yield break;
             }
             var words = passphrase.Split(separator);
@@ -578,17 +598,12 @@ namespace Commander
             throw new ArgumentException($"Invalid $GEN boolean '{value}'. Use true or false.");
         }
 
-        private bool TryGetEnforcement(string name, out string enforcement)
-        {
-            enforcement = null;
-            return Vault.Auth.AuthContext.Enforcements != null
-                && Vault.Auth.AuthContext.Enforcements.TryGetValue(name, out var value)
-                && (enforcement = value as string) != null;
-        }
-
         internal GeneratedPasswordComplexityPolicy GetGeneratedPasswordPolicyData(string url = null)
         {
-            if (!TryGetEnforcement("generated_password_complexity", out var enforcement)) return null;
+            var enforcements = Vault.Auth.AuthContext.Enforcements;
+            if (enforcements == null || !enforcements.TryGetValue("generated_password_complexity", out var raw)) return null;
+            if (!(raw is string enforcement))
+                throw new InvalidOperationException("Cannot read generated_password_complexity policy; password generation is blocked.");
             var policies = ParseGeneratedPasswordPolicies(enforcement);
             var defaultPolicy = policies.FirstOrDefault(p => p.Domains?.Any(d =>
                     string.Equals(d?.Trim(), "_default_", StringComparison.OrdinalIgnoreCase)) == true)
@@ -629,20 +644,29 @@ namespace Commander
 
         private static GeneratedPasswordComplexityPolicy[] ParseGeneratedPasswordPolicies(string enforcement)
         {
-            if (string.IsNullOrWhiteSpace(enforcement)) return Array.Empty<GeneratedPasswordComplexityPolicy>();
+            if (string.IsNullOrWhiteSpace(enforcement))
+                throw new InvalidOperationException("Cannot read generated_password_complexity policy; password generation is blocked.");
             try
             {
                 var json = Encoding.UTF8.GetBytes(enforcement);
-                return enforcement.TrimStart().StartsWith("[", StringComparison.Ordinal)
+                var policies = enforcement.TrimStart().StartsWith("[", StringComparison.Ordinal)
                     ? JsonUtils.ParseJson<GeneratedPasswordComplexityPolicy[]>(json)
-                        ?.Where(p => p != null).ToArray() ?? Array.Empty<GeneratedPasswordComplexityPolicy>()
-                    : new[] { JsonUtils.ParseJson<GeneratedPasswordComplexityPolicy>(json) }
-                        .Where(p => p != null).ToArray();
+                    : new[] { JsonUtils.ParseJson<GeneratedPasswordComplexityPolicy>(json) };
+                if (policies == null || policies.Length == 0 || policies.Any(p => p == null))
+                    throw new SerializationException("Policy is empty or contains a null entry.");
+                if (policies.Any(p => p.Length == null && p.LowerUse == null
+                    && p.UpperUse == null && p.DigitUse == null && p.SpecialUse == null
+                    && p.PassphraseAllow == null && p.PassphraseLength == null && p.PassphraseSeparator == null
+                    && p.PassphraseCapitalize == null && p.PassphraseNumber == null))
+                    throw new SerializationException("Policy has no recognized settings.");
+                if (policies.Any(p => p.Length < 0 || p.LowerMin < 0 || p.UpperMin < 0
+                    || p.DigitMin < 0 || p.SpecialMin < 0 || p.PassphraseLength < 0))
+                    throw new SerializationException("Policy contains a negative length or character minimum.");
+                return policies;
             }
-            catch (SerializationException ex)
+            catch (Exception ex)
             {
-                Debug.WriteLine($"Unable to parse generated_password_complexity enforcement: {ex.Message}");
-                return Array.Empty<GeneratedPasswordComplexityPolicy>();
+                throw new InvalidOperationException($"Cannot read generated_password_complexity policy; password generation is blocked. {ex.Message}", ex);
             }
         }
     }

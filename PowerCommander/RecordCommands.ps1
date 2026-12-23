@@ -16,7 +16,10 @@ function script:Get-KeeperRecordPolicyValue {
 
     $enforcements = $Vault.Auth.AuthContext.Enforcements
     if ($enforcements -and $enforcements.ContainsKey($Name)) {
-        return $enforcements[$Name] -as [string]
+        if ($enforcements[$Name] -isnot [string]) {
+            throw "Cannot read $Name enterprise policy; the value is not text."
+        }
+        return [string]$enforcements[$Name]
     }
     return $null
 }
@@ -31,48 +34,50 @@ function script:Get-KeeperGeneratedPasswordPolicy {
 function script:ConvertFrom-KeeperGeneratedPasswordPolicy {
     param([AllowNull()][string] $Json, [string] $AccountEmail, [string] $Url)
 
-    if ([string]::IsNullOrWhiteSpace($Json)) { return $null }
+    if ($null -eq $Json) { return $null }
+    if ([string]::IsNullOrWhiteSpace($Json)) { throw 'Cannot read generated_password_complexity enterprise policy; password generation is blocked.' }
     try {
         $decoded = ConvertFrom-Json -InputObject $Json -ErrorAction Stop
     } catch {
-        Write-Warning "Unable to parse generated_password_complexity enterprise policy."
-        return $null
+        throw 'Cannot read generated_password_complexity enterprise policy; password generation is blocked.'
     }
 
     $policies = @($decoded) | Where-Object { $_ -is [pscustomobject] }
     foreach ($policy in $policies) {
-        $known = @('length', 'lower-use', 'upper-use', 'digit-use', 'special-use', 'passphrase-allow') |
+        $known = @('length', 'lower-use', 'upper-use', 'digit-use', 'special-use',
+            'passphrase-allow', 'passphrase-length', 'passphrase-separator', 'passphrase-capitalize', 'passphrase-number') |
             Where-Object { $null -ne (Get-KeeperPolicyProperty -Policy $policy -Name $_) }
         if ($known.Count -eq 0) {
-            Write-Warning 'Invalid generated_password_complexity policy shape; using generator defaults.'
-            return $null
+            throw 'Invalid generated_password_complexity policy shape; password generation is blocked.'
         }
         foreach ($name in @('length', 'lower-min', 'upper-min', 'digit-min', 'special-min')) {
             $value = Get-KeeperPolicyProperty -Policy $policy -Name $name
             if ($null -ne $value) {
                 $parsed = 0
                 if (-not [int]::TryParse([string]$value, [ref]$parsed) -or $parsed -lt 0) {
-                    Write-Warning "Invalid $name in generated_password_complexity policy; using generator defaults."
-                    return $null
+                    throw "Invalid $name in generated_password_complexity policy; password generation is blocked."
                 }
             }
         }
-        foreach ($name in @('lower-use', 'upper-use', 'digit-use', 'special-use')) {
+        foreach ($name in @('lower-use', 'upper-use', 'digit-use', 'special-use',
+            'passphrase-allow', 'passphrase-capitalize', 'passphrase-number')) {
             $value = Get-KeeperPolicyProperty -Policy $policy -Name $name
             if ($null -ne $value -and $value -isnot [bool]) {
-                Write-Warning "Invalid $name in generated_password_complexity policy; using generator defaults."
-                return $null
+                throw "Invalid $name in generated_password_complexity policy; password generation is blocked."
             }
         }
         $special = Get-KeeperPolicyProperty -Policy $policy -Name 'special'
         if ($null -ne $special -and $special -isnot [string]) {
-            Write-Warning 'Invalid special characters in generated_password_complexity policy; using generator defaults.'
-            return $null
+            throw 'Invalid special characters in generated_password_complexity policy; password generation is blocked.'
+        }
+        $domains = Get-KeeperPolicyProperty -Policy $policy -Name 'domains'
+        if ($null -ne $domains -and ($domains -isnot [array] -or
+            @($domains | Where-Object { $_ -isnot [string] }).Count -gt 0)) {
+            throw 'Invalid domains in generated_password_complexity policy; password generation is blocked.'
         }
     }
     if ($policies.Count -eq 0) {
-        Write-Warning 'Invalid generated_password_complexity policy shape; using generator defaults.'
-        return $null
+        throw 'Invalid generated_password_complexity policy shape; password generation is blocked.'
     }
     $default = $policies | Where-Object {
         -not $_.PSObject.Properties['domains'] -or $null -eq $_.domains -or
@@ -180,8 +185,8 @@ function script:New-KeeperPolicyPasswordOptions {
         $use = Get-KeeperPolicyProperty $Policy ($class.ToLowerInvariant() + '-use')
         $minimum = Get-KeeperPolicyProperty $Policy ($class.ToLowerInvariant() + '-min')
         $options.$class = if ($use -eq $true) {
-            if ($null -eq $minimum) { 1 } elseif ([int]$minimum -gt 0) { [int]$minimum } else { -1 }
-        } else { 0 }
+            [Math]::Max([int]$minimum, 1)
+        } elseif ($use -eq $false) { -1 } else { 0 }
     }
     $minimumLength = 0
     foreach ($required in @($options.Lower, $options.Upper, $options.Digit, $options.Special)) {
@@ -340,6 +345,18 @@ function script:Test-KeeperPassphrasePolicy {
     return @()
 }
 
+function script:Test-KeeperGeneratedFieldToken {
+    param($Fields)
+
+    if (-not $Fields) { return $false }
+    foreach ($key in $Fields.Keys) {
+        $name = ([string]$key).Trim().TrimStart('$').Split('.')[0].Split(':')[0]
+        if ($name -ieq 'password' -and $Fields[$key] -is [string] -and
+            $Fields[$key] -match '^\$GEN(?::(.*))?$') { return $true }
+    }
+    return $false
+}
+
 function script:Resolve-KeeperGeneratedFieldValues {
     param($Fields, $Policy)
 
@@ -381,11 +398,19 @@ function script:Test-KeeperRestrictedRecordType {
     if (-not $RecordType -or $RecordType -in @('legacy', 'general')) { return $false }
     [KeeperSecurity.Vault.RecordType] $type = $null
     if (-not $Vault.TryGetRecordTypeByName($RecordType, [ref]$type)) { return $false }
-    $raw = Get-KeeperRecordPolicyValue -Vault $Vault -Name 'restrict_record_types'
-    if (-not $raw) { return $false }
+    try { $raw = Get-KeeperRecordPolicyValue -Vault $Vault -Name 'restrict_record_types' }
+    catch {
+        Write-Warning 'Cannot read restrict_record_types enterprise policy; record type changes are blocked.'
+        return $true
+    }
+    if ($null -eq $raw) { return $false }
     try { $policy = $raw | ConvertFrom-Json -ErrorAction Stop } catch {
-        Write-Warning "Unable to parse restrict_record_types enterprise policy."
-        return $false
+        Write-Warning 'Cannot read restrict_record_types enterprise policy; record type changes are blocked.'
+        return $true
+    }
+    if ($policy -isnot [pscustomobject] -or (-not $policy.PSObject.Properties['std'] -and -not $policy.PSObject.Properties['ent'])) {
+        Write-Warning 'Invalid restrict_record_types enterprise policy; record type changes are blocked.'
+        return $true
     }
     if ($type.Scope -eq [KeeperSecurity.Vault.RecordTypeScope]::Standard) {
         $ids = $policy.std
@@ -396,7 +421,11 @@ function script:Test-KeeperRestrictedRecordType {
     else {
         $ids = $null
     }
-    return [bool]($ids | Where-Object { [int]$_ -eq $type.Id })
+    try { return [bool]($ids | Where-Object { [int]$_ -eq $type.Id }) }
+    catch {
+        Write-Warning 'Invalid restrict_record_types enterprise policy; record type changes are blocked.'
+        return $true
+    }
 }
 
 function Get-KeeperRecordListItems {
@@ -1886,7 +1915,9 @@ function Add-KeeperRecord {
             $record.Notes = $Notes
         }
 
-        $passwordPolicy = Get-KeeperGeneratedPasswordPolicy -Vault $vault -Url (Get-KeeperPolicyUrl -Fields $fields -Record $record)
+        $passwordPolicy = if ($GeneratePassword.IsPresent -or $generatePassphrase -or (Test-KeeperGeneratedFieldToken -Fields $fields)) {
+            Get-KeeperGeneratedPasswordPolicy -Vault $vault -Url (Get-KeeperPolicyUrl -Fields $fields -Record $record)
+        } else { $null }
         if ($GeneratePassword.IsPresent) {
             Remove-KeeperPasswordFields -Fields $fields
             $generatedPassword = New-KeeperGeneratedPassword -Policy $passwordPolicy -PasswordRules $PasswordRules -SpecialChars $SpecialChars

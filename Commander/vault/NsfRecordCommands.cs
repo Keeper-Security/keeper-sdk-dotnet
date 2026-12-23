@@ -230,9 +230,9 @@ namespace Commander
             if (fieldDict != null)
             {
                 var url = VaultContext.GetPolicyUrl((KeeperNSFRecord)null, fieldDict);
-                var policy = context.GetGeneratedPasswordPolicyData(url);
                 if (options.GeneratePassword || options.GeneratePassphrase)
                 {
+                    var policy = context.GetGeneratedPasswordPolicyData(url);
                     foreach (var key in fieldDict.Keys.Where(VaultContext.IsPasswordFieldName).ToArray()) fieldDict.Remove(key);
                     fieldDict["password"] = options.GeneratePassphrase
                         ? context.GeneratePolicyPassphrase(policy, url)
@@ -262,7 +262,10 @@ namespace Commander
         public static async Task NsfRecordUpdateCommand(this VaultContext context, NsfRecordUpdateOptions options)
         {
             if (options.GeneratePassword && options.GeneratePassphrase)
-                throw new ArgumentException("--generate and --generate-passphrase cannot be used together.");
+            {
+                Console.WriteLine("Error: --generate and --generate-passphrase cannot be used together.");
+                return;
+            }
             var hasTitle = options.Title != null;
             var hasType = options.RecordType != null;
             var hasNotes = options.Notes != null;
@@ -313,9 +316,9 @@ namespace Commander
             {
                 context.Vault.TryGetKeeperNSFRecord(options.RecordUid, out var existingRecord);
                 var url = VaultContext.GetPolicyUrl(existingRecord, fieldDict);
-                var policy = context.GetGeneratedPasswordPolicyData(url);
                 if (options.GeneratePassword || options.GeneratePassphrase)
                 {
+                    var policy = context.GetGeneratedPasswordPolicyData(url);
                     foreach (var key in fieldDict.Keys.Where(VaultContext.IsPasswordFieldName).ToArray()) fieldDict.Remove(key);
                     fieldDict["password"] = options.GeneratePassphrase
                         ? context.GeneratePolicyPassphrase(policy, url)
