@@ -194,9 +194,10 @@ function script:New-KeeperPolicyPasswordOptions {
 }
 
 function script:New-KeeperGeneratedPassword {
-    param($Policy, [int[]]$PasswordRules, [string]$SpecialChars)
+    param($Policy, [int[]]$PasswordRules, [string]$SpecialChars,
+        [Alias('Options')][AllowNull()][KeeperSecurity.Utils.PasswordGenerationOptions]$GenerationOptions)
 
-    $options = New-KeeperPolicyPasswordOptions -Policy $Policy
+    $options = if ($GenerationOptions) { $GenerationOptions } else { New-KeeperPolicyPasswordOptions -Policy $Policy }
     if ($PasswordRules -and $PasswordRules.Length -ne 5) {
         Write-Error "PasswordRules requires exactly 5 values: Length,Upper,Lower,Digit,Special. Got $($PasswordRules.Length)."
         return $null
@@ -1885,7 +1886,7 @@ function Add-KeeperRecord {
             $record.Notes = $Notes
         }
 
-        $passwordPolicy = Get-KeeperGeneratedPasswordPolicy -Vault $vault
+        $passwordPolicy = Get-KeeperGeneratedPasswordPolicy -Vault $vault -Url (Get-KeeperPolicyUrl -Fields $fields -Record $record)
         if ($GeneratePassword.IsPresent) {
             Remove-KeeperPasswordFields -Fields $fields
             $generatedPassword = New-KeeperGeneratedPassword -Policy $passwordPolicy -PasswordRules $PasswordRules -SpecialChars $SpecialChars
@@ -1898,6 +1899,7 @@ function Add-KeeperRecord {
                 return
             }
         }
+        elseif (-not (Resolve-KeeperGeneratedFieldValues -Fields $fields -Policy $passwordPolicy)) { return }
 
         foreach ($fieldName in $fields.Keys) {
             $fieldValue = $fields[$fieldName]
