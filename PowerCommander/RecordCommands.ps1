@@ -198,6 +198,20 @@ function script:New-KeeperPolicyPasswordOptions {
     return $options
 }
 
+function script:Test-KeeperPasswordRulesLength {
+    param([int]$Length)
+
+    if ($Length -lt 8) {
+        Write-Error "Password minimum length should be 8 characters or more (requested $Length)."
+        return $false
+    }
+    if ($Length -gt 99) {
+        Write-Error "Password maximum length should be 99 characters or less (requested $Length)."
+        return $false
+    }
+    return $true
+}
+
 function script:New-KeeperGeneratedPassword {
     param($Policy, [int[]]$PasswordRules, [string]$SpecialChars,
         [Alias('Options')][AllowNull()][KeeperSecurity.Utils.PasswordGenerationOptions]$GenerationOptions)
@@ -207,6 +221,7 @@ function script:New-KeeperGeneratedPassword {
         Write-Error "PasswordRules requires exactly 5 values: Length,Upper,Lower,Digit,Special. Got $($PasswordRules.Length)."
         return $null
     }
+    if ($PasswordRules -and -not (Test-KeeperPasswordRulesLength -Length $PasswordRules[0])) { return $null }
     if ($PasswordRules -or $SpecialChars) {
         if (-not $options) { $options = New-Object KeeperSecurity.Utils.PasswordGenerationOptions }
         if ($PasswordRules) {
@@ -224,8 +239,6 @@ function script:New-KeeperGeneratedPassword {
                 foreach ($count in @($options.Upper,$options.Lower,$options.Digit,$options.Special)) { if ($count -gt 0) { $required += $count } }
                 $options.Length = [Math]::Max($options.Length, $required)
             }
-            if ($options.Length -lt 12) { Write-Warning "Length $($options.Length) is below minimum (12). Adjusting to 12."; $options.Length = 12 }
-            elseif ($options.Length -gt 200 -and -not $Policy) { Write-Warning "Length $($options.Length) exceeds maximum (200). Adjusting to 200."; $options.Length = 200 }
         }
         if ($SpecialChars) {
             if ($Policy) { Write-Warning '-SpecialChars is ignored while enterprise password policy is active.' }
@@ -369,16 +382,29 @@ function script:Resolve-KeeperGeneratedFieldValues {
         $parts = if ($Matches[1]) { @($Matches[1].Split(',')) } else { @() }
         $algorithm = if ($parts.Count -eq 0 -or -not $parts[0]) { 'rand' } else { $parts[0].Trim().ToLowerInvariant() }
         if ($algorithm -eq 'rand') {
-            if ($parts.Count -gt 2) { throw '$GEN:rand accepts only a length parameter.' }
+            if ($parts.Count -ne 0 -and $parts.Count -ne 1 -and $parts.Count -ne 2 -and $parts.Count -ne 6) {
+                throw '$GEN:rand accepts a length or five rules: Length,Upper,Lower,Digit,Special.'
+            }
             $rules = $null
-            if ($parts.Count -gt 1 -and $parts[1]) {
+            if ($parts.Count -gt 1) {
                 $length = 0
                 if (-not [int]::TryParse($parts[1], [ref]$length) -or $length -le 0) {
                     throw '$GEN:rand length must be a positive integer.'
                 }
-                $rules = @($length, 4, 4, 2, -1)
+                if ($parts.Count -eq 6) {
+                    $rules = @($length)
+                    foreach ($part in $parts[2..5]) {
+                        $count = 0
+                        if (-not [int]::TryParse($part, [ref]$count)) {
+                            throw '$GEN:rand rules must be integers: Length,Upper,Lower,Digit,Special.'
+                        }
+                        $rules += $count
+                    }
+                } else { $rules = @($length, 4, 4, 2, -1) }
             }
-            $Fields[$key] = New-KeeperGeneratedPassword -Policy $Policy -PasswordRules $rules
+            $generatedPassword = New-KeeperGeneratedPassword -Policy $Policy -PasswordRules $rules
+            if (-not $generatedPassword) { return $false }
+            $Fields[$key] = $generatedPassword
         }
         elseif ($algorithm -eq 'passphrase') {
             if ($parts.Count -gt 5) { throw '$GEN:passphrase accepts at most four options.' }
@@ -1660,7 +1686,7 @@ function Add-KeeperRecord {
 
 	.Parameter PasswordRules
 	Custom password generation rules. Requires exactly 5 values: Length,Upper,Lower,Digit,Special
-	Minimum length enforced: 12. Maximum length enforced: 200.
+	Length must be between 8 and 99 characters, inclusive.
 	Each category value controls how that character type is used:
 	  Positive N  : at least N guaranteed, more may appear as random filler
 	  Zero (0)    : no guarantee, but eligible for random filler
@@ -1913,6 +1939,19 @@ function Add-KeeperRecord {
                 $Notes = ''
             }
             $record.Notes = $Notes
+        }
+
+        if ($GeneratePassword.IsPresent -and $PasswordRules -and
+            -not (Test-KeeperPasswordRulesLength -Length $PasswordRules[0])) { return }
+        if (-not $GeneratePassword.IsPresent -and -not $generatePassphrase) {
+            foreach ($key in $fields.Keys) {
+                $name = ([string]$key).Trim().TrimStart('$').Split('.')[0].Split(':')[0]
+                if ($name -ine 'password' -or $fields[$key] -isnot [string] -or
+                    $fields[$key] -notmatch '^\$GEN:rand,([+-]?\d+)(?:,|$)') { continue }
+                $requestedLength = 0
+                if ([int]::TryParse($Matches[1], [ref]$requestedLength) -and
+                    -not (Test-KeeperPasswordRulesLength -Length $requestedLength)) { return }
+            }
         }
 
         $passwordPolicy = if ($GeneratePassword.IsPresent -or $generatePassphrase -or (Test-KeeperGeneratedFieldToken -Fields $fields)) {

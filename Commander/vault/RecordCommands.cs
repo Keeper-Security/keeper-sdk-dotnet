@@ -564,15 +564,45 @@ namespace Commander
             var policy = GetGeneratedPasswordPolicyData(url);
             if (algorithm == "rand")
             {
+                if (parts.Length != 0 && parts.Length != 1 && parts.Length != 2 && parts.Length != 6)
+                    throw new ArgumentException("$GEN:rand accepts a length or five rules: Length,Upper,Lower,Digit,Special.");
                 var options = GetGeneratedPasswordPolicy(url);
-                if (parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1]))
+                if (parts.Length > 1)
                 {
                     if (!int.TryParse(parts[1], out var length) || length <= 0)
                         throw new ArgumentException("$GEN:rand length must be a positive integer.");
-                    options ??= new PasswordGenerationOptions { Lower = 4, Upper = 4, Digit = 2, Special = -1 };
-                    options.Length = Math.Max(length, options.Length > 0 && policy != null ? options.Length : 0);
+                    if (length < 8)
+                        throw new ArgumentException($"Password minimum length should be 8 characters or more (requested {length}).");
+                    if (length > 99)
+                        throw new ArgumentException($"Password maximum length should be 99 characters or less (requested {length}).");
+                    if (parts.Length == 6)
+                    {
+                        var rules = new int[4];
+                        for (var i = 0; i < rules.Length; i++)
+                            if (!int.TryParse(parts[i + 2], out rules[i]))
+                                throw new ArgumentException("$GEN:rand rules must be integers: Length,Upper,Lower,Digit,Special.");
+                        options = new PasswordGenerationOptions
+                        {
+                            Length = Math.Max(length, options?.Length ?? 0),
+                            Upper = policy?.UpperUse == false ? -1 : policy?.UpperUse == true
+                                ? Math.Max(rules[0], PolicyCharacterCount(true, policy.UpperMin)) : rules[0],
+                            Lower = policy?.LowerUse == false ? -1 : policy?.LowerUse == true
+                                ? Math.Max(rules[1], PolicyCharacterCount(true, policy.LowerMin)) : rules[1],
+                            Digit = policy?.DigitUse == false ? -1 : policy?.DigitUse == true
+                                ? Math.Max(rules[2], PolicyCharacterCount(true, policy.DigitMin)) : rules[2],
+                            Special = policy?.SpecialUse == false ? -1 : policy?.SpecialUse == true
+                                ? Math.Max(rules[3], PolicyCharacterCount(true, policy.SpecialMin)) : rules[3],
+                            SpecialCharacters = options?.SpecialCharacters,
+                        };
+                        options.Length = Math.Max(options.Length, new[] { options.Upper, options.Lower, options.Digit, options.Special }
+                            .Where(x => x > 0).Sum());
+                    }
+                    else
+                    {
+                        options ??= new PasswordGenerationOptions { Lower = 4, Upper = 4, Digit = 2, Special = -1 };
+                        options.Length = Math.Max(length, options.Length > 0 && policy != null ? options.Length : 0);
+                    }
                 }
-                if (parts.Length > 2) throw new ArgumentException("$GEN:rand accepts only a length parameter.");
                 return GeneratePolicyPassword(options, policy);
             }
             if (algorithm == "passphrase")
