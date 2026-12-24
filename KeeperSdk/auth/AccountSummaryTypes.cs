@@ -29,6 +29,12 @@ namespace KeeperSecurity.Authentication
         /// </summary>
         public int AccountType { get; internal set; }
 
+        /// <summary>Whether BreachWatch is enabled by the license.</summary>
+        public bool BreachWatchEnabled { get; internal set; }
+
+        /// <summary>Whether BreachWatch is disabled for this account.</summary>
+        public bool BreachWatchFeatureDisable { get; internal set; }
+
         /// <summary>
         /// Product Type ID.
         /// <list type="bullet">
@@ -135,6 +141,8 @@ namespace KeeperSecurity.Authentication
             return new AccountLicense
             {
                 AccountType = license.AccountType,
+                BreachWatchEnabled = license.BreachWatchEnabled,
+                BreachWatchFeatureDisable = license.BreachWatchFeatureDisable,
                 ProductTypeId = license.ProductTypeId,
                 ProductTypeName = license.ProductTypeName,
                 ExpirationDate = license.ExpirationDate,

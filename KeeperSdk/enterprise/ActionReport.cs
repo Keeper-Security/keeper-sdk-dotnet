@@ -30,7 +30,8 @@ namespace KeeperSecurity.Enterprise
         None,
         Lock,
         Delete,
-        Transfer
+        Transfer,
+        Move
     }
 
     /// <summary>
@@ -41,10 +42,14 @@ namespace KeeperSecurity.Enterprise
         public ActionReportTargetStatus TargetStatus { get; set; } = ActionReportTargetStatus.All;
         public int? DaysSince { get; set; }
         public string Node { get; set; }
+        public bool Recursive { get; set; }
         public ActionReportAdminAction ApplyAction { get; set; } = ActionReportAdminAction.None;
         public string TargetUser { get; set; }
+        public string TargetNode { get; set; }
+        public bool IncludeLockTime { get; set; }
         public bool DryRun { get; set; }
         public bool Force { get; set; }
+        public Func<IReadOnlyList<ActionReportUser>, Task<bool>> ConfirmAction { get; set; }
     }
 
     /// <summary>
@@ -55,6 +60,7 @@ namespace KeeperSecurity.Enterprise
         public long UserId { get; set; }
         public string Username { get; set; }
         public string DisplayName { get; set; }
+        public string JobTitle { get; set; }
         public UserStatus Status { get; set; }
         public string TransferStatus { get; set; }
         public long NodeId { get; set; }
@@ -65,6 +71,8 @@ namespace KeeperSecurity.Enterprise
         public int RoleCount { get; set; }
         public List<string> Roles { get; set; }
         public string Alias { get; set; }
+        public List<string> Aliases { get; set; }
+        public string LockTime { get; set; }
     }
 
     /// <summary>
@@ -77,6 +85,7 @@ namespace KeeperSecurity.Enterprise
         public string ActionStatus { get; set; }
         public int AffectedCount { get; set; }
         public string ErrorMessage { get; set; }
+        public string ServerMessage { get; set; } = "n/a";
     }
 
     /// <summary>
@@ -112,6 +121,9 @@ namespace KeeperSecurity.Enterprise
         [DataMember(Name = "audit_event_type", EmitDefaultValue = false)]
         public List<string> AuditEventType { get; set; }
 
+        [DataMember(Name = "to_username", EmitDefaultValue = false)]
+        public List<string> ToUsername { get; set; }
+
         [DataMember(Name = "created", EmitDefaultValue = false)]
         public ActionAuditCreatedFilter Created { get; set; }
     }
@@ -145,7 +157,7 @@ namespace KeeperSecurity.Enterprise
         /// </summary>
         public static HashSet<ActionReportAdminAction> GetAllowedActions(ActionReportTargetStatus status)
         {
-            var defaultAllowed = new HashSet<ActionReportAdminAction> { ActionReportAdminAction.None };
+            var defaultAllowed = new HashSet<ActionReportAdminAction> { ActionReportAdminAction.None, ActionReportAdminAction.Move };
             
             switch (status)
             {
@@ -171,11 +183,13 @@ namespace KeeperSecurity.Enterprise
         /// <param name="auth">Authentication context</param>
         /// <param name="options">Report options</param>
         /// <param name="roleData">Role data (required for transfer action)</param>
+        /// <param name="aliasData">User aliases for optional report columns</param>
         public static async Task<ActionReportResult> RunActionReport(
             this EnterpriseData enterpriseData,
             IAuthentication auth,
             ActionReportOptions options,
-            IRoleData roleData = null)
+            IRoleData roleData = null,
+            IUserAliasData aliasData = null)
         {
             var result = new ActionReportResult();
             
@@ -193,7 +207,7 @@ namespace KeeperSecurity.Enterprise
             HashSet<long> targetNodeIds = null;
             if (!string.IsNullOrEmpty(options.Node))
             {
-                targetNodeIds = GetDescendantNodeIds(enterpriseData, options.Node);
+                targetNodeIds = GetDescendantNodeIds(enterpriseData, options.Node, options.Recursive);
                 if (targetNodeIds == null)
                 {
                     result.ErrorMessage = $"Node '{options.Node}' not found";
@@ -247,6 +261,8 @@ namespace KeeperSecurity.Enterprise
             {
                 await auth.ValidateAuditReportAccess();
                 Trace.TraceInformation("No candidate users found for the specified criteria");
+                if (options.ApplyAction == ActionReportAdminAction.Transfer && string.IsNullOrWhiteSpace(options.TargetUser))
+                    result.ActionApplied = "NONE (No transfer target specified)";
                 return result;
             }
 
@@ -262,24 +278,74 @@ namespace KeeperSecurity.Enterprise
                 var nodePath = "";
                 if (enterpriseData.TryGetNode(user.ParentNodeId, out var node))
                 {
-                    nodePath = string.Join(" \\ ", GetNodePath(enterpriseData, node).Reverse());
+                    nodePath = string.Join("\\", GetNodePath(enterpriseData, node).Reverse());
                 }
 
                 var transferStatus = GetTransferStatus(user);
+                var teamUids = enterpriseData.GetTeamsForUser(user.Id);
+                var teamNames = teamUids.Select(uid => enterpriseData.TryGetTeam(uid, out var team) ? team.Name : null)
+                    .Where(x => x != null).ToList();
+                var roleIds = roleData?.GetRolesForUser(user.Id)
+                    .Concat(teamUids.SelectMany(uid => roleData.GetRolesForTeam(uid))).Distinct() ?? Enumerable.Empty<long>();
+                var roleNames = roleIds.Select(id => roleData.TryGetRole(id, out var role) ? role.DisplayName : null)
+                    .Where(x => x != null).ToList();
 
+                var aliases = aliasData?.GetAliasesForUser(user.Id).Where(x =>
+                    !string.Equals(x, user.Email, StringComparison.OrdinalIgnoreCase)).ToList() ?? new List<string>();
                 result.Users.Add(new ActionReportUser
                 {
                     UserId = user.Id,
                     Username = user.Email,
-                    DisplayName = user.DisplayName,
+                    DisplayName = user.DisplayName, JobTitle = user.JobTitle,
                     Status = user.UserStatus,
                     TransferStatus = transferStatus,
                     NodeId = user.ParentNodeId,
-                    NodePath = nodePath
+                    NodePath = nodePath, TwoFactorEnabled = user.TwoFactorEnabled,
+                    Teams = teamNames, TeamCount = teamNames.Count, Roles = roleNames, RoleCount = roleNames.Count,
+                    Alias = string.Join(", ", aliases), Aliases = aliases
                 });
             }
 
+            if (options.IncludeLockTime && result.Users.Count > 0)
+            {
+                var emails = result.Users.Select(x => x.Username).Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var lockTimes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                for (var offset = 0; offset < emails.Length; offset += ApiEventSummaryRowLimit)
+                {
+                    var command = new ActionAuditReportCommand
+                    {
+                        ReportType = "span", Scope = "enterprise", Columns = new List<string> { "to_username" },
+                        Aggregate = new List<string> { "last_created" }, Limit = ApiEventSummaryRowLimit,
+                        Filter = new ActionAuditFilter
+                        {
+                            AuditEventType = new List<string> { "lock_user" },
+                            Created = new ActionAuditCreatedFilter { Min = 0, Max = DateTimeOffset.UtcNow.ToUnixTimeSeconds() }
+                        }
+                    };
+                    command.Filter.ToUsername = emails.Skip(offset).Take(ApiEventSummaryRowLimit).ToList();
+                    var response = await auth.ExecuteAuthCommand<ActionAuditReportCommand, ActionAuditReportResponse>(command);
+                    AuditLogExtensions.EnsureAuditReportSuccess(response, "Action report lock-time request");
+                    foreach (var item in response.Rows ?? new List<Dictionary<string, object>>())
+                    {
+                        if (item.TryGetValue("to_username", out var address) && address != null &&
+                            item.TryGetValue("last_created", out var time) && long.TryParse(time?.ToString(), out var stamp))
+                            lockTimes[address.ToString()] = stamp;
+                    }
+                }
+                foreach (var row in result.Users)
+                    if (row.Username != null && lockTimes.TryGetValue(row.Username, out var stamp))
+                        row.LockTime = DateTimeOffset.FromUnixTimeSeconds(stamp).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            }
+
             Trace.TraceInformation($"Found {result.Users.Count} user(s) matching criteria");
+
+            if (options.ApplyAction == ActionReportAdminAction.Transfer && string.IsNullOrWhiteSpace(options.TargetUser))
+            {
+                result.ActionApplied = "NONE (No transfer target specified)";
+                result.ActionStatus = "n/a";
+                return result;
+            }
 
             if (options.ApplyAction != ActionReportAdminAction.None && result.Users.Count > 0)
             {
@@ -292,11 +358,19 @@ namespace KeeperSecurity.Enterprise
                 }
 
                 result.ActionApplied = options.ApplyAction.ToString();
+                if (!options.DryRun && !options.Force &&
+                    (options.ApplyAction == ActionReportAdminAction.Delete || options.ApplyAction == ActionReportAdminAction.Transfer) &&
+                    options.ConfirmAction != null && !await options.ConfirmAction(result.Users))
+                {
+                    result.ActionApplied = "NONE (Cancelled by user)";
+                    result.ActionStatus = "aborted";
+                    return result;
+                }
                 
                 if (options.DryRun)
                 {
-                    result.ActionStatus = "dry_run";
-                    result.AffectedCount = result.Users.Count;
+                    result.ActionStatus = "dry run";
+                    result.AffectedCount = 0;
                     Trace.TraceInformation($"Dry run: Would {options.ApplyAction.ToString().ToLower()} {result.Users.Count} user(s)");
                 }
                 else
@@ -310,6 +384,7 @@ namespace KeeperSecurity.Enterprise
                     }
 
                     EnterpriseUser targetUser = null;
+                    EnterpriseNode targetNode = null;
                     if (options.ApplyAction == ActionReportAdminAction.Transfer)
                     {
                         if (string.IsNullOrEmpty(options.TargetUser))
@@ -325,9 +400,26 @@ namespace KeeperSecurity.Enterprise
                             return result;
                         }
                     }
+                    if (options.ApplyAction == ActionReportAdminAction.Move)
+                    {
+                        if (string.IsNullOrWhiteSpace(options.TargetNode))
+                        {
+                            result.ErrorMessage = "Target node is required for move action";
+                            return result;
+                        }
+                        targetNode = long.TryParse(options.TargetNode, out var targetId)
+                            ? enterpriseData.Nodes.FirstOrDefault(x => x.Id == targetId)
+                            : enterpriseData.Nodes.FirstOrDefault(x => string.Equals(x.DisplayName, options.TargetNode, StringComparison.OrdinalIgnoreCase));
+                        if (targetNode == null)
+                        {
+                            result.ErrorMessage = $"Target node '{options.TargetNode}' not found";
+                            return result;
+                        }
+                    }
 
                     int successCount = 0;
                     int failCount = 0;
+                    var failures = new List<string>();
 
                     foreach (var reportUser in result.Users)
                     {
@@ -335,6 +427,7 @@ namespace KeeperSecurity.Enterprise
                         {
                             Trace.TraceError($"  [FAIL] {reportUser.Username} - user not found");
                             failCount++;
+                            failures.Add($"{reportUser.Username}: user not found");
                             continue;
                         }
 
@@ -359,10 +452,15 @@ namespace KeeperSecurity.Enterprise
                                     {
                                         Trace.TraceError($"  [FAIL] {reportUser.Username} - role data not available");
                                         failCount++;
+                                        failures.Add($"{reportUser.Username}: role data not available");
                                         continue;
                                     }
                                     await dataManagement.TransferUserAccount(roleData, enterpriseUser, targetUser);
                                     Trace.TraceInformation($"  [OK] {reportUser.Username} - transferred to {options.TargetUser}");
+                                    successCount++;
+                                    break;
+                                case ActionReportAdminAction.Move:
+                                    await enterpriseData.EnterpriseUserUpdate(enterpriseUser, targetNode.Id);
                                     successCount++;
                                     break;
                             }
@@ -371,11 +469,13 @@ namespace KeeperSecurity.Enterprise
                         {
                             Trace.TraceError($"  [FAIL] {reportUser.Username} - {ex.Message}");
                             failCount++;
+                            failures.Add($"{reportUser.Username}: {ex.Message}");
                         }
                     }
 
                     result.AffectedCount = successCount;
-                    result.ActionStatus = failCount == 0 ? "success" : (successCount == 0 ? "failed" : "partial");
+                    result.ActionStatus = failCount == 0 ? "success" : (successCount == 0 ? "fail" : "incomplete");
+                    result.ServerMessage = failures.Count == 0 ? "" : string.Join("\n\t\t\t", failures);
                     Trace.TraceInformation($"Completed: {successCount} success, {failCount} failed");
                 }
             }
@@ -400,7 +500,7 @@ namespace KeeperSecurity.Enterprise
             }
         }
 
-        private static HashSet<long> GetDescendantNodeIds(EnterpriseData enterpriseData, string nodeNameOrId)
+        private static HashSet<long> GetDescendantNodeIds(EnterpriseData enterpriseData, string nodeNameOrId, bool recursive)
         {
             EnterpriseNode targetNode = null;
 
@@ -422,6 +522,7 @@ namespace KeeperSecurity.Enterprise
             }
 
             var descendants = new HashSet<long> { targetNode.Id };
+            if (!recursive) return descendants;
             var queue = new Queue<long>();
             queue.Enqueue(targetNode.Id);
 
