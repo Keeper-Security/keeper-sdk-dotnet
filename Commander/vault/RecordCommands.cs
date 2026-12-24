@@ -652,6 +652,7 @@ namespace Commander
             if (enforcements == null || !enforcements.TryGetValue("generated_password_complexity", out var raw)) return null;
             if (!(raw is string enforcement))
                 throw new InvalidOperationException("Cannot read generated_password_complexity policy; password generation is blocked.");
+            if (string.IsNullOrWhiteSpace(enforcement)) return null;
             var policies = ParseGeneratedPasswordPolicies(enforcement);
             var defaults = policies.Where(p => p.Domains == null || p.Domains.Any(d =>
                 string.Equals(d?.Trim(), "_default_", StringComparison.OrdinalIgnoreCase))).ToArray();

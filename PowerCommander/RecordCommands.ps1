@@ -34,8 +34,7 @@ function script:Get-KeeperGeneratedPasswordPolicy {
 function script:ConvertFrom-KeeperGeneratedPasswordPolicy {
     param([AllowNull()][string] $Json, [string] $AccountEmail, [string] $Url)
 
-    if ($null -eq $Json) { return $null }
-    if ([string]::IsNullOrWhiteSpace($Json)) { throw 'Cannot read generated_password_complexity enterprise policy; password generation is blocked.' }
+    if ([string]::IsNullOrWhiteSpace($Json)) { return $null }
     try {
         $decoded = ConvertFrom-Json -InputObject $Json -ErrorAction Stop
     } catch {
