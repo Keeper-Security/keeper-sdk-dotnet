@@ -1,13 +1,10 @@
 using Cli;
 using CommandLine;
-using KeeperSecurity.Utils;
 using KeeperSecurity.Vault;
 using System;
-using System.Diagnostics;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using Google.Protobuf;
 
 namespace Commander
 {
@@ -20,16 +17,9 @@ namespace Commander
                 throw new ArgumentNullException(nameof(context), "Context and vault cannot be null");
             }
 
-            if (string.IsNullOrEmpty(options.Record))
+            if (string.IsNullOrWhiteSpace(options.Record))
             {
                 Console.WriteLine("Error: Record name or UID is required");
-                return;
-            }
-
-            var recordUid = FindRecordUid(context, options.Record);
-            if (string.IsNullOrEmpty(recordUid))
-            {
-                Console.WriteLine($"Error: Record not found: {options.Record}");
                 return;
             }
 
@@ -37,6 +27,24 @@ namespace Commander
 
             try
             {
+                var resolution = context.Vault.ResolveRecordHistoryUid(options.Record);
+                if (resolution.Status == RecordUidResolutionStatus.NotFound)
+                {
+                    Console.WriteLine("Error: Enter name of existing record");
+                    return;
+                }
+                if (resolution.Status == RecordUidResolutionStatus.Ambiguous)
+                {
+                    Console.WriteLine($"Error: Multiple records found matching '{options.Record}'. Please use UID.");
+                    Console.WriteLine($"{"Title",-30} UID");
+                    foreach (var match in resolution.Matches)
+                    {
+                        Console.WriteLine($"{match.Title,-30} {match.Uid}");
+                    }
+                    return;
+                }
+                var recordUid = resolution.Uid;
+
                 switch (action)
                 {
                     case "list":
@@ -52,12 +60,12 @@ namespace Commander
                         break;
 
                     case "restore":
-                        await RestoreRevision(context, recordUid, options.Revision);
+                        await RestoreRevision(context, recordUid, resolution.IsNsf, options.Revision);
                         break;
 
-                default:
-                    Console.WriteLine($"Error: Unknown action: {action}. Valid actions: list, view, diff, restore");
-                    break;
+                    default:
+                        Console.WriteLine($"Error: Unknown action: {action}. Valid actions: list, view, diff, restore");
+                        break;
                 }
             }
             catch (UnauthorizedAccessException ex)
@@ -67,39 +75,7 @@ namespace Commander
             catch (Exception ex)
             {
                 Console.WriteLine($"Error: {ex.Message}");
-                Debug.WriteLine($"Stack trace: {ex.StackTrace}");
             }
-        }
-
-        private static string FindRecordUid(VaultContext context, string recordName)
-        {
-            if (context.Vault.TryGetKeeperRecord(recordName, out _))
-            {
-                return recordName;
-            }
-
-            // Search once, prioritizing exact matches
-            var allMatches = context.Vault.KeeperRecords
-                .Where(r => r.Title?.IndexOf(recordName, StringComparison.OrdinalIgnoreCase) >= 0)
-                .ToList();
-
-            var exactMatches = allMatches
-                .Where(r => string.Equals(r.Title, recordName, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-
-            if (exactMatches.Count == 1)
-                return exactMatches[0].Uid;
-
-            if (exactMatches.Count > 1)
-            {
-                Console.WriteLine($"Error: Multiple records found with title '{recordName}'. Please use UID.");
-                return null;
-            }
-
-            if (allMatches.Count == 1)
-                return allMatches[0].Uid;
-
-            return null;
         }
 
         private static bool ValidateHistory(RecordHistory[] history, out string errorMessage)
@@ -115,8 +91,14 @@ namespace Commander
 
         private static async Task<RecordHistory[]> GetAndValidateHistory(VaultContext context, string recordUid)
         {
-            var history = await context.Vault.GetRecordHistory(recordUid);
-            
+            var loadResult = await context.Vault.TryGetRecordHistory(recordUid);
+            if (loadResult.Error != null)
+            {
+                Console.WriteLine($"Error: {loadResult.Error}");
+                return null;
+            }
+            var history = loadResult.History;
+
             if (!ValidateHistory(history, out var error))
             {
                 Console.WriteLine(error);
@@ -146,7 +128,7 @@ namespace Commander
                 var modified = rev.KeeperRecord.ClientModified != DateTimeOffset.MinValue
                     ? rev.KeeperRecord.ClientModified.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
                     : "";
-                
+
                 var changes = rev.RecordChange != 0 ? FormatChanges(rev.RecordChange) : "";
 
                 table.AddRow(versionLabel, rev.Username ?? "", modified, changes);
@@ -158,7 +140,7 @@ namespace Commander
         private static string FormatChanges(RecordChange changes)
         {
             var parts = new List<string>();
-            
+
             if ((changes & RecordChange.RecordType) != 0) parts.Add("Type");
             if ((changes & RecordChange.Title) != 0) parts.Add("Title");
             if ((changes & RecordChange.Login) != 0) parts.Add("Login");
@@ -233,19 +215,19 @@ namespace Commander
                 case TypedRecord tr:
                     WriteField("title", record.Title);
                     WriteField("type", tr.TypeName);
-                    
+
                     var fields = (tr.Fields ?? Enumerable.Empty<ITypedField>()).Concat(tr.Custom ?? Enumerable.Empty<ITypedField>());
                     foreach (var field in fields)
                     {
                         var label = !string.IsNullOrEmpty(field.FieldLabel) ? field.FieldLabel : field.FieldName;
-                        var value = string.Join(", ", field.GetTypedFieldValues());
+                        var value = RecordHistoryValueFormatter.FieldToText(field);
                         if (!string.IsNullOrEmpty(value))
                         {
                             WriteField(label.ToLower(), RecordSecurity.IsSensitive(field) ? RecordSecurity.Mask(value, unmask) : value);
                             passwordRevealed |= unmask && RecordSecurity.IsPassword(field);
                         }
                     }
-                    
+
                     if (!string.IsNullOrEmpty(tr.Notes))
                         WriteField("notes", tr.Notes);
                     break;
@@ -253,10 +235,10 @@ namespace Commander
 
             if (rev.KeeperRecord.ClientModified != DateTimeOffset.MinValue)
             {
-                var modifiedTime = rev.KeeperRecord.ClientModified.ToOffset(TimeSpan.FromHours(5.5));
+                var modifiedTime = rev.KeeperRecord.ClientModified.ToLocalTime();
                 WriteField("Modified", modifiedTime.ToString("yyyy-MM-dd HH:mm:ss"));
             }
-            
+
             Console.WriteLine();
             if (passwordRevealed)
             {
@@ -297,7 +279,7 @@ namespace Commander
                 var versionLabel = i == 0 ? "Current" : $"V.{history.Length - i}";
 
                 var diffs = GetRecordDifferences(current.KeeperRecord, previous?.KeeperRecord);
-                
+
                 if (diffs.Count > 0)
                 {
                     bool firstField = true;
@@ -308,7 +290,7 @@ namespace Commander
                         var oldValue = TruncateValue(diff.Sensitive ? RecordSecurity.Mask(diff.OldValue, unmask) : diff.OldValue, 51);
                         revealedPassword |= unmask && diff.Password &&
                             (!string.IsNullOrEmpty(diff.NewValue) || !string.IsNullOrEmpty(diff.OldValue));
-                        
+
                         Console.WriteLine($"{version,-9}  {diff.Field,-10}  {newValue,-53}  {oldValue}");
                         firstField = false;
                     }
@@ -340,8 +322,11 @@ namespace Commander
                     if (!string.IsNullOrEmpty(currentPr.Password))
                         diffs.Add(new FieldDiff
                         {
-                            Field = "(password)", NewValue = currentPr.Password, OldValue = "",
-                            Sensitive = true, Password = true
+                            Field = "(password)",
+                            NewValue = currentPr.Password,
+                            OldValue = "",
+                            Sensitive = true,
+                            Password = true
                         });
                     if (!string.IsNullOrEmpty(currentPr.Link))
                         diffs.Add(new FieldDiff { Field = "(url)", NewValue = currentPr.Link, OldValue = "" });
@@ -360,8 +345,11 @@ namespace Commander
                     if (currentPr.Password != previousPr.Password)
                         diffs.Add(new FieldDiff
                         {
-                            Field = "(password)", NewValue = currentPr.Password ?? "",
-                            OldValue = previousPr.Password ?? "", Sensitive = true, Password = true
+                            Field = "(password)",
+                            NewValue = currentPr.Password ?? "",
+                            OldValue = previousPr.Password ?? "",
+                            Sensitive = true,
+                            Password = true
                         });
                     if (currentPr.Link != previousPr.Link)
                         diffs.Add(new FieldDiff { Field = "(url)", NewValue = currentPr.Link ?? "", OldValue = previousPr.Link ?? "" });
@@ -384,7 +372,9 @@ namespace Commander
                     if (value == oldValue) continue;
                     diffs.Add(new FieldDiff
                     {
-                        Field = $"({name})", NewValue = value, OldValue = oldValue,
+                        Field = $"({name})",
+                        NewValue = value,
+                        OldValue = oldValue,
                         Sensitive = RecordSecurity.IsSensitive(name),
                         Password = string.Equals(name, "password", StringComparison.OrdinalIgnoreCase)
                     });
@@ -405,13 +395,15 @@ namespace Commander
                         diffs.Add(new FieldDiff { Field = "(title)", NewValue = current.Title, OldValue = "" });
                     foreach (var field in currentStandardFields.Concat(currentCustomFields))
                     {
-                        var value = string.Join(", ", field.GetTypedFieldValues());
+                        var value = RecordHistoryValueFormatter.FieldToText(field);
                         if (!string.IsNullOrEmpty(value))
                         {
                             var label = !string.IsNullOrEmpty(field.FieldLabel) ? field.FieldLabel : field.FieldName;
                             diffs.Add(new FieldDiff
                             {
-                                Field = $"({label.ToLower()})", NewValue = value, OldValue = "",
+                                Field = $"({label.ToLower()})",
+                                NewValue = value,
+                                OldValue = "",
                                 Sensitive = RecordSecurity.IsSensitive(field),
                                 Password = RecordSecurity.IsPassword(field)
                             });
@@ -433,18 +425,20 @@ namespace Commander
                     foreach (var (field, isCustom) in allCurrentFields)
                     {
                         var label = !string.IsNullOrEmpty(field.FieldLabel) ? field.FieldLabel : field.FieldName;
-                        var currentValue = string.Join(", ", field.GetTypedFieldValues());
-                            
+                        var currentValue = RecordHistoryValueFormatter.FieldToText(field);
+
                         var previousFields = isCustom ? previousCustomFields : previousStandardFields;
                         var previousField = previousFields.FirstOrDefault(f =>
                             f.FieldName == field.FieldName && f.FieldLabel == field.FieldLabel);
-                        var previousValue = previousField == null ? "" : string.Join(", ", previousField.GetTypedFieldValues());
+                        var previousValue = RecordHistoryValueFormatter.FieldToText(previousField);
 
                         if (currentValue != previousValue)
                         {
                             diffs.Add(new FieldDiff
                             {
-                                Field = $"({label.ToLower()})", NewValue = currentValue, OldValue = previousValue,
+                                Field = $"({label.ToLower()})",
+                                NewValue = currentValue,
+                                OldValue = previousValue,
                                 Sensitive = RecordSecurity.IsSensitive(field),
                                 Password = RecordSecurity.IsPassword(field)
                             });
@@ -457,12 +451,14 @@ namespace Commander
                     {
                         var currentSet = isCustom ? currentCustomFields : currentStandardFields;
                         if (currentSet.Any(f => f.FieldName == field.FieldName && f.FieldLabel == field.FieldLabel)) continue;
-                        var oldValue = string.Join(", ", field.GetTypedFieldValues());
+                        var oldValue = RecordHistoryValueFormatter.FieldToText(field);
                         if (string.IsNullOrEmpty(oldValue)) continue;
                         var label = !string.IsNullOrEmpty(field.FieldLabel) ? field.FieldLabel : field.FieldName;
                         diffs.Add(new FieldDiff
                         {
-                            Field = $"({label.ToLowerInvariant()})", NewValue = "", OldValue = oldValue,
+                            Field = $"({label.ToLowerInvariant()})",
+                            NewValue = "",
+                            OldValue = oldValue,
                             Sensitive = RecordSecurity.IsSensitive(field),
                             Password = RecordSecurity.IsPassword(field)
                         });
@@ -480,10 +476,10 @@ namespace Commander
         {
             if (string.IsNullOrEmpty(value))
                 return "";
-            
+
             if (value.Length <= maxLength)
                 return value;
-            
+
             return value.Substring(0, maxLength - 3) + "...";
         }
 
@@ -496,7 +492,7 @@ namespace Commander
             public bool Password { get; set; }
         }
 
-        private static async Task RestoreRevision(VaultContext context, string recordUid, int? revision)
+        private static async Task RestoreRevision(VaultContext context, string recordUid, bool isNsf, int? revision)
         {
             if (!revision.HasValue)
             {
@@ -516,52 +512,42 @@ namespace Commander
             // Convert version number to array index
             int arrayIndex = history.Length - revision.Value;
 
-            if (arrayIndex < 0 || arrayIndex >= history.Length)
-            {
-                Console.WriteLine($"Error: Invalid revision {revision.Value}: valid revisions 1-{history.Length - 1}");
-                return;
-            }
-
             var revToRestore = history[arrayIndex];
-            var recordBytes = recordUid.Base64UrlDecode();
-
-            var request = new Records.RecordsRevertRequest();
-            request.Records.Add(new Records.RecordRevert
+            if (isNsf)
             {
-                RecordUid = ByteString.CopyFrom(recordBytes),
-                RevertToRevision = revToRestore.Revision
-            });
-
-            var responseObj = await context.Vault.Auth.ExecuteAuthRest(
-                "vault/records_revert",
-                request,
-                typeof(Records.RecordsModifyResponse)
-            );
-
-            if (responseObj is not Records.RecordsModifyResponse response)
-            {
-                Console.WriteLine("Error: Invalid response from server");
-                return;
-            }
-
-            if (response.Records != null && response.Records.Count > 0)
-            {
-                var result = response.Records[0];
-                if (result.Status == Records.RecordModifyResult.RsSuccess)
-                {
-                    var record = revToRestore.KeeperRecord;
-                    await context.Vault.SyncDown();
-                    Console.WriteLine($"Record \"{record.Title}\" revision V.{revision.Value} has been restored");
-                }
-                else
-                {
-                    var message = !string.IsNullOrEmpty(result.Message) ? result.Message : result.Status.ToString();
-                    Console.WriteLine($"Error: Failed to restore record \"{recordUid}\": {message}");
-                }
+                await RestoreNsfRevision(context, recordUid, revToRestore, revision.Value);
             }
             else
             {
-                Console.WriteLine("Error: Failed to restore record: No response from server");
+                await RestoreClassicRevision(context, recordUid, revToRestore, revision.Value);
+            }
+        }
+
+        private static async Task RestoreNsfRevision(VaultContext context, string recordUid,
+            RecordHistory revision, int version)
+        {
+            await context.Vault.RestoreNsfRecordRevision(recordUid, revision);
+            Console.WriteLine($"Record \"{revision.KeeperRecord.Title}\" revision V.{version} has been restored");
+            await SyncAfterRestoreAsync(context);
+        }
+
+        private static async Task RestoreClassicRevision(VaultContext context, string recordUid,
+            RecordHistory revision, int version)
+        {
+            await context.Vault.RestoreClassicRecordRevision(recordUid, revision);
+            Console.WriteLine($"Record \"{revision.KeeperRecord.Title}\" revision V.{version} has been restored");
+            await SyncAfterRestoreAsync(context);
+        }
+
+        private static async Task SyncAfterRestoreAsync(VaultContext context)
+        {
+            try
+            {
+                await context.Vault.SyncDown();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Warning: Record restored, but sync-down failed: {ex.Message}");
             }
         }
     }
@@ -579,6 +565,7 @@ namespace Commander
 
         [Option("unmask", Required = false, HelpText = "display hidden field content with 'view' and 'diff' actions")]
         public bool Unmask { get; set; }
+
     }
 }
 
