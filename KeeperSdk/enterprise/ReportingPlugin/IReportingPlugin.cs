@@ -122,8 +122,7 @@ namespace KeeperSecurity.Enterprise.ReportingPlugin
         public string Format { get; set; } = "table";
 
         /// <summary>
-        /// Report type. The enrichment plugin currently supports raw audit events;
-        /// other report types should use the standard audit report command path.
+        /// Report type: raw, span, hour, day, week, or month.
         /// </summary>
         public string ReportType { get; set; } = "raw";
 
@@ -158,6 +157,8 @@ namespace KeeperSecurity.Enterprise.ReportingPlugin
     /// </summary>
     public class AuditReportResult
     {
+        /// <summary>Rows returned by grouped audit report types.</summary>
+        public List<AuditReportQueryRow> QueryRows { get; set; } = new();
         /// <summary>
         /// Audit entries with optional aging and SOX context
         /// </summary>

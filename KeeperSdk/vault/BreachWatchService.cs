@@ -211,7 +211,10 @@ namespace KeeperSecurity.Vault
                 RecordUid = recordUid,
                 Status = status,
                 Resolved = resolved,
-                Total = dataObject.Passwords.Count
+                Total = dataObject.Passwords.Count,
+                ScannedPasswords = dataObject.Passwords.Select(x => x.Value).Where(x => !string.IsNullOrEmpty(x)).ToArray(),
+                PasswordStatuses = dataObject.Passwords.Where(x => !string.IsNullOrEmpty(x.Value))
+                    .GroupBy(x => x.Value).ToDictionary(x => x.Key, x => x.First().Status.ToString().ToLowerInvariant())
             };
         }
 
@@ -254,4 +257,4 @@ namespace KeeperSecurity.Vault
             _breachWatchRecords.Clear();
         }
     }
-} 
+}

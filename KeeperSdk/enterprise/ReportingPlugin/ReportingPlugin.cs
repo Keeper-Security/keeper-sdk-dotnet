@@ -61,6 +61,36 @@ namespace KeeperSecurity.Enterprise.ReportingPlugin
                 if (config == null) throw new ArgumentNullException(nameof(config));
                 if (config.CacheMaxAgeDays < 0)
                     throw new ArgumentOutOfRangeException(nameof(config.CacheMaxAgeDays), "Cache age cannot be negative.");
+                var reportType = (config.ReportType ?? "raw").ToLowerInvariant();
+                if (reportType != "raw")
+                {
+                    if (config.IncludeAging || config.IncludeComplianceContext || config.MaxRecordDetails)
+                        throw new ArgumentException("Grouped audit reports cannot include per-record aging or compliance enrichment.", nameof(config));
+                    object created = config.CreatedFilter;
+                    if (created == null && (config.StartDate.HasValue || config.EndDate.HasValue))
+                        created = new CreatedFilter
+                        {
+                            Min = config.StartDate.HasValue ? new DateTimeOffset(config.StartDate.Value.ToUniversalTime()).ToUnixTimeSeconds() : null,
+                            Max = config.EndDate.HasValue ? new DateTimeOffset(config.EndDate.Value.ToUniversalTime()).ToUnixTimeSeconds() : null
+                        };
+                    var grouped = await auth.GenerateAuditReportQueryAsync(new AuditReportQueryRequest
+                    {
+                        ReportType = reportType, Order = config.Order == "asc" ? "ascending" : "descending",
+                        Columns = config.Columns?.ToArray(),
+                        Aggregate = config.Aggregate?.Count > 0 ? config.Aggregate.ToArray() : new[] { "occurrences" },
+                        Limit = config.Limit,
+                        Filter = new ReportFilter
+                        {
+                            EventTypes = config.EventTypes?.ToArray(), Username = config.Usernames?.ToArray(),
+                            ToUsername = string.IsNullOrWhiteSpace(config.ToUsername) ? null : new[] { config.ToUsername },
+                            RecordUid = config.RecordUids?.ToArray(), SharedFolderUid = config.SharedFolderUids?.ToArray(),
+                            IpAddress = config.IpAddresses?.ToArray(), NodeId = config.NodeIds?.ToArray(), Created = created
+                        }
+                    });
+                    result.QueryRows = grouped.ToList();
+                    result.TotalCount = grouped.Count;
+                    return result;
+                }
                 var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
                 Dictionary<string, ComplianceContextInfo> soxData = null;

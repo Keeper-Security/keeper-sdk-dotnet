@@ -33,17 +33,16 @@ function Get-KeeperAuditAlertSettingsInternal {
     $entHint = if ($EnterpriseData) { $EnterpriseData.EnterpriseLicense.EnterpriseLicenseId.ToString() } else { '' }
 
     if ($null -eq $script:AuditAlertEventTypes) {
-        $dimRq = New-Object KeeperSecurity.Commands.GetAuditEventDimensionsCommand
-        $dimRq.Columns = @('audit_event_type')
         try {
-            $dimRs = $Auth.ExecuteAuthCommand($dimRq, [KeeperSecurity.Commands.GetAuditEventDimensionsResponse], $true).GetAwaiter().GetResult()
+            $dimensions = [KeeperSecurity.Enterprise.AuditReportQueryExtensions]::GetAuditReportDimensionsAsync(
+                $Auth, @('audit_event_type')
+            ).GetAwaiter().GetResult()
         } catch {
             Write-Error "Failed to load audit event types (get_audit_event_dimensions): $($_.Exception.Message)" -ErrorAction Stop
         }
-        Assert-KeeperApiResponse -Response $dimRs -Context 'get_audit_event_dimensions'
         $map = @{}
-        if ($dimRs.Dimensions -and $dimRs.Dimensions.AuditEventTypes) {
-            foreach ($et in $dimRs.Dimensions.AuditEventTypes) {
+        if ($dimensions -and $dimensions.AuditEventTypes) {
+            foreach ($et in $dimensions.AuditEventTypes) {
                 if ($et.Name) { $map[$et.Name.ToLowerInvariant()] = $et.Id }
             }
         }
@@ -55,14 +54,11 @@ function Get-KeeperAuditAlertSettingsInternal {
         return $script:AuditAlertSettingsCache
     }
 
-    $rq = New-Object KeeperSecurity.Enterprise.GetEnterpriseSettingCommand
-    $rq.Include = @('AuditAlertContext', 'AuditAlertFilter', 'AuditReportFilter')
     try {
-        $rs = $Auth.ExecuteAuthCommand($rq, [KeeperSecurity.Enterprise.GetEnterpriseSettingResponse], $true).GetAwaiter().GetResult()
+        $rs = [KeeperSecurity.Enterprise.AuditAlertExtensions]::GetAuditAlertSettingsAsync($Auth).GetAwaiter().GetResult()
     } catch {
         Write-Error "Failed to load enterprise alert settings (get_enterprise_setting): $($_.Exception.Message)" -ErrorAction Stop
     }
-    Assert-KeeperApiResponse -Response $rs -Context 'get_enterprise_setting'
 
     $script:AuditAlertSettingsCache = $rs
     $script:AuditAlertLastUser = $user
@@ -631,45 +627,25 @@ function Invoke-AuditAlertHistory {
         Stop-KeeperAuditAlert 'history requires -Target (alert ID or name).'
     }
     $alert = Resolve-KeeperAuditAlertConfiguration -Settings $Settings -Target $Target
-    $rq = New-Object KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsCommand
-    $rq.ReportType = 'raw'
-    $rq.ReportFormat = 'fields'
-    $rq.Limit = 100
-    $rq.Order = 'descending'
-    $f = New-Object KeeperSecurity.Enterprise.AuditLogCommands.ReportFilter
-    $f.EventTypes = @('audit_alert_sent')
-    $f.ParentId = [long]$alert.AlertUid
-    $rq.Filter = $f
     try {
-        $rs = $Auth.ExecuteAuthCommand($rq, [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse], $true).GetAwaiter().GetResult()
+        $history = [KeeperSecurity.Enterprise.AuditAlertExtensions]::GetAuditAlertHistoryAsync(
+            $Auth, [int]$alert.AlertUid
+        ).GetAwaiter().GetResult()
     } catch {
         Write-Error "Failed to load alert history (get_audit_event_reports): $($_.Exception.Message)" -ErrorAction Stop
     }
-    Assert-KeeperApiResponse -Response $rs -Context 'get_audit_event_reports (alert history)'
-    if (-not $rs.Events -or $rs.Events.Count -eq 0) {
+    if (-not $history -or $history.Count -eq 0) {
         Write-Host 'No alert history events found.'
         return
     }
     $table = [System.Collections.Generic.List[object]]::new()
-    foreach ($evt in $rs.Events) {
-        $rec = ''
-        if ($evt.ContainsKey('recipient')) { $rec = $evt['recipient'].ToString() }
-        if ($rec -eq 'throttled') {
-            if ($table.Count -gt 0) {
-                $last = $table[$table.Count - 1]
-                $last.Occurrences = [int]$last.Occurrences + 1
-            }
-        } else {
-            $created = ''
-            if ($evt.ContainsKey('created')) {
-                $cr = $evt['created'].ToString()
-                $epoch = 0L
-                if ([long]::TryParse($cr, [ref]$epoch)) {
-                    $created = [DateTimeOffset]::FromUnixTimeSeconds($epoch).LocalDateTime.ToString('g')
-                } else { $created = $cr }
-            }
-            $table.Add([PSCustomObject]@{ AlertSentAt = $created; Occurrences = 1 })
-        }
+    foreach ($item in $history) {
+        $created = ''
+        $epoch = 0L
+        if ([long]::TryParse([string]$item.AlertSentAt, [ref]$epoch)) {
+            $created = [DateTimeOffset]::FromUnixTimeSeconds($epoch).LocalDateTime.ToString('g')
+        } elseif ($null -ne $item.AlertSentAt) { $created = [string]$item.AlertSentAt }
+        $table.Add([PSCustomObject]@{ AlertSentAt = $created; Occurrences = $item.Occurrences })
     }
     Write-AuditAlertTable @($table) $Format $Output
 }
@@ -722,11 +698,7 @@ function Invoke-AuditAlertDelete {
     $deleted = 0
     foreach ($a in $toDelete) {
         try {
-            $dq = New-Object KeeperSecurity.Enterprise.DeleteEnterpriseSettingCommand
-            $dq.Type = 'AuditAlertFilter'
-            $dq.Id = $a.Id
-            $delRs = $Auth.ExecuteAuthCommand($dq, [KeeperSecurity.Commands.KeeperApiResponse], $true).GetAwaiter().GetResult()
-            Assert-KeeperApiResponse -Response $delRs -Context "delete enterprise setting (AuditAlertFilter id $($a.Id))"
+            [KeeperSecurity.Enterprise.AuditAlertExtensions]::DeleteAuditAlertAsync($Auth, [int]$a.Id).GetAwaiter().GetResult()
             $deleted++
         } catch {
             Write-Warning "Failed to delete alert $($a.Name) (ID $($a.Id)): $($_.Exception.Message)"
@@ -769,19 +741,13 @@ function Invoke-AuditAlertAdd {
 
     Apply-AuditAlertOptions -Alert $alert -EnterpriseData $EnterpriseData -CallerParams $CallerParams
 
-    $put = New-Object KeeperSecurity.Enterprise.PutAuditAlertFilterEnterpriseSettingCommand
-    $put.Settings = $alert
-    $putRs = $Auth.ExecuteAuthCommand($put, [KeeperSecurity.Commands.KeeperApiResponse], $true).GetAwaiter().GetResult()
-    Assert-KeeperApiResponse -Response $putRs -Context 'put audit alert filter (add)'
+    [KeeperSecurity.Enterprise.AuditAlertExtensions]::SaveAuditAlertAsync($Auth, $alert).GetAwaiter().GetResult()
 
     if ($Active -eq 'off') {
         $ctx = New-Object KeeperSecurity.Enterprise.AuditAlertContextPatch
         $ctx.Id = $newId
         $ctx.Disabled = $true
-        $p2 = New-Object KeeperSecurity.Enterprise.PutAuditAlertContextEnterpriseSettingCommand
-        $p2.Settings = $ctx
-        $putCtxRs = $Auth.ExecuteAuthCommand($p2, [KeeperSecurity.Commands.KeeperApiResponse], $true).GetAwaiter().GetResult()
-        Assert-KeeperApiResponse -Response $putCtxRs -Context 'put audit alert context (add, disabled)'
+        [KeeperSecurity.Enterprise.AuditAlertExtensions]::UpdateAuditAlertContextAsync($Auth, $ctx).GetAwaiter().GetResult()
     }
     Clear-KeeperAuditAlertCache
     Get-KeeperAuditAlert -Action view -Target "$newId" -Format $Format -Output $Output
@@ -803,10 +769,7 @@ function Invoke-AuditAlertEdit {
     $alert = Resolve-KeeperAuditAlertConfiguration -Settings $Settings -Target $Target
     Apply-AuditAlertOptions -Alert $alert -EnterpriseData $EnterpriseData -CallerParams $CallerParams
 
-    $put = New-Object KeeperSecurity.Enterprise.PutAuditAlertFilterEnterpriseSettingCommand
-    $put.Settings = $alert
-    $putRs = $Auth.ExecuteAuthCommand($put, [KeeperSecurity.Commands.KeeperApiResponse], $true).GetAwaiter().GetResult()
-    Assert-KeeperApiResponse -Response $putRs -Context 'put audit alert filter (edit)'
+    [KeeperSecurity.Enterprise.AuditAlertExtensions]::SaveAuditAlertAsync($Auth, $alert).GetAwaiter().GetResult()
 
     if ($Active) {
         $ctx = Get-KeeperAuditAlertContext -Settings $Settings -AlertId $alert.Id
@@ -816,10 +779,7 @@ function Invoke-AuditAlertEdit {
             $patch = New-Object KeeperSecurity.Enterprise.AuditAlertContextPatch
             $patch.Id = $alert.Id
             $patch.Disabled = $wantOff
-            $p2 = New-Object KeeperSecurity.Enterprise.PutAuditAlertContextEnterpriseSettingCommand
-            $p2.Settings = $patch
-            $putCtxRs = $Auth.ExecuteAuthCommand($p2, [KeeperSecurity.Commands.KeeperApiResponse], $true).GetAwaiter().GetResult()
-            Assert-KeeperApiResponse -Response $putCtxRs -Context 'put audit alert context (edit active state)'
+            [KeeperSecurity.Enterprise.AuditAlertExtensions]::UpdateAuditAlertContextAsync($Auth, $patch).GetAwaiter().GetResult()
         }
     }
     Clear-KeeperAuditAlertCache
@@ -834,15 +794,7 @@ function Invoke-AuditAlertResetCounts {
     )
     if ([string]::IsNullOrWhiteSpace($Target)) { Stop-KeeperAuditAlert 'reset-counts requires -Target.' }
     $alert = Resolve-KeeperAuditAlertConfiguration -Settings $Settings -Target $Target
-    $patch = New-Object KeeperSecurity.Enterprise.AuditAlertContextPatch
-    $patch.Id = $alert.Id
-    $patch.Counter = 0
-    $patch.SentCounter = 0
-    $patch.LastReset = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $put = New-Object KeeperSecurity.Enterprise.PutAuditAlertContextEnterpriseSettingCommand
-    $put.Settings = $patch
-    $putRs = $Auth.ExecuteAuthCommand($put, [KeeperSecurity.Commands.KeeperApiResponse], $true).GetAwaiter().GetResult()
-    Assert-KeeperApiResponse -Response $putRs -Context 'put audit alert context (reset-counts)'
+    [KeeperSecurity.Enterprise.AuditAlertExtensions]::ResetAuditAlertCountsAsync($Auth, [int]$alert.Id).GetAwaiter().GetResult()
     Clear-KeeperAuditAlertCache
     Write-Host 'Alert counts reset to zero.'
 }
@@ -867,14 +819,10 @@ function Invoke-AuditAlertEnableDisable {
         }
         $successCount = 0
         foreach ($a in $alerts) {
-            $patch = New-Object KeeperSecurity.Enterprise.AuditAlertContextPatch
-            $patch.Id = $a.Id
-            $patch.Disabled = $Disabled
-            $put = New-Object KeeperSecurity.Enterprise.PutAuditAlertContextEnterpriseSettingCommand
-            $put.Settings = $patch
             try {
-                $putRs = $Auth.ExecuteAuthCommand($put, [KeeperSecurity.Commands.KeeperApiResponse], $true).GetAwaiter().GetResult()
-                Assert-KeeperApiResponse -Response $putRs -Context "$ActionLabel alert $($a.Id)"
+                [KeeperSecurity.Enterprise.AuditAlertExtensions]::SetAuditAlertEnabledAsync(
+                    $Auth, [int]$a.Id, -not $Disabled
+                ).GetAwaiter().GetResult()
                 $successCount++
             } catch {
                 Write-Warning "Failed to $ActionLabel alert $($a.Id) `"$($a.Name)`": $($_.Exception.Message)"
@@ -888,14 +836,9 @@ function Invoke-AuditAlertEnableDisable {
     }
     if ([string]::IsNullOrWhiteSpace($Target)) { Stop-KeeperAuditAlert "$ActionLabel requires -Target or -All." }
     $alert = Resolve-KeeperAuditAlertConfiguration -Settings $Settings -Target $Target
-    $patch = New-Object KeeperSecurity.Enterprise.AuditAlertContextPatch
-    $patch.Id = $alert.Id
-    $patch.Disabled = $Disabled
-    $put = New-Object KeeperSecurity.Enterprise.PutAuditAlertContextEnterpriseSettingCommand
-    $put.Settings = $patch
-    $putRs = $Auth.ExecuteAuthCommand($put, [KeeperSecurity.Commands.KeeperApiResponse], $true).GetAwaiter().GetResult()
-    $ctxLabel = if ($Disabled) { 'put audit alert context (disable)' } else { 'put audit alert context (enable)' }
-    Assert-KeeperApiResponse -Response $putRs -Context $ctxLabel
+    [KeeperSecurity.Enterprise.AuditAlertExtensions]::SetAuditAlertEnabledAsync(
+        $Auth, [int]$alert.Id, -not $Disabled
+    ).GetAwaiter().GetResult()
     Clear-KeeperAuditAlertCache
     if ($Disabled) {
         Write-Host "Alert `"$($alert.Name)`" has been disabled."
@@ -965,10 +908,7 @@ function Invoke-AuditAlertRecipient {
         }
     }
 
-    $put = New-Object KeeperSecurity.Enterprise.PutAuditAlertFilterEnterpriseSettingCommand
-    $put.Settings = $alert
-    $putRs = $Auth.ExecuteAuthCommand($put, [KeeperSecurity.Commands.KeeperApiResponse], $true).GetAwaiter().GetResult()
-    Assert-KeeperApiResponse -Response $putRs -Context 'put audit alert filter (recipient)'
+    [KeeperSecurity.Enterprise.AuditAlertExtensions]::SaveAuditAlertAsync($Auth, $alert).GetAwaiter().GetResult()
     Clear-KeeperAuditAlertCache
     Get-KeeperAuditAlert -Action view -Target $Target -Format $Format -Output $Output
 }

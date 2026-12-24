@@ -1428,22 +1428,13 @@ function Get-KeeperAuditReport {
             Write-Error "ReportType 'dim' requires at least one value in -Columns." -ErrorAction Stop
         }
 
-        $dimRq = New-Object KeeperSecurity.Commands.GetAuditEventDimensionsCommand
-        $columnsProp = $dimRq.GetType().GetProperty('Columns')
-        if ($null -eq $columnsProp) {
-            Write-Error "Loaded KeeperSdk version does not support audit dimension column selection." -ErrorAction Stop
-        }
-        $columnsProp.SetValue($dimRq, [string[]]$apiColumns)
-
         try {
-            $dimResponse = $auth.ExecuteAuthCommand($dimRq, [KeeperSecurity.Commands.GetAuditEventDimensionsResponse], $true).GetAwaiter().GetResult()
-            $dimRs = [KeeperSecurity.Commands.GetAuditEventDimensionsResponse]$dimResponse
-            [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($dimRs, 'audit-report dimensions')
+            $dims = [KeeperSecurity.Enterprise.AuditReportQueryExtensions]::GetAuditReportDimensionsAsync(
+                $auth, [string[]]$apiColumns
+            ).GetAwaiter().GetResult()
         } catch {
             throw
         }
-
-        $dims = $dimRs.Dimensions
         if ($null -eq $dims) {
             Write-Host "No dimension data returned."
             return
@@ -1513,34 +1504,32 @@ function Get-KeeperAuditReport {
         return
     }
 
-    $rq = New-Object KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsCommand
-    $rq.Filter = $filter
-    $rq.ReportType = $ReportType
-    $rq.Limit = $Limit
-    if ($Order -eq 'asc') {
-        $rq.Order = 'ascending'
-    }
-    if ($Aggregate -and $Aggregate.Count -gt 0) { $rq.Aggregate = $Aggregate }
+    $request = [KeeperSecurity.Enterprise.AuditReportQueryRequest]::new()
+    $request.Filter = $filter
+    $request.ReportType = $ReportType
+    $request.Limit = $Limit
+    $request.Order = if ($Order -eq 'asc') { 'ascending' } else { 'descending' }
+    if ($Aggregate -and $Aggregate.Count -gt 0) { $request.Aggregate = [string[]]$Aggregate }
     if ($Columns -and $Columns.Count -gt 0 -and
         ($ReportType -ne 'raw' -or $titleColumnsRequested.Count -eq 0)) {
-        $rq.Columns = [string[]]$apiColumns
+        $request.Columns = [string[]]$apiColumns
     }
 
     try {
-        $response = $auth.ExecuteAuthCommand($rq, [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse], $true).GetAwaiter().GetResult()
-        $rs = [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse]$response
-        [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($rs, 'audit-report')
+        $queryRows = [KeeperSecurity.Enterprise.AuditReportQueryExtensions]::GenerateAuditReportQueryAsync(
+            $auth, $request
+        ).GetAwaiter().GetResult()
     } catch {
         $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message (Get-KeeperReportFailureMessage -Exception $_.Exception)))
         return
     }
 
-    if (-not $rs.Events -or $rs.Events.Count -eq 0) {
+    if (-not $queryRows -or $queryRows.Count -eq 0) {
         Write-Host "No audit events found."
         return
     }
 
-    $allEvents = $rs.Events
+    $allEvents = @($queryRows | ForEach-Object { $_.Fields })
 
     function getEventValue([System.Collections.Generic.Dictionary[string,object]] $evt, [string] $key) {
         if ($evt -is [System.Collections.IDictionary] -and $evt.ContainsKey($key) -and $null -ne $evt[$key]) { return $evt[$key].ToString() }
@@ -2472,189 +2461,76 @@ function Export-KeeperAuditLog {
     }
 
     try {
-        $nowTs = [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         $currentEventTime = $LastEventTime
-
         if ($Days -gt 0) {
-            $lastEventDt = [DateTimeOffset]::UtcNow.AddDays(-$Days)
-            $currentEventTime = [long]$lastEventDt.ToUnixTimeSeconds()
+            $currentEventTime = [long][DateTimeOffset]::UtcNow.AddDays(-$Days).ToUnixTimeSeconds()
         }
-
-        $jsonEvents = $null
-        if ($Target -eq 'json') {
-            $jsonEvents = [System.Collections.Generic.List[object]]::new()
-        }
-
+        $jsonEvents = if ($Target -eq 'json') { [System.Collections.Generic.List[object]]::new() } else { $null }
         $isGzipped = ($Target -eq 'syslog' -and $FilePath -and $FilePath.EndsWith('.gz', [System.StringComparison]::OrdinalIgnoreCase))
 
-        $createdFilter = New-Object KeeperSecurity.Enterprise.AuditLogCommands.CreatedFilter
-        $createdFilter.Max = $nowTs
-
-        $filter = New-Object KeeperSecurity.Enterprise.AuditLogCommands.ReportFilter
-        $filter.Created = $createdFilter
-        if ($SharedFolderUid -and $SharedFolderUid.Count -gt 0) {
-            $filter.SharedFolderUid = $SharedFolderUid
-        }
-        if ($NodeId -and $NodeId.Count -gt 0) {
-            $filter.NodeId = $NodeId
-        }
-
-        $totalEvents = 0
-        try {
-            $spanFilter = New-Object KeeperSecurity.Enterprise.AuditLogCommands.ReportFilter
-            $spanCreated = New-Object KeeperSecurity.Enterprise.AuditLogCommands.CreatedFilter
-            $spanCreated.Max = $nowTs
-            if ($currentEventTime -gt 0) { $spanCreated.Min = $currentEventTime }
-            $spanFilter.Created = $spanCreated
-            if ($SharedFolderUid -and $SharedFolderUid.Count -gt 0) {
-                $spanFilter.SharedFolderUid = $SharedFolderUid
-            }
-            if ($NodeId -and $NodeId.Count -gt 0) {
-                $spanFilter.NodeId = $NodeId
-            }
-
-            $spanRq = New-Object KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsCommand
-            $spanRq.Filter = $spanFilter
-            $spanRq.ReportType = 'span'
-
-            $spanResponse = $auth.ExecuteAuthCommand($spanRq, [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse], $true).GetAwaiter().GetResult()
-            $spanRs = [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse]$spanResponse
-            [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($spanRs, 'audit-log span')
-            if ($spanRs.Events -and $spanRs.Events.Count -gt 0 -and $spanRs.Events[0].ContainsKey('occurrences')) {
-                $totalEvents = [int]$spanRs.Events[0]['occurrences'].ToString()
-            }
-        }
-        catch {
-            throw
-        }
-
+        $exportOptions = [KeeperSecurity.Enterprise.AuditLogExportOptions]::new()
+        $exportOptions.LastEventTime = $LastEventTime
+        if ($Days -gt 0) { $exportOptions.Days = $Days }
+        $exportOptions.SharedFolderUids = $SharedFolderUid
+        $exportOptions.NodeIds = $NodeId
+        $report = [KeeperSecurity.Enterprise.AuditLogExportExtensions]::GenerateAuditLogExportAsync(
+            $auth, $exportOptions
+        ).GetAwaiter().GetResult()
+        $totalEvents = $report.Rows.Count
         if ($totalEvents -eq 0) {
-            if ($configRecord -and $pendingRecordSave) {
-                $configRecord = saveAuditLogRecord $configRecord
-            }
+            if ($configRecord -and $pendingRecordSave) { $configRecord = saveAuditLogRecord $configRecord }
             Write-Host 'No events to export.'
             return [PSCustomObject][ordered]@{
-                ExportedCount = 0
-                LastEventTime = $currentEventTime
-                Target        = $Target
-                Success       = $true
+                ExportedCount = 0; LastEventTime = $currentEventTime
+                Target = $Target; Success = $true
             }
         }
 
-        $rq = New-Object KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsCommand
-        $rq.Filter = $filter
-        $rq.ReportType = 'raw'
-        $rq.Limit = 1000
-        $rq.Order = 'ascending'
-
-        $loggedIds = [System.Collections.Generic.HashSet[string]]::new()
-        $events = [System.Collections.Generic.List[object]]::new()
         $numExported = 0
-        $finished = $false
         $runSucceeded = $true
         $lastSuccessfulEventTime = $LastEventTime
         $reportedExportedCount = 0
         $reportedLastEventTime = $LastEventTime
-        $chunkSize = switch ($Target) {
-            { $_ -in @('sumo', 'azure-la') } { 250 }
-            default { 1000 }
-        }
-
+        $chunkSize = if ($Target -in @('sumo', 'azure-la')) { 250 } else { 1000 }
         $pagingError = $null
+        $events = [System.Collections.Generic.List[object]]::new()
         try {
-        while (-not $finished) {
-            if ($currentEventTime -gt 0) {
-                $createdFilter.Min = $currentEventTime
-            }
-
-            $response = $auth.ExecuteAuthCommand($rq, [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse], $true).GetAwaiter().GetResult()
-            $rs = [KeeperSecurity.Enterprise.AuditLogCommands.GetAuditEventReportsResponse]$response
-            [KeeperSecurity.Enterprise.AuditLogExtensions]::EnsureAuditReportSuccess($rs, 'audit-log events')
-
-            if ($rs.Events -and $rs.Events.Count -gt 0) {
-                $auditEvents = $rs.Events
-                $currentEventTime = [long]$auditEvents[$auditEvents.Count - 1]['created'].ToString()
-
-                $hasNewEvents = $false
-                foreach ($evt in $auditEvents) {
-                    $evtId = $evt['id'].ToString()
-                    if ($loggedIds.Contains($evtId)) { continue }
-                    $loggedIds.Add($evtId) | Out-Null
-                    $hasNewEvents = $true
-
-                    if ($Anonymize.IsPresent) {
-                        $uname = ''
-                        if ($evt.ContainsKey('email') -and $null -ne $evt['email']) {
-                            $uname = $evt['email'].ToString()
-                        }
-                        elseif ($evt.ContainsKey('username') -and $null -ne $evt['username']) {
-                            $uname = $evt['username'].ToString()
-                        }
-                        if ($uname) {
-                            $anonId = resolveAnonymousUid $uname
-                            if ($evt.ContainsKey('username')) { $evt['username'] = $anonId }
-                            if ($evt.ContainsKey('email')) { $evt['email'] = $anonId }
-                        }
-                        if ($evt.ContainsKey('to_username') -and $null -ne $evt['to_username'] -and $evt['to_username'].ToString()) {
-                            $evt['to_username'] = resolveAnonymousUid $evt['to_username'].ToString()
-                        }
-                        if ($evt.ContainsKey('from_username') -and $null -ne $evt['from_username'] -and $evt['from_username'].ToString()) {
-                            $evt['from_username'] = resolveAnonymousUid $evt['from_username'].ToString()
+            foreach ($item in $report.Rows) {
+                $evt = [System.Collections.Generic.Dictionary[string,object]]::new()
+                foreach ($pair in $item.Fields.GetEnumerator()) { $evt[$pair.Key] = $pair.Value }
+                if ($Anonymize.IsPresent) {
+                    $uname = if ($evt.ContainsKey('email') -and $evt['email']) { [string]$evt['email'] }
+                        elseif ($evt.ContainsKey('username') -and $evt['username']) { [string]$evt['username'] }
+                        else { '' }
+                    if ($uname) {
+                        $anonId = resolveAnonymousUid $uname
+                        if ($evt.ContainsKey('username')) { $evt['username'] = $anonId }
+                        if ($evt.ContainsKey('email')) { $evt['email'] = $anonId }
+                    }
+                    foreach ($name in @('to_username', 'from_username')) {
+                        if ($evt.ContainsKey($name) -and $evt[$name]) {
+                            $evt[$name] = resolveAnonymousUid ([string]$evt[$name])
                         }
                     }
-
-                    $converted = convertEvent $evt
-                    $events.Add([PSCustomObject]@{
-                        Payload = $converted
-                        Created = [long]$evt['created'].ToString()
-                    })
                 }
-
-                $finished = $nowTs -le $currentEventTime
-
-                if (-not $hasNewEvents -and -not $finished) {
-                    $currentEventTime++
-                }
+                $events.Add([PSCustomObject]@{ Payload = (convertEvent $evt); Created = $item.Created })
             }
-            else {
-                $finished = $true
-            }
-
             while ($events.Count -gt 0) {
                 $chunkEnd = [Math]::Min($chunkSize, $events.Count)
                 $chunk = $events.GetRange(0, $chunkEnd)
                 $events.RemoveRange(0, $chunkEnd)
-
                 $payloadChunk = [System.Collections.Generic.List[object]]::new()
-                foreach ($chunkItem in $chunk) {
-                    $payloadChunk.Add($chunkItem.Payload)
-                }
-
-                $success = exportEvents $payloadChunk
-                if (-not $success) {
-                    $finished = $true
-                    $runSucceeded = $false
-                    break
-                }
+                foreach ($chunkItem in $chunk) { $payloadChunk.Add($chunkItem.Payload) }
+                if (-not (exportEvents $payloadChunk)) { $runSucceeded = $false; break }
                 $numExported += $chunk.Count
-                if ($chunk.Count -gt 0) {
-                    $lastSuccessfulEventTime = [long]$chunk[$chunk.Count - 1].Created
-                }
-
-                if ($totalEvents -gt 0) {
-                    $pctDone = [Math]::Min(100, [int]($numExported / $totalEvents * 100))
-                    Write-Progress -Activity 'Exporting audit events' -PercentComplete $pctDone -Status "$numExported of $totalEvents events exported"
-                }
+                $lastSuccessfulEventTime = [long]$chunk[$chunk.Count - 1].Created
+                $pctDone = [Math]::Min(100, [int]($numExported / $totalEvents * 100))
+                Write-Progress -Activity 'Exporting audit events' -PercentComplete $pctDone -Status "$numExported of $totalEvents events exported"
             }
-        }
-        }
-        catch {
+        } catch {
             $runSucceeded = $false
             $pagingError = $_
-        }
-        finally {
-            Write-Progress -Activity 'Exporting audit events' -Completed
-        }
+        } finally { Write-Progress -Activity 'Exporting audit events' -Completed }
 
         if ($runSucceeded -and $Target -eq 'json' -and $numExported -gt 0) {
             try {

@@ -746,316 +746,67 @@ function Script:Get-MspNodePath {
 }
 
 function Get-MspBillingReport {
-    <#
-    .Synopsis
-    Generate MSP Consumption Billing Statement.
-    .Parameter Month
-    Report month as 1-12 (numeric) or YYYY-MM (e.g. 2022-02). If omitted, previous calendar month is used.
-    .Parameter Year
-    Report year (e.g. 2022). Used when Month is numeric only.
-    .Parameter ShowDate
-    Breakdown report by date.
-    .Parameter ShowCompany
-    Breakdown report by managed company.
-    .Parameter Format
-    Output format: table (default), json, or csv.
-    .Parameter Output
-    If supplied, save the report to the given file path.
-    #>
+    <# .SYNOPSIS Generate an MSP consumption billing statement. #>
     [CmdletBinding()]
     Param (
-        [Parameter(Mandatory = $false, Position = 0)]
-        [object] $Month,
-        [Parameter(Mandatory = $false, Position = 1)]
-        [int] $Year = 0,
-        [Parameter(Mandatory = $false)]
-        [Alias('d')]
-        [switch] $ShowDate,
-        [Parameter(Mandatory = $false)]
-        [Alias('c')]
-        [switch] $ShowCompany,
-        [Parameter(Mandatory = $false)]
-        [ValidateSet('table', 'json', 'csv')]
-        [string] $Format = 'table',
-        [Parameter(Mandatory = $false)]
+        [Parameter(Position = 0)][object] $Month,
+        [Parameter(Position = 1)][int] $Year = 0,
+        [Alias('d')][switch] $ShowDate,
+        [Alias('c')][switch] $ShowCompany,
+        [ValidateSet('table', 'json', 'csv')][string] $Format = 'table',
         [string] $Output
     )
-
-    $dt = Get-Date
-    $apiMonth = -1
-    $apiYear = -1
-
-    $monthNum = $null
-    if ($null -ne $Month) {
-        if ($Month -is [string] -and $Month -match '^(\d{4})-(\d{2})$') {
-        } elseif ($Month -is [int] -and $Month -ge 1 -and $Month -le 12) {
-            $monthNum = $Month
+    $request = [KeeperSecurity.Enterprise.MspReportExtensions+BillingRequest]::new()
+    if ($null -ne $Month -or $Year -ne 0) {
+        if ([string]$Month -match '^[0-9]{4}-[0-9]{2}$') {
+            $request.Month = [string]$Month
         } else {
-            $tryNum = 0
-            if ([int]::TryParse([string]$Month, [ref]$tryNum) -and $tryNum -ge 1 -and $tryNum -le 12) { $monthNum = $tryNum }
-            else { $Month = $null }
-        }
-    }
-
-    if ($null -ne $Month -and $Month -is [string] -and $Month -match '^(\d{4})-(\d{2})$') {
-        $apiYear = [int]$Matches[1]
-        $m = [int]$Matches[2]
-        if ($m -lt 1 -or $m -gt 12) {
-            Write-Error "Month in YYYY-MM must be 01-12 (got $($Matches[2]))" -ErrorAction Stop
-        }
-        $apiMonth = $m - 1
-    } elseif ($Year -ne 0 -or $null -ne $monthNum) {
-        if ($Year -eq 0) { $Year = $dt.Year }
-        $apiYear = $Year
-        if ($null -ne $monthNum -and $monthNum -ge 1 -and $monthNum -le 12) {
-            $apiMonth = $monthNum - 1
-        } else {
-            $apiMonth = $dt.Month - 1
-            if ($apiMonth -le 0) {
-                $apiYear -= 1
-                $apiMonth = 11
+            $monthNumber = 0
+            if ($null -ne $Month -and -not [int]::TryParse([string]$Month, [ref]$monthNumber)) {
+                Write-Error 'Month must be 1-12 or YYYY-MM.'; return
             }
-        }
-    } else {
-        $apiYear = $dt.Year
-        $apiMonth = $dt.Month - 2
-        if ($apiMonth -lt 0) {
-            $apiMonth += 12
-            $apiYear -= 1
-        }
-    }
-
-    $auth = [KeeperSecurity.Authentication.IAuthentication]$Script:Context.Auth
-
-    $url = [KeeperSecurity.Authentication.AuthExtensions]::GetBiUrl($auth, 'mapping/addons')
-    $rqAddons = New-Object BI.MappingAddonsRequest
-    $rsAddons = $auth.ExecuteAuthRest($url, $rqAddons, [BI.MappingAddonsResponse]).GetAwaiter().GetResult()
-    $filePlanMap = @{ 4 = '100GB'; 7 = '1TB'; 8 = '10TB' }
-    foreach ($fp in $rsAddons.FilePlans) { $filePlanMap[$fp.Id] = $fp.Name }
-    $addonById = @{}
-    foreach ($a in $rsAddons.Addons) { $addonById[$a.Id] = $a.Name }
-
-    $urlPricing = [KeeperSecurity.Authentication.AuthExtensions]::GetBiUrl($auth, 'subscription/mc_pricing')
-    $rqPricing = New-Object BI.SubscriptionMcPricingRequest
-    $rsPricing = $auth.ExecuteAuthRest($urlPricing, $rqPricing, [BI.SubscriptionMcPricingResponse]).GetAwaiter().GetResult()
-    $rateByProductId = @{}
-    $currencySymbol = @{ [int][BI.Currency]::Usd = '$'; [int][BI.Currency]::Eur = [char]0x20AC; [int][BI.Currency]::Gbp = [char]0x00A3; [int][BI.Currency]::Jpy = [char]0x00A5 }
-    foreach ($p in $rsPricing.BasePlans) {
-        $sym = $currencySymbol[[int]$p.Cost.Currency]
-        if (-not $sym) { $sym = '' }
-        $rateByProductId[$p.Id] = "$sym$($p.Cost.Amount)"
-    }
-    foreach ($p in $rsPricing.FilePlans) {
-        $sym = $currencySymbol[[int]$p.Cost.Currency]
-        if (-not $sym) { $sym = '' }
-        $rateByProductId[($p.Id * 100)] = "$sym$($p.Cost.Amount)"
-    }
-    foreach ($p in $rsPricing.Addons) {
-        $sym = $currencySymbol[[int]$p.Cost.Currency]
-        if (-not $sym) { $sym = '' }
-        $rateByProductId[($p.Id * 10000)] = "$sym$($p.Cost.Amount)"
-    }
-
-    $url = [KeeperSecurity.Authentication.AuthExtensions]::GetBiUrl($auth, 'reporting/daily_snapshot')
-    $rq = New-Object BI.ReportingDailySnapshotRequest
-    $rq.Month = [Math]::Max(1, [Math]::Min(12, $apiMonth + 1))
-    $rq.Year = $apiYear
-    $rs = $auth.ExecuteAuthRest($url, $rq, [BI.ReportingDailySnapshotResponse]).GetAwaiter().GetResult()
-    $mcNames = @{}
-    foreach ($mc in $rs.McEnterprises) { $mcNames[$mc.Id] = $mc.Name }
-
-    $dailySnapshots = @{}
-    foreach ($rec in $rs.Records) {
-        $recDate = [KeeperSecurity.Utils.DateTimeOffsetExtensions]::FromUnixTimeMilliseconds($rec.Date).UtcDateTime.Date
-        $dateOrdinal = $recDate.Ticks / [TimeSpan]::TicksPerDay
-        $key = "$($rec.McEnterpriseId)_$dateOrdinal"
-        if (-not $dailySnapshots[$key]) { $dailySnapshots[$key] = @{ McId = $rec.McEnterpriseId; DateOrdinal = $dateOrdinal; Units = @{} } }
-        $u = $dailySnapshots[$key].Units
-        if ($rec.MaxLicenseCount -gt 0) {
-            if ($rec.MaxBasePlanId -gt 0) { $u[$rec.MaxBasePlanId] = $rec.MaxLicenseCount }
-            if ($rec.MaxFilePlanTypeId -gt 0) { $u[$rec.MaxFilePlanTypeId * 100] = $rec.MaxLicenseCount }
-        }
-        foreach ($addon in $rec.Addons) {
-            if ($addon.MaxAddonId -gt 0) { $u[$addon.MaxAddonId * 10000] = $addon.Units }
-        }
-    }
-
-    $merged = @{}
-    foreach ($k in $dailySnapshots.Keys) {
-        $ds = $dailySnapshots[$k]
-        $mc = if ($ShowCompany) { $ds.McId } else { 0 }
-        $d = if ($ShowDate) { $ds.DateOrdinal } else { 0 }
-        $mergeKey = "${mc}_$d"
-        if (-not $merged[$mergeKey]) {
-            $merged[$mergeKey] = @{ McId = $mc; DateOrdinal = $d; QtyDays = @{} }
-        }
-        $qd = $merged[$mergeKey].QtyDays
-        foreach ($productId in $ds.Units.Keys) {
-            $q = $ds.Units[$productId]
-            if (-not $qd[$productId]) { $qd[$productId] = @(0, 0) }
-            $qd[$productId][0] += $q
-            $qd[$productId][1] += 1
-        }
-    }
-
-    $numReportedDays = 30
-    $allDates = @($dailySnapshots.Values | ForEach-Object { $_.DateOrdinal } | Sort-Object -Unique)
-    if ($allDates.Count -gt 0) {
-        $numReportedDays = [int](($allDates[-1] - $allDates[0]) + 1)
-    }
-
-    $getCountId = {
-        param([long]$productKey)
-        if ($productKey -gt 0 -and $productKey -lt 100) { return [int]$productKey }
-        if ($productKey -ge 100 -and $productKey -lt 10000) { return [int]($productKey / 100) }
-        if ($productKey -ge 10000) { return [int]($productKey / 10000) }
-        return 0
-    }
-    $getProductName = {
-        param([long]$productKey)
-        $cid = & $getCountId $productKey
-        if ($productKey -gt 0 -and $productKey -lt 100) {
-            $name = $script:MspPlanNames[[int]$productKey]
-            if ($name) { return $name }
-            return "Plan #$cid"
-        }
-        if ($productKey -ge 100 -and $productKey -lt 10000) {
-            $name = $filePlanMap[$cid]
-            if ($name) { return $name }
-            return "Storage #$cid"
-        }
-        if ($productKey -ge 10000) {
-            $name = $addonById[$cid]
-            if ($name) { return $name }
-            return "Addon #$cid"
-        }
-        return "Product $productKey"
-    }
-    $getRate = { param([long]$productKey) $r = $rateByProductId[$productKey]; if ($r) { return $r }; return '' }
-
-    $startEndByMc = @{}
-    $mcIds = @($dailySnapshots.Values | ForEach-Object { $_.McId } | Sort-Object -Unique)
-    foreach ($mid in $mcIds) {
-        $dates = @($dailySnapshots.GetEnumerator() | Where-Object { $_.Value.McId -eq $mid } | ForEach-Object { $_.Value.DateOrdinal } | Sort-Object -Unique)
-        if ($dates.Count -eq 0) { continue }
-        $minD = $dates[0]; $maxD = $dates[-1]
-        $startUnits = @{}; $endUnits = @{}
-        foreach ($kv in $dailySnapshots.GetEnumerator()) {
-            $v = $kv.Value
-            if ($v.McId -ne $mid) { continue }
-            if ($v.DateOrdinal -eq $minD) {
-                foreach ($p in $v.Units.Keys) { $startUnits[$p] = ($startUnits[$p] + 0) + $v.Units[$p] }
+            if ($monthNumber -eq 0) {
+                $previousMonth = (Get-Date).AddMonths(-1)
+                $monthNumber = $previousMonth.Month
+                if ($Year -ne 0 -and (Get-Date).Month -eq 1) { $Year-- }
             }
-            if ($v.DateOrdinal -eq $maxD) {
-                foreach ($p in $v.Units.Keys) { $endUnits[$p] = ($endUnits[$p] + 0) + $v.Units[$p] }
-            }
-        }
-        $startEndByMc[$mid] = @{ Start = $startUnits; End = $endUnits }
-    }
-    $globalStart = @{}; $globalEnd = @{}
-    foreach ($kv in $dailySnapshots.GetEnumerator()) {
-        $v = $kv.Value
-        $isMin = ($allDates.Count -gt 0 -and $v.DateOrdinal -eq $allDates[0])
-        $isMax = ($allDates.Count -gt 0 -and $v.DateOrdinal -eq $allDates[-1])
-        if ($isMin) { foreach ($p in $v.Units.Keys) { $globalStart[$p] = ($globalStart[$p] + 0) + $v.Units[$p] } }
-        if ($isMax) { foreach ($p in $v.Units.Keys) { $globalEnd[$p] = ($globalEnd[$p] + 0) + $v.Units[$p] } }
-    }
-
-    $maxByProductMc = @{}
-    foreach ($mid in @(0) + @($mcIds)) {
-        $maxByProductMc[$mid] = @{}
-        $datesToSum = if ($mid -eq 0) { $allDates } else { @($dailySnapshots.GetEnumerator() | Where-Object { $_.Value.McId -eq $mid } | ForEach-Object { $_.Value.DateOrdinal } | Sort-Object -Unique) }
-        foreach ($d in $datesToSum) {
-            $dayTotal = @{}
-            foreach ($kv in $dailySnapshots.GetEnumerator()) {
-                $v = $kv.Value
-                if ($mid -ne 0 -and $v.McId -ne $mid) { continue }
-                if ($v.DateOrdinal -ne $d) { continue }
-                foreach ($p in $v.Units.Keys) { $dayTotal[$p] = ($dayTotal[$p] + 0) + $v.Units[$p] }
-            }
-            foreach ($p in $dayTotal.Keys) {
-                if (-not $maxByProductMc[$mid][$p]) { $maxByProductMc[$mid][$p] = 0 }
-                if ($dayTotal[$p] -gt $maxByProductMc[$mid][$p]) { $maxByProductMc[$mid][$p] = $dayTotal[$p] }
-            }
+            if ($monthNumber -lt 1 -or $monthNumber -gt 12) { Write-Error 'Month must be 1-12 or YYYY-MM.'; return }
+            if ($Year -eq 0) { $Year = (Get-Date).Year }
+            $request.Month = '{0:0000}-{1:00}' -f $Year, $monthNumber
         }
     }
-
-    $table = [System.Collections.ArrayList]::new()
-    $calendarMonth = [Math]::Max(1, [Math]::Min(12, $apiMonth + 1))
-    $monthName = (Get-Date -Year $apiYear -Month $calendarMonth -Day 1).ToString('MMMM')
-    $title = "Consumption Billing Statement: $monthName $apiYear"
-
-    foreach ($mergeKey in ($merged.Keys | Sort-Object)) {
-        $point = $merged[$mergeKey]
-        $mc = $point.McId
-        $dateOrd = $point.DateOrdinal
-        $dayStr = ''
-        if ($ShowDate -and $dateOrd -ne 0) {
-            $dayStr = [DateTime]::new([long]($dateOrd * [TimeSpan]::TicksPerDay)).ToString('yyyy-MM-dd')
-        }
-        $company = ''
-        $companyId = ''
-        if ($ShowCompany -and $mc -ne 0) {
-            $company = $mcNames[$mc]
-            if (-not $company) { $company = "MC $mc" }
-            $companyId = $mc
-        }
-        $daysForPoint = if ($ShowDate -and $dateOrd -ne 0) { 1 } else { $numReportedDays }
-        if ($ShowCompany -and $mc -ne 0 -and -not $ShowDate) {
-            $mcDates = @($dailySnapshots.GetEnumerator() | Where-Object { $_.Value.McId -eq $mc } | ForEach-Object { $_.Value.DateOrdinal } | Sort-Object -Unique)
-            if ($mcDates.Count -gt 0) { $daysForPoint = [int](($mcDates[-1] - $mcDates[0]) + 1) }
-        }
-        $startUnits = if ($mc -eq 0) { $globalStart } else { $startEndByMc[$mc].Start }
-        $endUnits = if ($mc -eq 0) { $globalEnd } else { $startEndByMc[$mc].End }
-        $maxUnits = $maxByProductMc[$mc]
-
-        $productIds = $point.QtyDays.Keys | Sort-Object
-        foreach ($productKey in $productIds) {
-            $qtyDays = $point.QtyDays[$productKey]
-            $count = $qtyDays[0]
-            $days = if ($ShowCompany -and $mc -ne 0) { $qtyDays[1] } else { $daysForPoint }
-            $productName = & $getProductName $productKey
-            $rateText = & $getRate $productKey
-            $row = [ordered]@{}
-            if ($ShowDate) { $row['Date'] = $dayStr }
-            if ($ShowCompany) { $row['Company'] = $company; $row['CompanyId'] = $companyId }
-            $row['Product'] = $productName
-            $row['Licenses'] = $count
-            $row['Rate'] = $rateText
-            $row['AvgPerDay'] = if ($days -gt 0) { [math]::Round($count / [double]$days, 2) } else { 0 }
-            if ($ShowDate -and $dateOrd -ne 0) {
-                $startCount = $count; $endCount = $count; $maxCount = $count
-            } else {
-                $startCount = 0; if ($startUnits -and $startUnits[$productKey]) { $startCount = $startUnits[$productKey] }
-                $endCount = 0; if ($endUnits -and $endUnits[$productKey]) { $endCount = $endUnits[$productKey] }
-                $maxCount = 0; if ($maxUnits -and $maxUnits[$productKey]) { $maxCount = $maxUnits[$productKey] }
-            }
-            $row['InitialLicenses'] = $startCount
-            $row['FinalLicenses'] = $endCount
-            $row['MaxLicenses'] = $maxCount
-            [void]$table.Add([PSCustomObject]$row)
-        }
+    if (-not $request.Month) { $request.Month = (Get-Date).AddMonths(-1).ToString('yyyy-MM') }
+    $request.ShowDate = $ShowDate.IsPresent
+    $request.ShowCompany = $ShowCompany.IsPresent
+    try {
+        $rows = [KeeperSecurity.Enterprise.MspReportExtensions]::GenerateMspBillingReportAsync(
+            [KeeperSecurity.Authentication.IAuthentication]$Script:Context.Auth, $request
+        ).GetAwaiter().GetResult()
+    } catch { Write-Error $_.Exception.Message; return }
+    $table = @($rows | ForEach-Object {
+        $row = [ordered]@{}
+        if ($ShowDate) { $row.Date = $_.Date }
+        if ($ShowCompany) { $row.Company = $_.Company; $row.CompanyId = $_.CompanyId }
+        $row.Product = $_.Product
+        $row.Licenses = $_.Licenses
+        $row.Rate = $_.Rate
+        $row.AvgPerDay = $_.AveragePerDay
+        $row.InitialLicenses = $_.InitialLicenses
+        $row.FinalLicenses = $_.FinalLicenses
+        $row.MaxLicenses = $_.MaximumLicenses
+        [PSCustomObject]$row
+    })
+    $title = "MSP Billing Report: $($request.Month)"
+    $out = switch ($Format) {
+        'json' { @{ title = $title; rows = $table } | ConvertTo-Json -Depth 5 }
+        'csv' { $table | ConvertTo-Csv -NoTypeInformation }
+        default { $table | Format-Table | Out-String -Width 8192 }
     }
-
-    $out = $null
-    switch ($Format) {
-        'json' { $out = @{ title = $title; rows = $table } | ConvertTo-Json -Depth 5 }
-        'csv' { $out = $table | ConvertTo-Csv -NoTypeInformation }
-        'table' { $out = $table | Format-Table | Out-String -Width 8192 }
-    }
-
     if ($Output) {
-        if ($Format -eq 'table') {
-            $tableStr = $table | Format-Table | Out-String -Width 8192
-            Set-Content -Path $Output -Value ($title + "`n`n" + $tableStr) -Encoding utf8
-        } else {
-            Set-Content -Path $Output -Value $out -Encoding utf8
-        }
+        if ($Format -eq 'table') { $out = $title + "`n`n" + $out }
+        Set-Content -Path $Output -Value $out -Encoding utf8
     } else {
-        if ($Format -eq 'table') {
-            Write-Host $title
-            Write-Host ''
-        }
+        if ($Format -eq 'table') { Write-Host $title; Write-Host '' }
         $out
     }
 }
@@ -1073,251 +824,47 @@ function Script:ParseMspDateInput([string]$value, [string]$paramName) {
 }
 
 function Get-KeeperMspLegacyReport {
-    <#
-    .Synopsis
-    Generate MSP legacy billing report.
-
-    .Description
-    Retrieves the MSP legacy license adjustment log from the Keeper server.
-    Supports predefined date ranges or custom from/to dates.
-    Results can be output as table, CSV, or JSON.
-
-    .Parameter Range
-    Pre-defined date range. Choices: today, yesterday, last_7_days, last_30_days,
-    month_to_date, last_month, year_to_date, last_year. Default: last_30_days.
-
-    .Parameter From
-    Custom start date. ISO 8601 format (YYYY-MM-dd) or Unix timestamp.
-    Use with -To for a custom date range. When used alone with -Range, the range window
-    is computed forward from this date (e.g. -Range last_7_days -From "2026-02-01"
-    gives 2026-02-01 through 2026-02-07; -Range month_to_date gives From through end
-    of that month; -Range year_to_date gives From through end of that year).
-
-    .Parameter To
-    Custom end date. ISO 8601 format (YYYY-MM-dd) or Unix timestamp.
-    Use with -From for a custom date range. When used alone with -Range, the range window
-    is computed backward from this date (e.g. -Range last_7_days -To "2026-02-28"
-    gives 2026-02-21 through 2026-02-28; -Range month_to_date gives 1st of To's month
-    through To; -Range year_to_date gives Jan 1 of To's year through To).
-
-    .Parameter Format
-    Output format: table (default), csv, json.
-
-    .Parameter Output
-    File path to save the report.
-
-    .Example
-    Get-KeeperMspLegacyReport
-    Returns legacy billing log for the last 30 days.
-
-    .Example
-    Get-KeeperMspLegacyReport -Range last_7_days
-    Returns legacy billing log for the last 7 days.
-
-    .Example
-    Get-KeeperMspLegacyReport -From "2025-01-01" -To "2025-06-30" -Format csv -Output "report.csv"
-    Returns legacy billing log for a custom date range, saved as CSV.
-
-    .Example
-    Get-KeeperMspLegacyReport -From "2026-02-01" -To "2026-02-28"
-    Returns legacy billing log for February 2026.
-
-    .Example
-    Get-KeeperMspLegacyReport -Range last_7_days -From "2026-02-01"
-    Returns legacy billing log for 7 days starting from 2026-02-01 (through 2026-02-07).
-
-    .Example
-    Get-KeeperMspLegacyReport -Range last_7_days -To "2026-02-28"
-    Returns legacy billing log for the 7-day window ending on 2026-02-28 (from 2026-02-21).
-
-    .Example
-    Get-KeeperMspLegacyReport -Range month_to_date -To "2026-02-15"
-    Returns legacy billing log from 2026-02-01 (start of month) through 2026-02-15.
-
-    .Example
-    Get-KeeperMspLegacyReport -Range year_to_date -From "2026-03-01"
-    Returns legacy billing log from 2026-03-01 through 2026-12-31 (end of that year).
-    #>
+    <# .SYNOPSIS Generate the MSP legacy billing report. #>
     [CmdletBinding()]
     Param (
-        [Parameter(Mandatory = $false)]
         [ValidateSet('today', 'yesterday', 'last_7_days', 'last_30_days', 'month_to_date', 'last_month', 'year_to_date', 'last_year')]
         [string] $Range = 'last_30_days',
-
-        [Parameter(Mandatory = $false)]
         [string] $From,
-
-        [Parameter(Mandatory = $false)]
         [string] $To,
-
-        [Parameter(Mandatory = $false)]
-        [ValidateSet('table', 'json', 'csv')]
-        [string] $Format = 'table',
-
-        [Parameter(Mandatory = $false)]
+        [ValidateSet('table', 'json', 'csv')][string] $Format = 'table',
         [string] $Output
     )
-
-    $hasFrom = [bool]$From
-    $hasTo = [bool]$To
-    $rangeExplicit = $PSBoundParameters.ContainsKey('Range')
-
-    if ($rangeExplicit -and $hasFrom -and $hasTo) {
-        Write-Error "When -Range is specified, provide only one anchor date: either -From or -To." -ErrorAction Stop
-    }
-
-    if ((($hasFrom -and -not $hasTo) -or ($hasTo -and -not $hasFrom)) -and -not $rangeExplicit) {
-        Write-Error "Both -From and -To must be specified for a custom date range." -ErrorAction Stop
-    }
-
-    $anchorableRanges = @('last_7_days', 'last_30_days', 'month_to_date', 'year_to_date')
-    if ($rangeExplicit -and ($hasFrom -or $hasTo) -and ($Range -notin $anchorableRanges)) {
-        Write-Error "Anchored date ranges are supported only for: $($anchorableRanges -join ', ')." -ErrorAction Stop
-    }
-
+    $request = [KeeperSecurity.Enterprise.MspLegacyReportRequest]::new()
+    $request.Range = $Range
+    $request.RangeExplicit = $PSBoundParameters.ContainsKey('Range')
+    if ($From) { $request.From = [DateTimeOffset]::new((ParseMspDateInput $From 'From')) }
+    if ($To) { $request.To = [DateTimeOffset]::new((ParseMspDateInput $To 'To')) }
     try {
         [Enterprise]$enterprise = getMspEnterprise
-    }
-    catch {
-        Write-Error "Failed to load MSP enterprise context: $($_.Exception.Message)" -ErrorAction Stop
-    }
-    $fromDate = $null
-    $toDate = $null
-
-    if ($hasFrom -and $hasTo) {
-        $fromDate = ParseMspDateInput $From 'From'
-        $toDate = ParseMspDateInput $To 'To'
-        $toDate = $toDate.Date.AddDays(1).AddTicks(-1)
-    } elseif ($rangeExplicit -and ($hasFrom -or $hasTo)) {
-        if ($hasFrom) {
-            $fromDate = (ParseMspDateInput $From 'From').Date
-
-            switch ($Range) {
-                'last_7_days' {
-                    $toDate = $fromDate.AddDays(7).AddTicks(-1)
-                }
-                'last_30_days' {
-                    $toDate = $fromDate.AddDays(30).AddTicks(-1)
-                }
-                'month_to_date' {
-                    $toDate = [DateTime]::new($fromDate.Year, $fromDate.Month, [DateTime]::DaysInMonth($fromDate.Year, $fromDate.Month)).AddDays(1).AddTicks(-1)
-                }
-                'year_to_date' {
-                    $toDate = [DateTime]::new($fromDate.Year, 12, 31).AddDays(1).AddTicks(-1)
-                }
-            }
-        } else {
-            $toDate = (ParseMspDateInput $To 'To').Date.AddDays(1).AddTicks(-1)
-
-            switch ($Range) {
-                'last_7_days' {
-                    $fromDate = $toDate.Date.AddDays(-7)
-                }
-                'last_30_days' {
-                    $fromDate = $toDate.Date.AddDays(-30)
-                }
-                'month_to_date' {
-                    $fromDate = [DateTime]::new($toDate.Year, $toDate.Month, 1)
-                }
-                'year_to_date' {
-                    $fromDate = [DateTime]::new($toDate.Year, 1, 1)
-                }
-            }
+        $rows = [KeeperSecurity.Enterprise.MspReportExtensions]::GenerateMspLegacyReportAsync(
+            $enterprise.mspData, $request
+        ).GetAwaiter().GetResult()
+    } catch { Write-Error "Failed to retrieve MSP legacy report: $($_.Exception.Message)"; return }
+    if ($rows.Count -eq 0) { Write-Warning 'No legacy billing log entries found.'; return }
+    $table = @($rows | ForEach-Object {
+        [PSCustomObject][ordered]@{
+            'ID' = $_.Id; 'Time' = $_.Time; 'Company ID' = $_.CompanyId
+            'Company Name' = $_.CompanyName; 'Status' = $_.Status
+            'Number Of Allocations' = $_.NumberOfAllocations; 'Plan' = $_.Plan
+            'Transaction Notes' = $_.TransactionNotes; 'Price Estimate' = $_.PriceEstimate
         }
-    } else {
-        $now = Get-Date
-        $todayStart = $now.Date
-        $todayEnd = $now.Date.AddDays(1).AddTicks(-1)
-
-        switch ($Range) {
-            'today' {
-                $fromDate = $todayStart
-                $toDate = $todayEnd
-            }
-            'yesterday' {
-                $fromDate = $todayStart.AddDays(-1)
-                $toDate = $todayEnd.AddDays(-1)
-            }
-            'last_7_days' {
-                $fromDate = $todayStart.AddDays(-7)
-                $toDate = $todayEnd
-            }
-            'last_30_days' {
-                $fromDate = $todayStart.AddDays(-30)
-                $toDate = $todayEnd
-            }
-            'month_to_date' {
-                $fromDate = [DateTime]::new($now.Year, $now.Month, 1)
-                $toDate = $todayEnd
-            }
-            'last_month' {
-                $lastMonth = $now.AddMonths(-1)
-                $fromDate = [DateTime]::new($lastMonth.Year, $lastMonth.Month, 1)
-                $lastDay = [DateTime]::DaysInMonth($lastMonth.Year, $lastMonth.Month)
-                $toDate = [DateTime]::new($lastMonth.Year, $lastMonth.Month, $lastDay).AddDays(1).AddTicks(-1)
-            }
-            'year_to_date' {
-                $fromDate = [DateTime]::new($now.Year, 1, 1)
-                $toDate = $todayEnd
-            }
-            'last_year' {
-                $fromDate = [DateTime]::new($now.Year - 1, 1, 1)
-                $toDate = [DateTime]::new($now.Year - 1, 12, 31).AddDays(1).AddTicks(-1)
-            }
-        }
+    })
+    $out = switch ($Format) {
+        'json' { $table | ConvertTo-Json -Depth 5 }
+        'csv' { $table | ConvertTo-Csv -NoTypeInformation }
+        default { $table | Format-Table -AutoSize | Out-String -Width 8192 }
     }
-
-    if ($null -eq $fromDate -or $null -eq $toDate) {
-        Write-Error "Unable to determine date range. Check -Range, -From, and -To parameters." -ErrorAction Stop
-    }
-
-    $fromTimestampMs = [long]([DateTimeOffset]::new($fromDate).ToUnixTimeMilliseconds())
-    $toTimestampMs = [long]([DateTimeOffset]::new($toDate).ToUnixTimeMilliseconds())
-
-    try {
-        $logEntries = $enterprise.mspData.GetMspLegacyReport($fromTimestampMs, $toTimestampMs).GetAwaiter().GetResult()
-    } catch {
-        Write-Error "Failed to retrieve MSP legacy report: $($_.Exception.Message)" -ErrorAction Stop
-    }
-
-    if (-not $logEntries -or $logEntries.Count -eq 0) {
-        Write-Warning 'No legacy billing log entries found.'
-        return
-    }
-
-    $table = [System.Collections.Generic.List[PSCustomObject]]::new()
-    foreach ($log in $logEntries) {
-        $table.Add([PSCustomObject]@{
-            'ID'                    = $log.Id
-            'Time'                  = $log.Date
-            'Company ID'            = $log.EnterpriseId
-            'Company Name'          = $log.EnterpriseName
-            'Status'                = $log.Status
-            'Number Of Allocations' = $log.NewNumberOfSeats
-            'Plan'                  = $log.NewProductType
-            'Transaction Notes'     = $log.Note
-            'Price Estimate'        = $log.Price
-        })
-    }
-
-    $out = $null
-    switch ($Format) {
-        'json'  { $out = $table | ConvertTo-Json -Depth 5 }
-        'csv'   { $out = $table | ConvertTo-Csv -NoTypeInformation }
-        'table' { $out = $table | Format-Table -AutoSize | Out-String -Width 8192 }
-    }
-
     if ($Output) {
-        try {
-            Set-Content -Path $Output -Value $out -Encoding utf8
-            Write-Information "Report saved to: $Output"
-        } catch {
-            Write-Error "Failed to save report to '$Output': $($_.Exception.Message)" -ErrorAction Stop
-        }
-    } else {
-        $out
-    }
+        Set-Content -Path $Output -Value $out -Encoding utf8
+        Write-Information "Report saved to: $Output"
+    } else { $out }
 }
+
 New-Alias -Name 'msp-legacy-report' -Value Get-KeeperMspLegacyReport
 
 function findManagedCompany {

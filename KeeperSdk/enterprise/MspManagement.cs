@@ -91,6 +91,7 @@ namespace KeeperSecurity.Enterprise
             if (from > to) throw new EnterpriseException("The report start date must not be after the end date.");
             var response = await Enterprise.Auth.ExecuteAuthCommand<GetMcLicenseAdjustmentLogCommand, GetMcLicenseAdjustmentLogResponse>(
                 new GetMcLicenseAdjustmentLogCommand { From = from, To = to });
+            AuditLogExtensions.EnsureAuditReportSuccess(response, "MSP legacy report");
             return response.Log ?? new List<LicenseAdjustmentLogEntry>();
         }
 
