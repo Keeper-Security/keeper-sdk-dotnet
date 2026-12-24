@@ -79,10 +79,14 @@ function script:ConvertFrom-KeeperGeneratedPasswordPolicy {
     if ($policies.Count -eq 0) {
         throw 'Invalid generated_password_complexity policy shape; password generation is blocked.'
     }
-    $default = $policies | Where-Object {
+    $defaults = @($policies | Where-Object {
         -not $_.PSObject.Properties['domains'] -or $null -eq $_.domains -or
         @($_.domains) -contains '_default_'
-    } | Select-Object -First 1
+    })
+    $default = if ($defaults.Count -gt 0) { $defaults[0] } else { $null }
+    for ($index = 1; $index -lt $defaults.Count; $index++) {
+        $default = Merge-KeeperRolePasswordPolicy -First $default -Second $defaults[$index]
+    }
     $policyHost = Get-KeeperPolicyHost -Value $Url
     $selected = $null
     $longest = -1
@@ -162,8 +166,60 @@ function script:Get-KeeperPolicyProperty {
     param($Policy, [string] $Name)
 
     $property = $Policy.PSObject.Properties[$Name]
-    if ($property) { return $property.Value }
+    if ($property) { return ,$property.Value }
     return $null
+}
+
+function script:Merge-KeeperRolePasswordPolicy {
+    param($First, $Second)
+
+    $merged = @{}
+    foreach ($property in $First.PSObject.Properties) { $merged[$property.Name] = $property.Value }
+    foreach ($property in $Second.PSObject.Properties) {
+        if (-not $merged.ContainsKey($property.Name)) { $merged[$property.Name] = $property.Value }
+    }
+    foreach ($entry in @(@('lower-use', 'lowercase'), @('upper-use', 'uppercase'),
+            @('digit-use', 'digit'), @('special-use', 'special'))) {
+        $firstUse = Get-KeeperPolicyProperty -Policy $First -Name $entry[0]
+        $secondUse = Get-KeeperPolicyProperty -Policy $Second -Name $entry[0]
+        if ($firstUse -eq $true -or $secondUse -eq $true) { $merged[$entry[0]] = $true }
+        elseif ($null -ne $secondUse) { $merged[$entry[0]] = $secondUse }
+    }
+    foreach ($name in @('length', 'lower-min', 'upper-min', 'digit-min', 'special-min', 'passphrase-length')) {
+        $firstValue = Get-KeeperPolicyProperty -Policy $First -Name $name
+        $secondValue = Get-KeeperPolicyProperty -Policy $Second -Name $name
+        if ($null -ne $secondValue) {
+            $merged[$name] = if ($null -ne $firstValue) { [Math]::Max([int]$firstValue, [int]$secondValue) }
+                else { $secondValue }
+        }
+    }
+    $firstSpecial = Get-KeeperPolicyProperty -Policy $First -Name 'special'
+    $secondSpecial = Get-KeeperPolicyProperty -Policy $Second -Name 'special'
+    if ($null -ne $firstSpecial -and $null -ne $secondSpecial) {
+        $shared = -join @($firstSpecial.ToCharArray() |
+            Where-Object { $secondSpecial.Contains([string]$_) } | Select-Object -Unique)
+        if (-not $shared) {
+            if ($merged['special-use'] -eq $true) {
+                throw 'Enterprise roles have no common allowed special characters.'
+            }
+            $merged['special-use'] = $false
+            $merged['special'] = ''
+        } else { $merged['special'] = $shared }
+    } elseif ($null -ne $secondSpecial) { $merged['special'] = $secondSpecial }
+    if (-not $merged['passphrase-separator']) {
+        $merged['passphrase-separator'] = Get-KeeperPolicyProperty -Policy $Second -Name 'passphrase-separator'
+    }
+    foreach ($name in @('passphrase-capitalize', 'passphrase-number')) {
+        $firstValue = Get-KeeperPolicyProperty -Policy $First -Name $name
+        $secondValue = Get-KeeperPolicyProperty -Policy $Second -Name $name
+        if ($firstValue -eq $true -or $secondValue -eq $true) { $merged[$name] = $true }
+        elseif ($null -ne $secondValue) { $merged[$name] = $secondValue }
+    }
+    $firstAllow = Get-KeeperPolicyProperty -Policy $First -Name 'passphrase-allow'
+    $secondAllow = Get-KeeperPolicyProperty -Policy $Second -Name 'passphrase-allow'
+    if ($firstAllow -eq $false -or $secondAllow -eq $false) { $merged['passphrase-allow'] = $false }
+    elseif ($null -ne $secondAllow) { $merged['passphrase-allow'] = $secondAllow }
+    return [pscustomobject]$merged
 }
 
 function script:Remove-KeeperPasswordFields {
@@ -186,7 +242,7 @@ function script:New-KeeperPolicyPasswordOptions {
         $minimum = Get-KeeperPolicyProperty $Policy ($class.ToLowerInvariant() + '-min')
         $options.$class = if ($use -eq $true) {
             [Math]::Max([int]$minimum, 1)
-        } elseif ($use -eq $false) { -1 } else { 0 }
+        } else { 0 }
     }
     $minimumLength = 0
     foreach ($required in @($options.Lower, $options.Upper, $options.Digit, $options.Special)) {
@@ -233,7 +289,6 @@ function script:New-KeeperGeneratedPassword {
                     if ($use -eq $true) {
                         $options.($entry[0]) = [Math]::Max($options.($entry[0]), [Math]::Max([int](Get-KeeperPolicyProperty $Policy ($entry[1] + '-min')), 1))
                     }
-                    elseif ($use -eq $false) { $options.($entry[0]) = -1 }
                 }
                 $required = 0
                 foreach ($count in @($options.Upper,$options.Lower,$options.Digit,$options.Special)) { if ($count -gt 0) { $required += $count } }
@@ -249,6 +304,25 @@ function script:New-KeeperGeneratedPassword {
         }
     }
     if ($Policy) {
+        $policyOptions = New-Object KeeperSecurity.Utils.PasswordGenerationOptions
+        foreach ($name in @('Length', 'Upper', 'Lower', 'Digit', 'Special', 'SpecialCharacters')) {
+            $policyOptions.$name = $options.$name
+        }
+        $options = $policyOptions
+        $allowed = Get-KeeperPolicyProperty -Policy $Policy -Name 'special'
+        if ($null -ne $allowed) {
+            $symbols = -join @($allowed.ToCharArray() |
+                Where-Object { -not [char]::IsLetterOrDigit($_) } | Select-Object -Unique)
+            if (-not $symbols -and (Get-KeeperPolicyProperty -Policy $Policy -Name 'special-use') -eq $true) {
+                throw 'Enterprise password policy requires special characters, but its allowed set contains none.'
+            }
+            if ($symbols) { $options.SpecialCharacters = $symbols }
+            else { $options.Special = -1 }
+        }
+        if ($options.Lower -lt 0 -and $options.Upper -lt 0 -and
+            $options.Digit -lt 0 -and $options.Special -lt 0) {
+            throw 'Password generation rules exclude every character type.'
+        }
         Assert-KeeperPasswordPolicyFeasible -Policy $Policy -Options $options
     }
     for ($attempt = 0; $attempt -lt 100; $attempt++) {
@@ -302,14 +376,12 @@ function script:Test-KeeperGeneratedPasswordPolicy {
         $use = Get-KeeperPolicyProperty $Policy ($entry[0] + '-use')
         $count = @($Password.ToCharArray() | Where-Object { $entry[1].Invoke($_) }).Count
         if ($use -eq $true -and $count -lt [Math]::Max([int](Get-KeeperPolicyProperty $Policy ($entry[0] + '-min')), 1)) { return $false }
-        if ($use -eq $false -and $count -gt 0) { return $false }
     }
     $allowed = Get-KeeperPolicyProperty $Policy 'special'
     $specials = @($Password.ToCharArray() | Where-Object { -not [char]::IsLetterOrDigit($_) })
     $specialUse = Get-KeeperPolicyProperty $Policy 'special-use'
     if ($specialUse -eq $true -and $specials.Count -lt [Math]::Max([int](Get-KeeperPolicyProperty $Policy 'special-min'), 1)) { return $false }
-    if ($specialUse -eq $false -and $specials.Count -gt 0) { return $false }
-    if ($allowed -and @($specials | Where-Object { $allowed.IndexOf($_) -lt 0 }).Count -gt 0) { return $false }
+    if ($null -ne $allowed -and @($specials | Where-Object { $allowed.IndexOf($_) -lt 0 }).Count -gt 0) { return $false }
     return $true
 }
 
