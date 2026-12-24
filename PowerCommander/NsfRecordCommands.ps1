@@ -213,8 +213,10 @@ function Script:Resolve-KeeperNSFFieldValue {
 
     $fieldType = Get-KeeperNSFFieldType -FieldKey $FieldKey
     if ($fieldType -ieq 'password' -and $RawValue.StartsWith($script:KdNsfGenerateFieldValueToken, [System.StringComparison]::Ordinal)) {
-        if ($RawValue -ceq $script:KdNsfGenerateFieldValueToken) {
-            return [KeeperSecurity.Utils.CryptoUtils]::GeneratePassword($null)
+        if ($RawValue -ceq $script:KdNsfGenerateFieldValueToken -or
+            $RawValue.StartsWith($script:KdNsfGenerateFieldValueToken + ':', [System.StringComparison]::Ordinal)) {
+            # Resolve after the record URL and enterprise policy are known.
+            return $RawValue
         }
 
         throw "Unsupported password generation token '$RawValue'. Use $script:KdNsfGenerateFieldValueToken or -GeneratePassword."
@@ -296,7 +298,9 @@ function Script:Parse-KeeperNSFFieldSpecs {
         if ($fieldType -ieq 'password' -and [string]::IsNullOrEmpty($val)) {
             throw "Password value cannot be empty. Use -GeneratePassword or '$($script:KdNsfGenerateFieldValueToken)' in single quotes."
         }
-        if ($fieldType -ieq 'password' -and $val -ceq $script:KdNsfGenerateFieldValueToken) {
+        if ($fieldType -ieq 'password' -and
+            ($val -ceq $script:KdNsfGenerateFieldValueToken -or
+             $val.StartsWith($script:KdNsfGenerateFieldValueToken + ':', [System.StringComparison]::Ordinal))) {
             [void]$generateTokenKeys.Add($key)
         }
         else {
@@ -485,13 +489,13 @@ function Add-KeeperNSFRecord {
                 $fieldDict[$key] = $parsed.Dictionary[$key]
             }
         }
+        $passwordPolicy = if ($GeneratePassword.IsPresent -or $generatePassphrase -or (Test-KeeperGeneratedFieldToken -Fields $fieldDict)) {
+            Get-KeeperGeneratedPasswordPolicy -Vault $vault -Url (Get-KeeperPolicyUrl -Fields $fieldDict)
+        } else { $null }
         if ($GeneratePassword.IsPresent) {
-            foreach ($key in @($fieldDict.Keys)) {
-                if ($key.TrimStart('$') -ieq 'password') { [void]$fieldDict.Remove($key) }
-            }
+            Remove-KeeperPasswordFields -Fields $fieldDict
             try {
-                $policy = Get-KeeperGeneratedPasswordPolicy -Vault $vault
-                $generatedPassword = New-KeeperGeneratedPassword -Policy $policy -PasswordRules $PasswordRules -SpecialChars $SpecialChars
+                $generatedPassword = New-KeeperGeneratedPassword -Policy $passwordPolicy -PasswordRules $PasswordRules -SpecialChars $SpecialChars
             } catch {
                 Write-Host "Error generating password: $($_.Exception.Message)" -ForegroundColor Red
                 return
@@ -500,10 +504,12 @@ function Add-KeeperNSFRecord {
             $fieldDict['password'] = $generatedPassword
         }
         elseif ($generatePassphrase) {
-            if (-not (Set-KeeperPassphraseField -FieldDict $fieldDict -PassphraseRuleValues $PassphraseRuleValues)) {
+            Remove-KeeperPasswordFields -Fields $fieldDict
+            if (-not (Set-KeeperPassphraseField -FieldDict $fieldDict -PassphraseRuleValues $PassphraseRuleValues -Policy $passwordPolicy)) {
                 return
             }
         }
+        elseif (-not (Resolve-KeeperGeneratedFieldValues -Fields $fieldDict -Policy $passwordPolicy)) { return }
     }
 
     try {
@@ -892,6 +898,18 @@ function Edit-KeeperNSFRecord {
         return
     }
 
+    if ($hasType) {
+        [KeeperSecurity.Vault.RecordType]$recordTypeInfo = $null
+        if (-not $vault.TryGetRecordTypeByName($RecordType, [ref]$recordTypeInfo)) {
+            Write-Host "Error: Record type '$RecordType' not found." -ForegroundColor Red
+            return
+        }
+        if (Test-KeeperRestrictedRecordType -Vault $vault -RecordType $RecordType) {
+            Write-Host "Error: Record type '$RecordType' is restricted by your enterprise role policy and cannot be used." -ForegroundColor Red
+            return
+        }
+    }
+
     [KeeperSecurity.Vault.KeeperNSFRecord]$resolvedRecord = $null
     try {
         $resolvedRecord = resolveKeeperNSFRecord -Identifier $RecordUid -Vault $vault
@@ -927,14 +945,20 @@ function Edit-KeeperNSFRecord {
                 return
             }
         }
+        $passwordPolicy = if ($GeneratePassword.IsPresent -or $generatePassphrase -or (Test-KeeperGeneratedFieldToken -Fields $fieldDict)) {
+            Get-KeeperGeneratedPasswordPolicy -Vault $vault -Url (Get-KeeperPolicyUrl -Fields $fieldDict -Record $resolvedRecord)
+        } else { $null }
         if ($GeneratePassword.IsPresent) {
-            $fieldDict['password'] = [KeeperSecurity.Utils.CryptoUtils]::GeneratePassword($null)
+            Remove-KeeperPasswordFields -Fields $fieldDict
+            $fieldDict['password'] = New-KeeperGeneratedPassword -Policy $passwordPolicy -Options (New-KeeperPolicyPasswordOptions -Policy $passwordPolicy)
         }
         elseif ($generatePassphrase) {
-            if (-not (Set-KeeperPassphraseField -FieldDict $fieldDict -PassphraseRuleValues $PassphraseRuleValues)) {
+            Remove-KeeperPasswordFields -Fields $fieldDict
+            if (-not (Set-KeeperPassphraseField -FieldDict $fieldDict -PassphraseRuleValues $PassphraseRuleValues -Policy $passwordPolicy)) {
                 return
             }
         }
+        elseif (-not (Resolve-KeeperGeneratedFieldValues -Fields $fieldDict -Policy $passwordPolicy)) { return }
     }
 
     try {
