@@ -360,7 +360,7 @@ namespace Commander
 
         private static int PolicyCharacterCount(bool? use, int? minimum)
         {
-            return use == true ? Math.Max(minimum.GetValueOrDefault(1), 1) : use == false ? -1 : 0;
+            return use == true ? Math.Max(minimum.GetValueOrDefault(1), 1) : 0;
         }
 
         internal IEnumerable<string> ValidatePasswordPolicy(IEnumerable<string> passwords, GeneratedPasswordComplexityPolicy policy = null)
@@ -383,9 +383,7 @@ namespace Commander
                     if (specialCount < required)
                         yield return $"Password must contain at least {required} special character(s).";
                 }
-                if (policy.SpecialUse == false && password.Any(x => !char.IsLetterOrDigit(x)))
-                    yield return "Password must not contain special characters.";
-                if (!string.IsNullOrEmpty(policy.Special) && password.Any(x => !char.IsLetterOrDigit(x) && policy.Special.IndexOf(x) < 0))
+                if (policy.Special != null && password.Any(x => !char.IsLetterOrDigit(x) && policy.Special.IndexOf(x) < 0))
                     yield return "Password contains a special character not allowed by policy.";
             }
         }
@@ -393,11 +391,6 @@ namespace Commander
         private static IEnumerable<string> CheckClass(string password, bool? use, int? minimum,
             Func<char, bool> predicate, string label)
         {
-            if (use == false)
-            {
-                if (password.Any(predicate)) yield return $"Password must not contain {label} characters.";
-                yield break;
-            }
             if (use != true) yield break;
             var required = Math.Max(minimum.GetValueOrDefault(1), 1);
             var count = password.Count(predicate);
@@ -407,17 +400,42 @@ namespace Commander
 
         internal string GeneratePolicyPassword(PasswordGenerationOptions options, GeneratedPasswordComplexityPolicy policy = null)
         {
-            if (policy?.SpecialUse == true && !string.IsNullOrEmpty(policy.Special)
-                && !policy.Special.Any(ch => !char.IsLetterOrDigit(ch)))
-                throw new InvalidOperationException("Enterprise password policy requires special characters, but its allowed set contains none.");
+            if (policy == null) return CryptoUtils.GeneratePassword(options);
+
+            if (options == null)
+                throw new InvalidOperationException("Password generation options are missing for the enterprise policy.");
+            var generationOptions = new PasswordGenerationOptions
+            {
+                Length = options.Length,
+                Lower = options.Lower,
+                Upper = options.Upper,
+                Digit = options.Digit,
+                Special = options.Special,
+                SpecialCharacters = options.SpecialCharacters,
+            };
+            if (policy.Special != null)
+            {
+                var allowedSymbols = new string(policy.Special.Where(ch => !char.IsLetterOrDigit(ch)).Distinct().ToArray());
+                if (policy.SpecialUse == true && allowedSymbols.Length == 0)
+                    throw new InvalidOperationException("Enterprise password policy requires special characters, but its allowed set contains none.");
+                if (allowedSymbols.Length > 0) generationOptions.SpecialCharacters = allowedSymbols;
+                else generationOptions.Special = -1;
+            }
+            if (generationOptions.Lower < 0 && generationOptions.Upper < 0
+                && generationOptions.Digit < 0 && generationOptions.Special < 0)
+                throw new ArgumentException("Password generation rules exclude every character type.");
+
+            string[] violations = null;
             const int maxAttempts = 100;
             for (var attempt = 0; attempt < maxAttempts; attempt++)
             {
-                var password = CryptoUtils.GeneratePassword(options);
-                if (!ValidatePasswordPolicy(new[] { password }, policy).Any()) return password;
+                var password = CryptoUtils.GeneratePassword(generationOptions);
+                violations = ValidatePasswordPolicy(new[] { password }, policy).ToArray();
+                if (violations.Length == 0) return password;
             }
 
-            throw new InvalidOperationException("Could not generate a password that satisfies the enterprise password policy.");
+            throw new InvalidOperationException("Could not generate a password that satisfies the enterprise password policy. "
+                + string.Join(" ", violations ?? Array.Empty<string>()));
         }
 
         internal string GeneratePolicyPassphrase(GeneratedPasswordComplexityPolicy policy, string url = null,
@@ -584,13 +602,13 @@ namespace Commander
                         options = new PasswordGenerationOptions
                         {
                             Length = Math.Max(length, options?.Length ?? 0),
-                            Upper = policy?.UpperUse == false ? -1 : policy?.UpperUse == true
+                            Upper = policy?.UpperUse == true
                                 ? Math.Max(rules[0], PolicyCharacterCount(true, policy.UpperMin)) : rules[0],
-                            Lower = policy?.LowerUse == false ? -1 : policy?.LowerUse == true
+                            Lower = policy?.LowerUse == true
                                 ? Math.Max(rules[1], PolicyCharacterCount(true, policy.LowerMin)) : rules[1],
-                            Digit = policy?.DigitUse == false ? -1 : policy?.DigitUse == true
+                            Digit = policy?.DigitUse == true
                                 ? Math.Max(rules[2], PolicyCharacterCount(true, policy.DigitMin)) : rules[2],
-                            Special = policy?.SpecialUse == false ? -1 : policy?.SpecialUse == true
+                            Special = policy?.SpecialUse == true
                                 ? Math.Max(rules[3], PolicyCharacterCount(true, policy.SpecialMin)) : rules[3],
                             SpecialCharacters = options?.SpecialCharacters,
                         };
@@ -635,9 +653,10 @@ namespace Commander
             if (!(raw is string enforcement))
                 throw new InvalidOperationException("Cannot read generated_password_complexity policy; password generation is blocked.");
             var policies = ParseGeneratedPasswordPolicies(enforcement);
-            var defaultPolicy = policies.FirstOrDefault(p => p.Domains?.Any(d =>
-                    string.Equals(d?.Trim(), "_default_", StringComparison.OrdinalIgnoreCase)) == true)
-                ?? policies.FirstOrDefault(p => p.Domains == null);
+            var defaults = policies.Where(p => p.Domains == null || p.Domains.Any(d =>
+                string.Equals(d?.Trim(), "_default_", StringComparison.OrdinalIgnoreCase))).ToArray();
+            var defaultPolicy = defaults.Length == 0 ? null
+                : defaults.Aggregate(GeneratedPasswordComplexityPolicy.MergeRoleDefaults);
             var host = NormalizePolicyHost(url);
             GeneratedPasswordComplexityPolicy domainPolicy = null;
             var longest = -1;
@@ -720,6 +739,61 @@ namespace Commander
         [DataMember(Name = "passphrase-separator")] public string PassphraseSeparator { get; set; }
         [DataMember(Name = "passphrase-capitalize")] public bool? PassphraseCapitalize { get; set; }
         [DataMember(Name = "passphrase-number")] public bool? PassphraseNumber { get; set; }
+
+        internal static GeneratedPasswordComplexityPolicy MergeRoleDefaults(
+            GeneratedPasswordComplexityPolicy first, GeneratedPasswordComplexityPolicy second)
+        {
+            var lowerUse = CombineCharacterUse(first.LowerUse, second.LowerUse);
+            var upperUse = CombineCharacterUse(first.UpperUse, second.UpperUse);
+            var digitUse = CombineCharacterUse(first.DigitUse, second.DigitUse);
+            var specialUse = CombineCharacterUse(first.SpecialUse, second.SpecialUse);
+            var specials = IntersectCharacters(first.Special, second.Special);
+            if (specials?.Length == 0)
+            {
+                if (specialUse == true)
+                    throw new InvalidOperationException("Enterprise roles have no common allowed special characters.");
+                specialUse = false;
+            }
+            return new GeneratedPasswordComplexityPolicy
+            {
+                Domains = first.Domains,
+                Length = MaxNullable(first.Length, second.Length),
+                LowerUse = lowerUse,
+                LowerMin = MaxNullable(first.LowerMin, second.LowerMin),
+                UpperUse = upperUse,
+                UpperMin = MaxNullable(first.UpperMin, second.UpperMin),
+                DigitUse = digitUse,
+                DigitMin = MaxNullable(first.DigitMin, second.DigitMin),
+                SpecialUse = specialUse,
+                SpecialMin = MaxNullable(first.SpecialMin, second.SpecialMin),
+                Special = specials,
+                PassphraseAllow = first.PassphraseAllow == false || second.PassphraseAllow == false
+                    ? false : first.PassphraseAllow ?? second.PassphraseAllow,
+                PassphraseLength = MaxNullable(first.PassphraseLength, second.PassphraseLength),
+                PassphraseCapitalize = first.PassphraseCapitalize == true || second.PassphraseCapitalize == true
+                    ? true : first.PassphraseCapitalize ?? second.PassphraseCapitalize,
+                PassphraseNumber = first.PassphraseNumber == true || second.PassphraseNumber == true
+                    ? true : first.PassphraseNumber ?? second.PassphraseNumber,
+                PassphraseSeparator = first.PassphraseSeparator ?? second.PassphraseSeparator,
+            };
+        }
+
+        private static bool? CombineCharacterUse(bool? first, bool? second)
+        {
+            return first == true || second == true ? true : first ?? second;
+        }
+
+        private static int? MaxNullable(int? first, int? second)
+        {
+            return first.HasValue && second.HasValue ? Math.Max(first.Value, second.Value) : first ?? second;
+        }
+
+        private static string IntersectCharacters(string first, string second)
+        {
+            if (first == null) return second;
+            if (second == null) return first;
+            return new string(first.Where(second.Contains).Distinct().ToArray());
+        }
 
         internal static GeneratedPasswordComplexityPolicy Merge(
             GeneratedPasswordComplexityPolicy defaults, GeneratedPasswordComplexityPolicy domain)
