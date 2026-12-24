@@ -60,6 +60,9 @@ namespace KeeperSecurity
 
             [DataMember(Name = "type_category", EmitDefaultValue = false)]
             public string TypeCategory { get; set; }
+
+            [DataMember(Name = "version", EmitDefaultValue = false)]
+            public string Version { get; set; }
         }
 
         [DataContract]
@@ -77,8 +80,14 @@ namespace KeeperSecurity
             [DataMember(Name = "country", EmitDefaultValue = false)]
             public string Country { get; set; }
 
+            [DataMember(Name = "country_code", EmitDefaultValue = false)]
+            public string CountryCode { get; set; }
+
             [DataMember(Name = "country_name", EmitDefaultValue = false)]
             public string CountryName { get; set; }
+
+            [DataMember(Name = "geo_location", EmitDefaultValue = false)]
+            public string GeoLocation { get; set; }
         }
 
         [DataContract]
@@ -193,20 +202,41 @@ namespace KeeperSecurity
             /// Represents Audit Report Filter
             /// </summary>
             [DataContract]
+            public class AuditFilterRange
+            {
+                [DataMember(Name = "min", EmitDefaultValue = false)]
+                public object Min { get; set; }
+
+                [DataMember(Name = "max", EmitDefaultValue = false)]
+                public object Max { get; set; }
+
+                [DataMember(Name = "exclude_min", EmitDefaultValue = false)]
+                public bool ExcludeMin { get; set; }
+
+                [DataMember(Name = "exclude_max", EmitDefaultValue = false)]
+                public bool ExcludeMax { get; set; }
+            }
+
+            [DataContract]
+            [KnownType(typeof(AuditFilterRange))]
             public class ReportFilter
             {
                 /// <summary>
                 /// Event Types
                 /// </summary>
                 /// <seealso cref="Enterprise.AuditLogExtensions.GetAvailableEvents"/>
+                [IgnoreDataMember]
+                public string[] EventTypes { get => EventTypesValue as string[]; set => EventTypesValue = value; }
                 [DataMember(Name = "audit_event_type", EmitDefaultValue = false)]
-                public string[] EventTypes { get; set; }
+                public object EventTypesValue { get; set; }
 
                 /// <summary>
                 /// Users
                 /// </summary>
+                [IgnoreDataMember]
+                public string[] Username { get => UsernameValue as string[]; set => UsernameValue = value; }
                 [DataMember(Name = "username", EmitDefaultValue = false)]
-                public string[] Username { get; set; }
+                public object UsernameValue { get; set; }
 
                 /// <summary>
                 /// Target Users
@@ -217,14 +247,18 @@ namespace KeeperSecurity
                 /// <summary>
                 /// Record UIDs
                 /// </summary>
+                [IgnoreDataMember]
+                public string[] RecordUid { get => RecordUidValue as string[]; set => RecordUidValue = value; }
                 [DataMember(Name = "record_uid", EmitDefaultValue = false)]
-                public string[] RecordUid { get; set; }
+                public object RecordUidValue { get; set; }
 
                 /// <summary>
                 /// Shared Folder UIDs
                 /// </summary>
+                [IgnoreDataMember]
+                public string[] SharedFolderUid { get => SharedFolderUidValue as string[]; set => SharedFolderUidValue = value; }
                 [DataMember(Name = "shared_folder_uid", EmitDefaultValue = false)]
-                public string[] SharedFolderUid { get; set; }
+                public object SharedFolderUidValue { get; set; }
 
                 /// <summary>
                 /// Node IDs (enterprise events only)
@@ -235,8 +269,10 @@ namespace KeeperSecurity
                 /// <summary>
                 /// IP Address
                 /// </summary>
+                [IgnoreDataMember]
+                public string[] IpAddress { get => IpAddressValue as string[]; set => IpAddressValue = value; }
                 [DataMember(Name = "ip_address", EmitDefaultValue = false)]
-                public string[] IpAddress { get; set; }
+                public object IpAddressValue { get; set; }
 
                 /// <summary>
                 /// Geo location filter (for example, country or city/region/country).
@@ -249,6 +285,9 @@ namespace KeeperSecurity
                 /// </summary>
                 [DataMember(Name = "device_type", EmitDefaultValue = false)]
                 public string[] DeviceType { get; set; }
+
+                [DataMember(Name = "keeper_version", EmitDefaultValue = false)]
+                public int[] KeeperVersion { get; set; }
 
                 /// <summary>
                 /// Event Time

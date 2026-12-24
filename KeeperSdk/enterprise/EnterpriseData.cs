@@ -271,6 +271,7 @@ namespace KeeperSecurity.Enterprise
             sdk.ParentNodeId = keeper.NodeId;
             sdk.EncryptedData = keeper.EncryptedData;
             sdk.Email = keeper.Username;
+            sdk.JobTitle = keeper.JobTitle;
             sdk.Lock = keeper.Lock;
             if (keeper.Status == "active")
             {

@@ -225,6 +225,15 @@ namespace Commander
                     Action = context.RecordHistoryCommand
                 });
 
+            cli.Commands.Add("shared-records-report",
+                new ParseableCommand<SharedRecordsReportCommandOptions>
+                {
+                    Order = 16,
+                    Description = "Report shared records in the vault",
+                    Action = options => SharedRecordsReportCommand.ExecuteAsync(context, options)
+                });
+            cli.Aliases["srr"] = "shared-records-report";
+
             cli.Commands.Add("record-type-info",
                 new ParseableCommand<RecordTypeInfoOptions>
                 {

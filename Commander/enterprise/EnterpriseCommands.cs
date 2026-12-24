@@ -398,6 +398,32 @@ namespace Commander
                     Action = async options => { await context.RunAuditEventsReport(options); },
                 });
 
+            cli.Commands.Add("user-report",
+                new ParseableCommand<UserReportOptions>
+                {
+                    Order = 75,
+                    Description = "Run an enterprise user report",
+                    Action = async options => { await UserReportCommand.ExecuteAsync(context, options); },
+                });
+
+            cli.Commands.Add("audit-alert",
+                new ParseableCommand<AuditAlertOptions>
+                {
+                    Order = 78,
+                    Description = "Manage enterprise audit alerts",
+                    Action = async options => { await AuditAlertCommand.ExecuteAsync(context, options); },
+                });
+            cli.Aliases["aa"] = "audit-alert";
+
+            cli.Commands.Add("msp-billing-report",
+                new ParseableCommand<MspBillingReportOptions>
+                {
+                    Order = 76,
+                    Description = "Run an MSP consumption billing report",
+                    Action = async options => { await MspBillingReportCommand.ExecuteAsync(context, options); },
+                });
+            cli.Aliases["mbr"] = "msp-billing-report";
+
             cli.Commands.Add("action-report",
                 new ParseableCommand<Enterprise.ActionReportCommandOptions>
                 {
@@ -5210,7 +5236,24 @@ namespace Commander
 
         // Shared formatter used by enterprise sub-commands (table/csv/json).
         // Kept `internal` to avoid duplicating output formatting logic across command modules.
-        internal static void WriteFormattedOutput(System.IO.TextWriter writer, string format, string[] headerRow, List<object[]> rows, List<Dictionary<string, object>> jsonData)
+        internal static string FieldToTitle(string field)
+        {
+            var acronyms = new HashSet<string>(StringComparer.Ordinal) { "Id", "Uid", "Ip", "Url", "Scim", "2fa" };
+            return string.Join(" ", (field ?? "").Split('_').Where(x => x.Length > 0).Select(x =>
+            {
+                var word = char.ToUpperInvariant(x[0]) + x.Substring(1).ToLowerInvariant();
+                return acronyms.Contains(word) ? word.ToUpperInvariant() : word;
+            }));
+        }
+
+        internal static string ReportOutputPath(string output, string format)
+        {
+            if (string.IsNullOrWhiteSpace(output) || format == "table") return null;
+            if (Path.HasExtension(output)) return output;
+            return output + (format == "csv" ? ".csv" : ".json");
+        }
+
+        internal static void WriteFormattedOutput(System.IO.TextWriter writer, string format, string[] headerRow, List<object[]> rows, List<Dictionary<string, object>> jsonData, bool rowNumber = true)
         {
             switch (format)
             {
@@ -5228,7 +5271,7 @@ namespace Commander
                     break;
 
                 default:
-                    var tab = new Tabulate(headerRow.Length) { DumpRowNo = true };
+                    var tab = new Tabulate(headerRow.Length) { DumpRowNo = rowNumber };
                     tab.AddHeader(headerRow);
                     foreach (var row in rows)
                     {
@@ -5251,7 +5294,7 @@ namespace Commander
 
         private static string EscapeCsvValue(object val)
         {
-            var s = val?.ToString() ?? "";
+            var s = val is IEnumerable<string> strings ? string.Join("\n", strings) : val?.ToString() ?? "";
             if (s.Contains(",") || s.Contains("\"") || s.Contains("\n") || s.Contains("\r"))
             {
                 return "\"" + s.Replace("\"", "\"\"") + "\"";

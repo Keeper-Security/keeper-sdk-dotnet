@@ -327,6 +327,23 @@ if (auth.AuthContext.IsEnterpriseAdmin)
 
 ##  Requirements
 
+### Report APIs
+
+The SDK exposes report data separately from Commander output formatting:
+
+- `IVaultData.GeneratePasswordReportAsync(PasswordReportRequest)` returns record password counts and optional scores without returning passwords. A policy is required, and a folder UID or path can limit the report to a folder tree.
+- `IAuthentication.GenerateUserReportAsync(EnterpriseData, IRoleData, UserReportRequest)` returns enterprise user status, roles, teams, node paths, and the latest login from audit history.
+- `IAuthentication.GenerateMspBillingReportAsync(MspReportExtensions.BillingRequest)` returns daily or monthly managed-company consumption and product pricing.
+- `ManagedCompanyData.GenerateMspLegacyReportAsync(MspLegacyReportRequest)` returns typed MSP license adjustment rows for a named or explicit date range.
+- `EnterpriseLoader.GetSecurityAuditReportAsync(EnterpriseData, SecurityAuditReportRequest)` returns per-user security and BreachWatch counts; `SyncSecurityDataAsync` saves recalculated scores and `ClearSecurityDataAsync` requests a soft, medium, or hard sync.
+- `EnterpriseLoader.GenerateBreachWatchReportAsync(EnterpriseData, BreachWatchReportOptions)` returns the BreachWatch columns and can sync updated security data.
+- `IAuthentication.GenerateAuditReportQueryAsync(AuditReportQueryRequest)` returns raw or grouped audit rows with paging; `GetAuditReportDimensionsAsync` returns available dimension values.
+- `IAuthentication.GenerateAuditLogExportAsync(AuditLogExportOptions)` returns typed raw audit events and a continuation time.
+- `IAuthentication.GenerateAuditAlertReportAsync(AuditAlertReportOptions)` returns alert definitions and optional history. The same extension class provides save, delete, enable, and reset operations.
+- `VaultOnline.GenerateShareReportAsync(ShareReportOptions)` and `GenerateSharedRecordsReportAsync(SharedRecordsReportOptions)` return ordered sharing rows for the current vault.
+
+Report methods return data and do not write to the console or files.
+
 ### Target Frameworks
 - **.NET 8.0** - Latest .NET version with improved performance
 - **.NET Standard 2.0** - Broad compatibility with .NET Framework and .NET Core
