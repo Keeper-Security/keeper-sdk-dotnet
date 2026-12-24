@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using KeeperSecurity.BreachWatch;
 
 namespace KeeperSecurity.Vault
 {
@@ -56,8 +57,6 @@ namespace KeeperSecurity.Vault
         public int? Score { get; set; }
         public string BreachWatchStatus { get; set; }
         public int? Reused { get; set; }
-        /// <summary>Number of records with the same scanned password, when greater than one.</summary>
-        public int? ReusedCount { get => Reused; set => Reused = value; }
     }
 
     /// <summary>Password report operations for a loaded vault.</summary>
@@ -78,7 +77,7 @@ namespace KeeperSecurity.Vault
                 throw new ArgumentException("Password policy must be specified.", nameof(request));
 
             FolderNode folder;
-            if (string.IsNullOrEmpty(request.FolderUid)) folder = vault.RootFolder;
+            if (string.IsNullOrEmpty(request.FolderUid) || request.FolderUid == "/") folder = vault.RootFolder;
             else if (!vault.TryGetFolder(request.FolderUid, out folder))
             {
                 var path = request.FolderUid.Replace('\\', '/').Trim('/');
@@ -102,18 +101,14 @@ namespace KeeperSecurity.Vault
                     if (vault.TryGetFolder(uid, out var child)) pending.Push(child);
             }
 
-            var breachWatch = request.Verbose && vault is VaultData data
-                ? data.BreachWatchRecords().ToDictionary(x => x.RecordUid, x => x)
-                : new Dictionary<string, BreachWatchInfo>();
-            var passwordCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-            if (breachWatch.Count > 0)
-            {
-                foreach (var scan in breachWatch.Values)
-                {
-                    foreach (var value in scan.ScannedPasswords ?? Array.Empty<string>())
-                        passwordCounts[value] = passwordCounts.TryGetValue(value, out var count) ? count + 1 : 1;
-                }
-            }
+            var currentPasswords = vault.KeeperRecords
+                .Where(x => x.Version == 2 || x.Version == 3)
+                .GroupBy(x => x.Uid, StringComparer.Ordinal)
+                .ToDictionary(x => x.Key, x => GetPassword(x.First()), StringComparer.Ordinal);
+            var breachWatch = request.Verbose && vault is VaultOnline online &&
+                online.Auth.IsBreachWatchReportEnabled() && vault is VaultData data
+                ? data.GetPasswordReportScanData(currentPasswords)
+                : new Dictionary<string, (string Status, int Reused)>();
 
             var rows = new List<PasswordReportRow>();
             foreach (var record in records)
@@ -123,8 +118,8 @@ namespace KeeperSecurity.Vault
                 if (string.IsNullOrEmpty(password)) continue;
                 var row = new PasswordReportRow
                 {
-                    RecordUid = record.Uid, Title = Truncate(record.Title ?? ""),
-                    Description = Truncate(record.GetRecordDescription() ?? ""),
+                    RecordUid = record.Uid, Title = record.Title ?? "",
+                    Description = record.GetRecordDescription() ?? "",
                     Length = password.Length, Lower = password.Count(x => char.IsLetter(x) && !char.IsUpper(x)), Upper = password.Count(x => char.IsLetter(x) && char.IsUpper(x)),
                     Digits = password.Count(char.IsDigit), Special = password.Count(SpecialCharacters.Contains)
                 };
@@ -133,8 +128,8 @@ namespace KeeperSecurity.Vault
                 if (request.Verbose) row.Score = CalculateScore(password);
                 if (breachWatch.TryGetValue(record.Uid, out var scan))
                 {
-                    row.BreachWatchStatus = scan.PasswordStatuses != null && scan.PasswordStatuses.TryGetValue(password, out var status) ? status : "";
-                    if (passwordCounts.TryGetValue(password, out var count) && count > 1) row.Reused = count;
+                    row.BreachWatchStatus = scan.Status;
+                    if (scan.Reused > 1) row.Reused = scan.Reused;
                 }
                 rows.Add(row);
             }
@@ -161,8 +156,6 @@ namespace KeeperSecurity.Vault
             }
             return string.Join("/", names);
         }
-
-        private static string Truncate(string value) => value.Length > 32 ? value.Substring(0, 30) + "..." : value;
 
         private static int CalculateScore(string value)
         {

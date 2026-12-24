@@ -49,6 +49,45 @@ namespace KeeperSecurity.Vault
             return _breachWatchRecords.Values;
         }
 
+        internal IReadOnlyDictionary<string, (string Status, int Reused)> GetPasswordReportData(
+            IReadOnlyDictionary<string, string> currentPasswords)
+        {
+            var result = new Dictionary<string, (string Status, int Reused)>(StringComparer.Ordinal);
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            var statuses = new Dictionary<string, string>(StringComparer.Ordinal);
+            var keys = BuildRecordKeyLookup();
+            foreach (var record in _storage.BreachWatchRecords.GetAll())
+            {
+                if (!IsValidBreachWatchRecord(record) ||
+                    !currentPasswords.TryGetValue(record.RecordUid, out var password) ||
+                    !keys.TryGetValue(record.RecordUid, out var storageKey)) continue;
+                try
+                {
+                    var key = _decryptRecordKey(storageKey);
+                    if (key == null) continue;
+                    var data = DecryptBreachWatchData(record.Data, key);
+                    foreach (var entry in data.Passwords)
+                    {
+                        if (string.IsNullOrEmpty(entry.Value)) continue;
+                        counts[entry.Value] = counts.TryGetValue(entry.Value, out var count) ? count + 1 : 1;
+                    }
+                    var match = data.Passwords.FirstOrDefault(x => x.Value == password);
+                    if (match != null)
+                        statuses[record.RecordUid] = match.Status.ToString().ToLowerInvariant();
+                }
+                catch (Exception error)
+                {
+                    Trace.TraceError($"Decrypt BreachWatch data error for record {record.RecordUid}: {error.Message}");
+                }
+            }
+            foreach (var pair in statuses)
+            {
+                var password = currentPasswords[pair.Key];
+                result[pair.Key] = (pair.Value, counts.TryGetValue(password, out var count) ? count : 0);
+            }
+            return result;
+        }
+
         /// <summary>
         /// Refreshes BreachWatch data from storage.
         /// </summary>
@@ -211,10 +250,7 @@ namespace KeeperSecurity.Vault
                 RecordUid = recordUid,
                 Status = status,
                 Resolved = resolved,
-                Total = dataObject.Passwords.Count,
-                ScannedPasswords = dataObject.Passwords.Select(x => x.Value).Where(x => !string.IsNullOrEmpty(x)).ToArray(),
-                PasswordStatuses = dataObject.Passwords.Where(x => !string.IsNullOrEmpty(x.Value))
-                    .GroupBy(x => x.Value).ToDictionary(x => x.Key, x => x.First().Status.ToString().ToLowerInvariant())
+                Total = dataObject.Passwords.Count
             };
         }
 

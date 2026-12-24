@@ -126,6 +126,12 @@ namespace KeeperSecurity.BreachWatch
         /// <returns><c>True</c> if breach watch is enabled.</returns>
         public static bool IsBreachWatchEnabled(this IAuthentication auth)
         {
+            return auth.AuthContext.License.AccountType == (int) AccountType.Enterprise;
+        }
+
+        /// <summary>Whether the current license permits BreachWatch report data.</summary>
+        public static bool IsBreachWatchReportEnabled(this IAuthentication auth)
+        {
             var license = auth?.AuthContext?.License;
             return license?.BreachWatchEnabled == true && !license.BreachWatchFeatureDisable;
         }
