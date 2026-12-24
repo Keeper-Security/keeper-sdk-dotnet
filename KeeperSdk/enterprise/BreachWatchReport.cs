@@ -10,7 +10,7 @@ namespace KeeperSecurity.Enterprise
     {
         public IReadOnlyCollection<long> NodeIds { get; set; }
         public bool ShowUpdated { get; set; }
-        public bool Save { get; set; } = true;
+        public bool Save { get; set; }
         public bool AttemptFix { get; set; }
     }
 

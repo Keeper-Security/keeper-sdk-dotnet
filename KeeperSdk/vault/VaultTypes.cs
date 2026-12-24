@@ -3404,8 +3404,6 @@ namespace KeeperSecurity.Vault
     /// </summary>
     public class BreachWatchInfo
     {
-        internal IReadOnlyList<string> ScannedPasswords { get; set; }
-        internal IReadOnlyDictionary<string, string> PasswordStatuses { get; set; }
         /// <summary>
         /// The UID of the record.
         /// </summary>

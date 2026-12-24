@@ -1136,273 +1136,72 @@ namespace Commander
             tab.Dump();
         }
 
-        private static Task GetPasswordReport(this VaultContext context, PasswordReportOptions options)
+        private static async Task GetPasswordReport(this VaultContext context, PasswordReportOptions options)
         {
-            var policyString = "12,2,2,2,0";
-            var filterToFailingOnly = false;
+            var policy = !string.IsNullOrWhiteSpace(options.PolicyFlag)
+                ? PasswordReportPolicy.Parse(options.PolicyFlag)
+                : new PasswordReportPolicy
+                {
+                    Length = options.Length, Lower = options.Lower, Upper = options.Upper,
+                    Digits = options.Digits, Special = options.Special
+                };
+            var format = (options.Format ?? "table").ToLowerInvariant();
+            if (format != "table" && format != "csv" && format != "json")
+                throw new ArgumentException("Format must be table, csv, or json.", nameof(options));
 
-            if (!string.IsNullOrEmpty(options.PolicyFlag))
+            var report = await context.Vault.GeneratePasswordReportAsync(new PasswordReportRequest
             {
-                policyString = options.PolicyFlag;
-                filterToFailingOnly = true;
+                Policy = policy, FolderUid = options.Folder, Verbose = options.Verbose
+            });
+            var fields = new List<string> { "record_uid", "title", "description", "length", "lower",
+                "upper", "digits", "special" };
+            if (options.Verbose)
+            {
+                fields.Add("score");
+                if (context.Vault.Auth.IsBreachWatchReportEnabled())
+                {
+                    fields.Add("status");
+                    fields.Add("reused");
+                }
             }
-            else if (options.Length > 0 || options.Lower > 0 || options.Upper > 0 || options.Digits > 0 || options.Special > 0)
+            var rows = new List<object[]>();
+            var json = new List<Dictionary<string, object>>();
+            foreach (var item in report)
             {
-                var length = options.Length > 0 ? options.Length : 12;
-                policyString = $"{length},{options.Lower},{options.Upper},{options.Digits},{options.Special}";
-                filterToFailingOnly = true;
-            }
-            else if (!string.IsNullOrEmpty(options.Policy))
-            {
-                policyString = options.Policy;
-                filterToFailingOnly = false;
+                string Truncate(string value) => (value ?? "").Length > 32
+                    ? value.Substring(0, 30) + "..." : value ?? "";
+                var values = new Dictionary<string, object>
+                {
+                    ["record_uid"] = item.RecordUid, ["title"] = Truncate(item.Title),
+                    ["description"] = Truncate(item.Description), ["length"] = item.Length,
+                    ["lower"] = item.Lower, ["upper"] = item.Upper, ["digits"] = item.Digits,
+                    ["special"] = item.Special, ["score"] = item.Score,
+                    ["status"] = item.BreachWatchStatus ?? "", ["reused"] = item.Reused
+                };
+                rows.Add(fields.Select(field => values[field]).ToArray());
+                json.Add(fields.ToDictionary(field => field, field => values[field]));
             }
 
-            var strength = passwordStrength(policyString);
-
-            Console.WriteLine($"     Password Length: {strength.Length}");
-            Console.WriteLine($"Lowercase characters: {strength.Lower}");
-            Console.WriteLine($"Uppercase characters: {strength.Upper}");
-            Console.WriteLine($"              Digits: {strength.Digits}");
-            if (strength.Symbols > 0)
-            {
-                Console.WriteLine($"    Special characters: {strength.Symbols}");
-            }
+            Console.WriteLine();
+            if (policy.Length > 0) Console.WriteLine($"     Password Length: {policy.Length}");
+            if (policy.Lower > 0) Console.WriteLine($"Lowercase characters: {policy.Lower}");
+            if (policy.Upper > 0) Console.WriteLine($"Uppercase characters: {policy.Upper}");
+            if (policy.Digits > 0) Console.WriteLine($"              Digits: {policy.Digits}");
+            if (policy.Special > 0) Console.WriteLine($"  Special characters: {policy.Special}");
             Console.WriteLine();
 
-            var records = new List<KeeperRecord>();
-
-            if (!string.IsNullOrEmpty(options.Folder))
+            var output = EnterpriseExtensions.ReportOutputPath(options.Output, format);
+            if (output != null)
             {
-                if (context.ResolvePath(options.Folder, out var folder))
-                {
-                    foreach (var recordId in folder.Records)
-                    {
-                        if (context.Vault.TryGetKeeperRecord(recordId, out var rec))
-                        {
-                            records.Add(rec);
-                        }
-                    }
-                }
-                else
-                {
-                    Console.WriteLine($"Invalid folder: {options.Folder}");
-                    return Task.CompletedTask;
-                }
+                using var writer = new StreamWriter(output);
+                EnterpriseExtensions.WriteFormattedOutput(writer, format,
+                    fields.Select(EnterpriseExtensions.FieldToTitle).ToArray(), rows, json);
             }
             else
             {
-                records.AddRange(context.Vault.KeeperRecords.Where(r => r.Version == 2 || r.Version == 3));
+                EnterpriseExtensions.WriteFormattedOutput(Console.Out, format,
+                    fields.Select(EnterpriseExtensions.FieldToTitle).ToArray(), rows, json);
             }
-
-            var recordsWithPasswords = new List<(KeeperRecord record, string password)>();
-            foreach (var rec in records)
-            {
-                try
-                {
-                    var password = ExtractPassword(rec);
-                    if (!string.IsNullOrWhiteSpace(password) && password.Trim().Length > 0)
-                    {
-                        recordsWithPasswords.Add((rec, password.Trim()));
-                    }
-                }
-                catch (Exception)
-                {
-                    continue;
-                }
-            }
-
-            if (recordsWithPasswords.Count == 0)
-            {
-                Console.WriteLine("No records with passwords found.");
-                return Task.CompletedTask;
-            }
-
-            var tab = new Tabulate(8)
-            {
-                DumpRowNo = true
-            };
-            tab.AddHeader("Record UID", "Title", "Description", "Length", "Lower", "Upper", "Digits", "Special");
-
-            foreach (var (rec, password) in recordsWithPasswords)
-            {
-                try
-                {
-                    //skip empties
-                    if (string.IsNullOrWhiteSpace(password))
-                    {
-                        continue;
-                    }
-
-                    var description = rec.KeeperRecordPublicInformation();
-                    var length = password.Length;
-                    var lower = password.Count(char.IsLower);
-                    var upper = password.Count(char.IsUpper);
-                    var digits = password.Count(char.IsDigit);
-                    var special = password.Count(c => "!@#$%()+;<>=?[]{}^.,".Contains(c));
-
-                    if (filterToFailingOnly)
-                    {
-                        var meetsPolicy = length >= strength.Length &&
-                                         lower >= strength.Lower &&
-                                         upper >= strength.Upper &&
-                                         digits >= strength.Digits &&
-                                         special >= strength.Symbols;
-
-                        if (meetsPolicy)
-                        {
-                            continue;
-                        }
-                    }
-
-                    tab.AddRow(rec.Uid, rec.Title, description, length.ToString(), lower.ToString(),
-                              upper.ToString(), digits.ToString(), special.ToString());
-                }
-                catch (Exception ex)
-                {
-                    if (options.Verbose)
-                    {
-                        Console.WriteLine($"Skipping record {rec.Uid} due to error: {ex.Message}");
-                    }
-                }
-            }
-
-            tab.Dump();
-
-            return Task.CompletedTask;
-        }
-
-        private static string ExtractPassword(KeeperRecord record)
-        {
-            switch (record)
-            {
-                case PasswordRecord passwordRecord:
-                    return passwordRecord.Password;
-                case TypedRecord typed:
-                    var passwordField = typed.Fields.FirstOrDefault(x => x.FieldName == "password");
-                    if (passwordField is TypedField<string> stringField && stringField.Count > 0)
-                    {
-                        return stringField.Values.FirstOrDefault();
-                    }
-                    break;
-                case FileRecord:
-                    // File records don't have passwords
-                    return null;
-            }
-            return null;
-        }
-
-        public class PasswordStrength
-        {
-            public int Length { get; set; }
-            public int Lower { get; set; }
-            public int Upper { get; set; }
-            public int Digits { get; set; }
-            public int Symbols { get; set; }
-
-            private const int DEFAULT_PASSWORD_LENGTH = 20;
-            private static readonly List<char> PW_SPECIAL_CHARACTERS = "!@#$%()+;<>=?[]{}^.,".ToCharArray().ToList();
-
-            public override string ToString()
-            {
-                return $"Length: {Length}, Lower: {Lower}, Upper: {Upper}, Digits: {Digits}, Symbols: {Symbols}";
-            }
-
-            public PasswordStrength(string policy)
-            {
-                if (string.IsNullOrWhiteSpace(policy))
-                {
-                    throw new ArgumentException("Policy string cannot be null or empty.");
-                }
-
-                var parts = policy.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length < 5)
-                {
-                    throw new ArgumentException("Policy must contain at least 5 comma-separated integers.");
-                }
-
-                if (!int.TryParse(parts[0].Trim(), out int length) ||
-                    !int.TryParse(parts[1].Trim(), out int lower) ||
-                    !int.TryParse(parts[2].Trim(), out int upper) ||
-                    !int.TryParse(parts[3].Trim(), out int digits) ||
-                    !int.TryParse(parts[4].Trim(), out int symbols))
-                {
-                    throw new ArgumentException("Policy string contains non-integer values.");
-                }
-
-                Length = length;
-                Lower = lower;
-                Upper = upper;
-                Digits = digits;
-                Symbols = symbols;
-            }
-
-            public bool MeetsPolicy(PasswordStrength desiredPolicy)
-            {
-                var properties = typeof(PasswordStrength)
-                        .GetProperties()
-                        .Where(p => p.PropertyType == typeof(int));
-
-                foreach (var prop in properties)
-                {
-                    int currentValue = (int) (prop.GetValue(this) ?? 0);
-                    int requiredValue = (int) (prop.GetValue(desiredPolicy) ?? 0);
-
-                    if (currentValue < requiredValue)
-                    {
-                        return false;
-                    }
-                }
-
-                return true;
-            }
-
-            public bool ValidateCurrentPassword(string password)
-            {
-                if (string.IsNullOrEmpty(password))
-                {
-                    return false;
-                }
-
-                if (password.Length < Length)
-                {
-                    return false;
-                }
-
-                int lowerCount = password.Count(char.IsLower);
-                int upperCount = password.Count(char.IsUpper);
-                int digitCount = password.Count(char.IsDigit);
-                int symbolCount = password.Count(c => PW_SPECIAL_CHARACTERS.Contains(c));
-                int length = password.Length;
-
-                var currentPolicy = new PasswordStrength($"{length},{lowerCount},{upperCount},{digitCount},{symbolCount}");
-                return currentPolicy.MeetsPolicy(this);
-            }
-
-        }
-
-        public static PasswordStrength passwordStrength(string policy)
-        {
-            var policyList = new List<int>();
-
-            foreach (var item in policy.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                if (int.TryParse(item.Trim(), out int value))
-                {
-                    policyList.Add(value);
-                }
-                else
-                {
-                    throw new ArgumentException($"Invalid policy value: {item}, only comma seperated numbers as a string is supported for policy");
-                }
-            }
-
-            if (policyList.Count < 5)
-            {
-                throw new ArgumentException("Policy must contain at least 5 comma-separated integers.");
-            }
-
-            return new PasswordStrength($"{policyList[0]},{policyList[1]},{policyList[2]},{policyList[3]},{policyList[4]}");
         }
     }
 
@@ -1699,32 +1498,34 @@ namespace Commander
 
     class PasswordReportOptions
     {
-        [Value(0, Required = false, MetaName = "policy", HelpText = "Password complexity policy. Length,Lower,Upper,Digits,Special. Default is 12,2,2,2,0")]
-        public string Policy { get; set; }
+        [Value(0, Required = false, MetaName = "folder", HelpText = "Folder path or UID")]
+        public string Folder { get; set; }
 
         [Option("policy", Required = false, HelpText = "Password complexity policy (filter to failing records only). Length,Lower,Upper,Digits,Special.")]
         public string PolicyFlag { get; set; }
 
-        [Option("length", Required = false, Default = 0, HelpText = "Minimum password length.")]
+        [Option('l', "length", Required = false, Default = 0, HelpText = "Minimum password length.")]
         public int Length { get; set; }
 
-        [Option("upper", Required = false, Default = 0, HelpText = "Minimum uppercase characters.")]
+        [Option('u', "upper", Required = false, Default = 0, HelpText = "Minimum uppercase characters.")]
         public int Upper { get; set; }
 
         [Option("lower", Required = false, Default = 0, HelpText = "Minimum lowercase characters.")]
         public int Lower { get; set; }
 
-        [Option("digits", Required = false, Default = 0, HelpText = "Minimum digits count.")]
+        [Option('d', "digits", Required = false, Default = 0, HelpText = "Minimum digits count.")]
         public int Digits { get; set; }
 
-        [Option("special", Required = false, Default = 0, HelpText = "Minimum special characters.")]
+        [Option('s', "special", Required = false, Default = 0, HelpText = "Minimum special characters.")]
         public int Special { get; set; }
 
-        [Option("verbose", Required = false, Default = false, HelpText = "Display verbose information.")]
+        [Option('v', "verbose", Required = false, Default = false, HelpText = "Display verbose information.")]
         public bool Verbose { get; set; }
 
-        [Option("folder", Required = false, HelpText = "folder path or UID.")]
-        public string Folder { get; set; }
+        [Option("format", Default = "table", HelpText = "Output format: table, csv, json")]
+        public string Format { get; set; }
+        [Option("output", HelpText = "Write the report to a file")]
+        public string Output { get; set; }
     }
 
 }

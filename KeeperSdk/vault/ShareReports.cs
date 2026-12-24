@@ -93,6 +93,9 @@ namespace KeeperSecurity.Vault
             options ??= new ShareReportOptions();
             var emailFilter = new HashSet<string>(options.Emails ?? Array.Empty<string>(),
                 StringComparer.OrdinalIgnoreCase);
+            if ((options.View == ShareReportView.UserRecords || options.View == ShareReportView.UserFolders) &&
+                emailFilter.Count == 0)
+                throw new ArgumentException("At least one email is required for a user view.", nameof(options));
             var matchingRecords = (options.Records ?? Array.Empty<string>()).Select(name => new
             {
                 Name = name,
@@ -288,7 +291,8 @@ namespace KeeperSecurity.Vault
             var records = vault.KeeperRecords.Where(record => record.Shared && allowedVersions.Contains(record.Version) &&
                 (options.AllRecords || record.Owner) &&
                 (folderRecordUids == null || folderRecordUids.Contains(record.Uid)))
-                .ToDictionary(record => record.Uid, StringComparer.Ordinal);
+                .GroupBy(record => record.Uid, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
             if (records.Count == 0) return new SharedRecordsReportResult
             {
                 Rows = Array.Empty<SharedRecordsReportRow>(), Columns = columns, MissingFolders = missingFolders

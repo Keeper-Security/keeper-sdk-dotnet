@@ -180,25 +180,41 @@ namespace KeeperSecurity.Enterprise
                         });
                         continue;
                     }
+                    var userIncrementalErrors = false;
                     if ((request.ShowUpdated || request.Save || request.Debug) && security.SecurityReportIncrementalData.Count > 0)
                     {
-                        var failed = false;
                         var oldValues = new List<Dictionary<string, object>>();
                         var currentValues = new List<Dictionary<string, object>>();
-                        values = ApplyIncrementalUpdates(values, security, rsaKey, ecKey, ref failed,
+                        try
+                        {
+                            values = ApplyIncrementalUpdates(values, security, rsaKey, ecKey, ref userIncrementalErrors,
                             request.Debug ? (oldData, currentData) =>
                             {
                                 oldValues.Add(oldData);
                                 currentValues.Add(currentData);
                             } : null);
+                        }
+                        catch (Exception error)
+                        {
+                            userIncrementalErrors = true;
+                            decryptionErrors.Add(new SecurityAuditDecryptionError
+                            {
+                                Email = user.Email ?? security.EnterpriseUserId.ToString(), Reason = error.Message
+                            });
+                        }
                         if (request.Debug)
                             debugRows.Add(new SecurityAuditDebugRow
                             {
                                 VaultOwner = user.Email, OldIncrementalData = oldValues,
                                 CurrentIncrementalData = currentValues
                             });
-                        if (failed) incrementalErrors = true;
-                        else values["unique_record_passwords"] = values["total_record_passwords"] - security.NumberOfReusedPassword;
+                        if (userIncrementalErrors)
+                        {
+                            incrementalErrors = true;
+                            invalid.Add(security.EnterpriseUserId);
+                            continue;
+                        }
+                        values["unique_record_passwords"] = values["total_record_passwords"] - security.NumberOfReusedPassword;
                     }
                     var total = Get(values, "total_record_passwords");
                     var unique = Get(values, "unique_record_passwords");
@@ -223,7 +239,7 @@ namespace KeeperSecurity.Enterprise
                         AtRisk = Get(values, "at_risk_records"), Passed = Get(values, "passed_records"),
                         Ignored = Get(values, "ignored_records")
                     });
-                    if (request.Save && !incrementalErrors)
+                    if (request.Save && !userIncrementalErrors)
                     {
                         try
                         {
@@ -234,7 +250,14 @@ namespace KeeperSecurity.Enterprise
                                     Encoding.UTF8.GetBytes(FormatReportData(values)), treeKey))
                             });
                         }
-                        catch (Exception) { saveFailures++; }
+                        catch (Exception error)
+                        {
+                            saveFailures++;
+                            decryptionErrors.Add(new SecurityAuditDecryptionError
+                            {
+                                Email = user.Email ?? security.EnterpriseUserId.ToString(), Reason = error.Message
+                            });
+                        }
                     }
                 }
                 if (response.Complete) break;
@@ -260,7 +283,21 @@ namespace KeeperSecurity.Enterprise
                     foreach (var entry in detailResponse.SecurityReportIncrementalData)
                     {
                         if (!userById.TryGetValue(entry.EnterpriseUserId, out var owner) || entry.RecordUid.IsEmpty) continue;
-                        var decrypted = DecryptSecurityData(entry.CurrentSecurityData, entry.CurrentDataEncryptionType, rsaKey, ecKey);
+                        Dictionary<string, object> decrypted;
+                        try
+                        {
+                            decrypted = DecryptSecurityData(entry.CurrentSecurityData, entry.CurrentDataEncryptionType, rsaKey, ecKey);
+                        }
+                        catch (Exception error)
+                        {
+                            decryptionErrors.Add(new SecurityAuditDecryptionError
+                            {
+                                Email = owner.Email, Reason = error.Message
+                            });
+                            invalid.Add(entry.EnterpriseUserId);
+                            updates.RemoveAll(x => x.EnterpriseUserId == entry.EnterpriseUserId);
+                            continue;
+                        }
                         if (decrypted == null || !decrypted.TryGetValue("strength", out var value) ||
                             !int.TryParse(value?.ToString(), out var strength)) continue;
                         details.Add(new SecurityAuditRecordDetailRow
@@ -417,27 +454,31 @@ namespace KeeperSecurity.Enterprise
             {
                 if (keyType == global::Enterprise.EncryptedKeyType.KtEncryptedByPublicKeyEcc)
                 {
-                    if (ecKey == null) return null;
+                    if (ecKey == null) throw new InvalidOperationException("Enterprise EC private key is unavailable.");
                     decryptedBytes = CryptoUtils.DecryptEc(dataBytes, ecKey);
                 }
                 else
                 {
-                    if (rsaKey == null) return null;
+                    if (rsaKey == null) throw new InvalidOperationException("Enterprise RSA private key is unavailable.");
                     decryptedBytes = CryptoUtils.DecryptRsa(dataBytes, rsaKey);
                 }
             }
-            catch
+            catch (Exception error)
             {
-                return null;
+                throw new InvalidOperationException("Security data could not be decrypted.", error);
             }
 
             try
             {
                 return JsonUtils.ParseJson<Dictionary<string, object>>(decryptedBytes);
             }
-            catch
+            catch (Exception error)
             {
-                return null;
+                throw new InvalidOperationException("Decrypted security data is invalid.", error);
+            }
+            finally
+            {
+                Array.Clear(decryptedBytes, 0, decryptedBytes.Length);
             }
         }
 
