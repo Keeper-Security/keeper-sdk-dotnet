@@ -337,30 +337,33 @@ namespace Commander
 
         internal PasswordGenerationOptions GetGeneratedPasswordPolicy(string url = null)
         {
-            var policy = GetGeneratedPasswordPolicyData(url);
-            if (policy != null)
+            return CreatePasswordOptions(GetGeneratedPasswordPolicyData(url));
+        }
+
+        private static PasswordGenerationOptions CreatePasswordOptions(GeneratedPasswordComplexityPolicy policy)
+        {
+            if (policy == null) return null;
+            var options = new PasswordGenerationOptions
             {
-                var lower = PolicyCharacterCount(policy.LowerUse, policy.LowerMin);
-                var upper = PolicyCharacterCount(policy.UpperUse, policy.UpperMin);
-                var digit = PolicyCharacterCount(policy.DigitUse, policy.DigitMin);
-                var special = PolicyCharacterCount(policy.SpecialUse, policy.SpecialMin);
-                var minimumLength = new[] { lower, upper, digit, special }.Where(x => x > 0).Sum();
-                return new PasswordGenerationOptions
-                {
-                    Length = Math.Max(policy.Length.GetValueOrDefault() > 0 ? policy.Length.Value : 20, minimumLength),
-                    Lower = lower,
-                    Upper = upper,
-                    Digit = digit,
-                    Special = special,
-                    SpecialCharacters = string.IsNullOrEmpty(policy.Special) ? CryptoUtils.SpecialCharacters : policy.Special,
-                };
-            }
-            return null;
+                Lower = PolicyCharacterCount(policy.LowerUse, policy.LowerMin),
+                Upper = PolicyCharacterCount(policy.UpperUse, policy.UpperMin),
+                Digit = PolicyCharacterCount(policy.DigitUse, policy.DigitMin),
+                Special = PolicyCharacterCount(policy.SpecialUse, policy.SpecialMin),
+                SpecialCharacters = string.IsNullOrEmpty(policy.Special) ? CryptoUtils.SpecialCharacters : policy.Special,
+            };
+            options.Length = Math.Max(policy.Length.GetValueOrDefault() > 0 ? policy.Length.Value : 20,
+                new[] { options.Lower, options.Upper, options.Digit, options.Special }.Sum());
+            return options;
         }
 
         private static int PolicyCharacterCount(bool? use, int? minimum)
         {
             return use == true ? Math.Max(minimum.GetValueOrDefault(1), 1) : 0;
+        }
+
+        private static int ApplyPolicyMinimum(int requested, bool? use, int? minimum)
+        {
+            return use == true ? Math.Max(requested, PolicyCharacterCount(use, minimum)) : requested;
         }
 
         internal IEnumerable<string> ValidatePasswordPolicy(IEnumerable<string> passwords, GeneratedPasswordComplexityPolicy policy = null)
@@ -402,8 +405,7 @@ namespace Commander
         {
             if (policy == null) return CryptoUtils.GeneratePassword(options);
 
-            if (options == null)
-                throw new InvalidOperationException("Password generation options are missing for the enterprise policy.");
+            options ??= CreatePasswordOptions(policy);
             var generationOptions = new PasswordGenerationOptions
             {
                 Length = options.Length,
@@ -584,7 +586,7 @@ namespace Commander
             {
                 if (parts.Length != 0 && parts.Length != 1 && parts.Length != 2 && parts.Length != 6)
                     throw new ArgumentException("$GEN:rand accepts a length or five rules: Length,Upper,Lower,Digit,Special.");
-                var options = GetGeneratedPasswordPolicy(url);
+                var options = CreatePasswordOptions(policy);
                 if (parts.Length > 1)
                 {
                     if (!int.TryParse(parts[1], out var length) || length <= 0)
@@ -602,14 +604,10 @@ namespace Commander
                         options = new PasswordGenerationOptions
                         {
                             Length = Math.Max(length, options?.Length ?? 0),
-                            Upper = policy?.UpperUse == true
-                                ? Math.Max(rules[0], PolicyCharacterCount(true, policy.UpperMin)) : rules[0],
-                            Lower = policy?.LowerUse == true
-                                ? Math.Max(rules[1], PolicyCharacterCount(true, policy.LowerMin)) : rules[1],
-                            Digit = policy?.DigitUse == true
-                                ? Math.Max(rules[2], PolicyCharacterCount(true, policy.DigitMin)) : rules[2],
-                            Special = policy?.SpecialUse == true
-                                ? Math.Max(rules[3], PolicyCharacterCount(true, policy.SpecialMin)) : rules[3],
+                            Upper = ApplyPolicyMinimum(rules[0], policy?.UpperUse, policy?.UpperMin),
+                            Lower = ApplyPolicyMinimum(rules[1], policy?.LowerUse, policy?.LowerMin),
+                            Digit = ApplyPolicyMinimum(rules[2], policy?.DigitUse, policy?.DigitMin),
+                            Special = ApplyPolicyMinimum(rules[3], policy?.SpecialUse, policy?.SpecialMin),
                             SpecialCharacters = options?.SpecialCharacters,
                         };
                         options.Length = Math.Max(options.Length, new[] { options.Upper, options.Lower, options.Digit, options.Special }
@@ -694,30 +692,29 @@ namespace Commander
 
         private static GeneratedPasswordComplexityPolicy[] ParseGeneratedPasswordPolicies(string enforcement)
         {
-            if (string.IsNullOrWhiteSpace(enforcement))
-                throw new InvalidOperationException("Cannot read generated_password_complexity policy; password generation is blocked.");
+            GeneratedPasswordComplexityPolicy[] policies;
             try
             {
                 var json = Encoding.UTF8.GetBytes(enforcement);
-                var policies = enforcement.TrimStart().StartsWith("[", StringComparison.Ordinal)
+                policies = enforcement.TrimStart().StartsWith("[", StringComparison.Ordinal)
                     ? JsonUtils.ParseJson<GeneratedPasswordComplexityPolicy[]>(json)
                     : new[] { JsonUtils.ParseJson<GeneratedPasswordComplexityPolicy>(json) };
-                if (policies == null || policies.Length == 0 || policies.Any(p => p == null))
-                    throw new SerializationException("Policy is empty or contains a null entry.");
-                if (policies.Any(p => p.Length == null && p.LowerUse == null
-                    && p.UpperUse == null && p.DigitUse == null && p.SpecialUse == null
-                    && p.PassphraseAllow == null && p.PassphraseLength == null && p.PassphraseSeparator == null
-                    && p.PassphraseCapitalize == null && p.PassphraseNumber == null))
-                    throw new SerializationException("Policy has no recognized settings.");
-                if (policies.Any(p => p.Length < 0 || p.LowerMin < 0 || p.UpperMin < 0
-                    || p.DigitMin < 0 || p.SpecialMin < 0 || p.PassphraseLength < 0))
-                    throw new SerializationException("Policy contains a negative length or character minimum.");
-                return policies;
             }
-            catch (Exception ex)
+            catch (SerializationException ex)
             {
                 throw new InvalidOperationException($"Cannot read generated_password_complexity policy; password generation is blocked. {ex.Message}", ex);
             }
+            if (policies == null || policies.Length == 0 || policies.Any(p => p == null))
+                throw new InvalidOperationException("Generated password policy is empty or contains a null entry.");
+            if (policies.Any(p => p.Length == null && p.LowerUse == null
+                && p.UpperUse == null && p.DigitUse == null && p.SpecialUse == null
+                && p.PassphraseAllow == null && p.PassphraseLength == null && p.PassphraseSeparator == null
+                && p.PassphraseCapitalize == null && p.PassphraseNumber == null))
+                throw new InvalidOperationException("Generated password policy has no recognized settings.");
+            if (policies.Any(p => p.Length < 0 || p.LowerMin < 0 || p.UpperMin < 0
+                || p.DigitMin < 0 || p.SpecialMin < 0 || p.PassphraseLength < 0))
+                throw new InvalidOperationException("Generated password policy contains a negative length or character minimum.");
+            return policies;
         }
     }
 
@@ -744,10 +741,10 @@ namespace Commander
         internal static GeneratedPasswordComplexityPolicy MergeRoleDefaults(
             GeneratedPasswordComplexityPolicy first, GeneratedPasswordComplexityPolicy second)
         {
-            var lowerUse = CombineCharacterUse(first.LowerUse, second.LowerUse);
-            var upperUse = CombineCharacterUse(first.UpperUse, second.UpperUse);
-            var digitUse = CombineCharacterUse(first.DigitUse, second.DigitUse);
-            var specialUse = CombineCharacterUse(first.SpecialUse, second.SpecialUse);
+            var lowerUse = PreferTrue(first.LowerUse, second.LowerUse);
+            var upperUse = PreferTrue(first.UpperUse, second.UpperUse);
+            var digitUse = PreferTrue(first.DigitUse, second.DigitUse);
+            var specialUse = PreferTrue(first.SpecialUse, second.SpecialUse);
             var specials = IntersectCharacters(first.Special, second.Special);
             if (specials?.Length == 0)
             {
@@ -771,15 +768,13 @@ namespace Commander
                 PassphraseAllow = first.PassphraseAllow == false || second.PassphraseAllow == false
                     ? false : first.PassphraseAllow ?? second.PassphraseAllow,
                 PassphraseLength = MaxNullable(first.PassphraseLength, second.PassphraseLength),
-                PassphraseCapitalize = first.PassphraseCapitalize == true || second.PassphraseCapitalize == true
-                    ? true : first.PassphraseCapitalize ?? second.PassphraseCapitalize,
-                PassphraseNumber = first.PassphraseNumber == true || second.PassphraseNumber == true
-                    ? true : first.PassphraseNumber ?? second.PassphraseNumber,
+                PassphraseCapitalize = PreferTrue(first.PassphraseCapitalize, second.PassphraseCapitalize),
+                PassphraseNumber = PreferTrue(first.PassphraseNumber, second.PassphraseNumber),
                 PassphraseSeparator = first.PassphraseSeparator ?? second.PassphraseSeparator,
             };
         }
 
-        private static bool? CombineCharacterUse(bool? first, bool? second)
+        private static bool? PreferTrue(bool? first, bool? second)
         {
             return first == true || second == true ? true : first ?? second;
         }

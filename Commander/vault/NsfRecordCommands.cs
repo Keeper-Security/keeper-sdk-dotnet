@@ -228,20 +228,7 @@ namespace Commander
             if ((options.GeneratePassword || options.GeneratePassphrase) && fieldDict == null)
                 fieldDict = new Dictionary<string, object>();
             if (fieldDict != null)
-            {
-                var url = VaultContext.GetPolicyUrl((KeeperNSFRecord)null, fieldDict);
-                if (options.GeneratePassword || options.GeneratePassphrase)
-                {
-                    var policy = context.GetGeneratedPasswordPolicyData(url);
-                    foreach (var key in fieldDict.Keys.Where(VaultContext.IsPasswordFieldName).ToArray()) fieldDict.Remove(key);
-                    fieldDict["password"] = options.GeneratePassphrase
-                        ? context.GeneratePolicyPassphrase(policy, url)
-                        : context.GeneratePolicyPassword(context.GetGeneratedPasswordPolicy(url), policy);
-                }
-                else foreach (var key in fieldDict.Keys.Where(VaultContext.IsPasswordFieldName).ToArray())
-                    if (fieldDict[key] is string value)
-                        fieldDict[key] = context.GenerateFieldPassword(value, url) ?? value;
-            }
+                ResolveNsfPasswordFields(context, fieldDict, null, options.GeneratePassword, options.GeneratePassphrase);
 
             try
             {
@@ -315,18 +302,8 @@ namespace Commander
             if (fieldDict != null)
             {
                 context.Vault.TryGetKeeperNSFRecord(options.RecordUid, out var existingRecord);
-                var url = VaultContext.GetPolicyUrl(existingRecord, fieldDict);
-                if (options.GeneratePassword || options.GeneratePassphrase)
-                {
-                    var policy = context.GetGeneratedPasswordPolicyData(url);
-                    foreach (var key in fieldDict.Keys.Where(VaultContext.IsPasswordFieldName).ToArray()) fieldDict.Remove(key);
-                    fieldDict["password"] = options.GeneratePassphrase
-                        ? context.GeneratePolicyPassphrase(policy, url)
-                        : context.GeneratePolicyPassword(context.GetGeneratedPasswordPolicy(url), policy);
-                }
-                else foreach (var key in fieldDict.Keys.Where(VaultContext.IsPasswordFieldName).ToArray())
-                    if (fieldDict[key] is string value)
-                        fieldDict[key] = context.GenerateFieldPassword(value, url) ?? value;
+                ResolveNsfPasswordFields(context, fieldDict, existingRecord,
+                    options.GeneratePassword, options.GeneratePassphrase);
             }
 
             try
@@ -343,6 +320,25 @@ namespace Commander
             {
                 Console.WriteLine($"Error updating record: {ex.Message}");
             }
+        }
+
+        private static void ResolveNsfPasswordFields(VaultContext context, Dictionary<string, object> fields,
+            KeeperNSFRecord record, bool generatePassword, bool generatePassphrase)
+        {
+            var url = VaultContext.GetPolicyUrl(record, fields);
+            var passwordKeys = fields.Keys.Where(VaultContext.IsPasswordFieldName).ToArray();
+            if (generatePassword || generatePassphrase)
+            {
+                var policy = context.GetGeneratedPasswordPolicyData(url);
+                foreach (var key in passwordKeys) fields.Remove(key);
+                fields["password"] = generatePassphrase
+                    ? context.GeneratePolicyPassphrase(policy, url)
+                    : context.GeneratePolicyPassword(null, policy);
+                return;
+            }
+            foreach (var key in passwordKeys)
+                if (fields[key] is string value)
+                    fields[key] = context.GenerateFieldPassword(value, url) ?? value;
         }
 
         public static async Task NsfShareRecordCommand(this VaultContext context, NsfShareRecordOptions options)
