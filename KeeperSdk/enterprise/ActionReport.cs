@@ -296,7 +296,7 @@ namespace KeeperSecurity.Enterprise
                 {
                     UserId = user.Id,
                     Username = user.Email,
-                    DisplayName = user.DisplayName, JobTitle = user.JobTitle,
+                    DisplayName = user.DisplayName,
                     Status = user.UserStatus,
                     TransferStatus = transferStatus,
                     NodeId = user.ParentNodeId,
@@ -474,7 +474,7 @@ namespace KeeperSecurity.Enterprise
                     }
 
                     result.AffectedCount = successCount;
-                    result.ActionStatus = failCount == 0 ? "success" : (successCount == 0 ? "fail" : "incomplete");
+                    result.ActionStatus = failCount == 0 ? "success" : (successCount == 0 ? "failed" : "partial");
                     result.ServerMessage = failures.Count == 0 ? "" : string.Join("\n\t\t\t", failures);
                     Trace.TraceInformation($"Completed: {successCount} success, {failCount} failed");
                 }

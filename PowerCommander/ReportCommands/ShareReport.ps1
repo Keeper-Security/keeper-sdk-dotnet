@@ -18,6 +18,8 @@ function Script:Write-ShareReportOutput {
         [string[]] $EmptyColumns
     )
 
+    $Output = Resolve-KeeperReportOutputPath -Output $Output -Format $Format
+
     if (-not $Rows -or $Rows.Count -eq 0) {
         if ($EmptyColumns -and $EmptyColumns.Count -gt 0) {
             switch ($Format) {
@@ -88,18 +90,20 @@ function Get-KeeperShareReport {
     Param (
         [ValidateSet('table', 'json', 'csv')][string] $Format = 'table',
         [string] $Output,
-        [string[]] $Record,
-        [string[]] $Email,
-        [switch] $Owner,
+        [Alias('r')][string[]] $Record,
+        [Alias('e')][string[]] $Email,
+        [Alias('o')][switch] $Owner,
         [switch] $ShareDate,
-        [switch] $SharedFolders,
-        [switch] $Folders,
-        [switch] $ShowTeamUsers
+        [Alias('sf')][switch] $SharedFolders,
+        [Alias('f')][switch] $Folders,
+        [Alias('tu')][switch] $ShowTeamUsers,
+        [Parameter(ValueFromRemainingArguments=$true)][string[]] $Container
     )
     [KeeperSecurity.Vault.VaultOnline]$vault = getVault
     $options = [KeeperSecurity.Vault.ShareReportOptions]::new()
     $options.Records = $Record
     $options.Emails = $Email
+    $options.Containers = $Container
     $options.ShowTeamUsers = $ShowTeamUsers.IsPresent
     $options.Detailed = $PSBoundParameters.ContainsKey('Verbose')
     $options.IncludeShareDate = $ShareDate.IsPresent
@@ -121,6 +125,7 @@ function Get-KeeperShareReport {
         ).GetAwaiter().GetResult()
     } catch { Write-Error $_.Exception.Message; return }
     foreach ($missing in $report.MissingRecords) { Write-Warning "Record $missing not found." }
+    foreach ($missing in $report.MissingContainers) { Write-Warning "Container $missing not found." }
     foreach ($warning in $report.Warnings) { Write-Warning $warning }
     $columnMap = [ordered]@{
         shared_to = 'Shared To'; records = 'Records'; shared_folders = 'Shared Folders'
@@ -188,3 +193,4 @@ function Get-KeeperSharedRecordsReport {
 }
 
 New-Alias -Name ksrr -Value Get-KeeperSharedRecordsReport
+New-Alias -Name srr -Value Get-KeeperSharedRecordsReport

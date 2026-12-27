@@ -83,6 +83,8 @@ function Script:Write-RiskManagementOutput {
         [string] $Title
     )
 
+    $Output = Resolve-KeeperReportOutputPath -Output $Output -Format $Format
+
     if ($null -eq $Rows -or $Rows.Count -eq 0) {
         if ($Title) {
             Write-Host ""
@@ -135,26 +137,6 @@ $Script:ArrowUp        = [char]0x2191  # ↑
 $Script:ArrowDown      = [char]0x2193  # ↓
 $Script:ArrowUpRight   = [char]0x2197  # ↗
 $Script:ArrowDownRight = [char]0x2198  # ↘
-
-$Script:ValidBenchmarkNames = @(
-    'SB_DEPLOY_ACROSS_ENTIRE_ORGANIZATION',
-    'SB_PREVENT_INSTALLATION_OF_UNTRUSTED_EXTENSIONS',
-    'SB_ENABLE_ACCOUNT_TRANSFER_POLICY',
-    'SB_REDUCE_ADMINISTRATOR_PRIVILEGE',
-    'SB_ENSURE_OUTSIDE_SSO_ADMINISTRATOR_EXISTS',
-    'SB_LOCK_DOWN_SSO_PROVIDER',
-    'SB_CREATE_AT_LEAST_TWO_KEEPER_ADMINISTRATORS',
-    'SB_ENSURE_TWO_FACTOR_AUTHENTICATION_ADMIN_USERS',
-    'SB_ENFORCE_STRONG_MASTER_PASSWORD',
-    'SB_ENSURE_TWO_FACTOR_AUTHENTICATION_FOR_END_USERS',
-    'SB_CONFIGURE_IP_ALLOWLISTING',
-    'SB_CREATE_ALERTS',
-    'SB_DISABLE_BROWSER_PASSWORD_MANAGERS',
-    'SB_DISABLE_ACCOUNT_RECOVERY',
-    'SB_ENFORCE_LEAST_PRIVILEGE_POLICY'
-)
-
-$Script:ValidBenchmarkStatuses = @('RESOLVED', 'IGNORED', 'UNRESOLVED')
 
 function Script:Get-TrendIndicator {
     param(
@@ -232,14 +214,20 @@ function Get-KeeperRiskManagementReport {
     param(
         [Parameter(Position = 0)]
         [ValidateSet('enterprise-stat', 'enterprise-stat-details', 'security-alerts-summary',
-                     'security-alerts-detail', 'security-benchmarks-get', 'security-benchmarks-set')]
+                     'security-alerts-detail', 'security-benchmarks-get', 'security-benchmarks-set',
+                     'user', 'alert')]
         [string] $Action = 'enterprise-stat',
 
         [Parameter()]
+        [Alias('Aet')]
         [string] $AuditEventType,
 
         [Parameter()]
+        [Alias('Fields')]
         [string[]] $BenchmarkFields,
+
+        [Parameter()]
+        [switch] $Description,
 
         [Parameter()]
         [ValidateSet('table', 'json', 'csv')]
@@ -252,6 +240,8 @@ function Get-KeeperRiskManagementReport {
         [switch] $SyntaxHelp
     )
 
+    if ($Action -eq 'user') { $Action = 'enterprise-stat-details' }
+    if ($Action -eq 'alert') { $Action = 'security-alerts-summary' }
     if ($SyntaxHelp) {
         Write-RiskManagementSyntaxHelp
         return
@@ -328,6 +318,7 @@ function Get-KeeperRiskManagementReport {
                     LastEvents       = $r.PreviousCount
                     UniqueUsers      = $r.CurrentUserCount
                     LastUsers        = $r.PreviousUserCount
+                    EventTitle       = $r.EventTitle
                 }
 
                 if ($Format -ne 'json') {
@@ -346,31 +337,9 @@ function Get-KeeperRiskManagementReport {
                 Write-Error "The -AuditEventType parameter is required for security-alerts-detail." -ErrorAction Stop
             }
 
-            $eventTypeId = 0
-            if ([int]::TryParse($AuditEventType, [ref]$eventTypeId)) {
-                if ($eventTypeId -le 0) {
-                    Write-Error "Audit event type ID must be a positive integer. Got: $eventTypeId" -ErrorAction Stop
-                }
-                Write-Verbose "Using numeric event type ID: $eventTypeId"
-            }
-            else {
-                Write-Verbose "Resolving event type name '$AuditEventType'..."
-                $dimensions = [KeeperSecurity.Enterprise.RiskManagementExtensions]::GetAuditEventDimensions(
-                    $auth
-                ).GetAwaiter().GetResult()
-
-                $found = $false
-                foreach ($entry in $dimensions.GetEnumerator()) {
-                    if ($entry.Value -eq $AuditEventType) {
-                        $eventTypeId = $entry.Key
-                        $found = $true
-                        break
-                    }
-                }
-                if (-not $found) {
-                    Write-Error "Unknown audit event type: '$AuditEventType'. Use security-alerts-summary to find valid event names or numeric IDs." -ErrorAction Stop
-                }
-            }
+            $eventTypeId = [KeeperSecurity.Enterprise.RiskManagementExtensions]::ResolveRiskManagementAuditEventType(
+                $auth, $AuditEventType
+            ).GetAwaiter().GetResult()
 
             Write-Verbose "Calling rmd/get_security_alerts_detail for event type $eventTypeId..."
             $results = [KeeperSecurity.Enterprise.RiskManagementExtensions]::GetRiskManagementSecurityAlertsDetail(
@@ -404,12 +373,17 @@ function Get-KeeperRiskManagementReport {
                 if ($r.LastUpdatedMs -gt 0) {
                     $lastUpdated = [DateTimeOffset]::FromUnixTimeMilliseconds($r.LastUpdatedMs).LocalDateTime.ToString('yyyy-MM-dd HH:mm:ss')
                 }
-                [PSCustomObject]@{
+                $row = [PSCustomObject]@{
                     Id          = $r.BenchmarkName
                     Status      = $r.Status
                     LastUpdated = $lastUpdated
                     AutoResolve = $r.AutoResolve
+                    Title       = $r.Title
                 }
+                if ($Description) {
+                    $row | Add-Member -NotePropertyName Description -NotePropertyValue $r.Description
+                }
+                $row
             }
 
             Write-RiskManagementOutput -Rows @($rows) -Format $Format -Output $Output -Title 'Security Benchmarks'
@@ -420,30 +394,9 @@ function Get-KeeperRiskManagementReport {
                 Write-Error "The -BenchmarkFields parameter is required for security-benchmarks-set. Use 'NAME:STATUS' format." -ErrorAction Stop
             }
 
-            $updates = [System.Collections.Generic.Dictionary[string, string]]::new()
-            foreach ($field in $BenchmarkFields) {
-                $parts = $field.Split(':', 2)
-                if ($parts.Count -ne 2) {
-                    Write-Warning "Skipping invalid field '$field'. Expected format: NAME:STATUS"
-                    continue
-                }
-                $name   = $parts[0].Trim().ToUpper()
-                $status = $parts[1].Trim().ToUpper()
-
-                if ($name -notin $Script:ValidBenchmarkNames) {
-                    Write-Error "Invalid benchmark name: '$name'. Valid names: $($Script:ValidBenchmarkNames -join ', ')" -ErrorAction Stop
-                }
-                if ($status -notin $Script:ValidBenchmarkStatuses) {
-                    Write-Error "Invalid benchmark status: '$status'. Valid statuses: $($Script:ValidBenchmarkStatuses -join ', ')" -ErrorAction Stop
-                }
-
-                $updates[$name] = $status
-            }
-
-            if ($updates.Count -eq 0) {
-                Write-Warning "No valid benchmark fields to set."
-                return
-            }
+            $updates = [KeeperSecurity.Enterprise.RiskManagementExtensions]::ParseRiskManagementBenchmarkFields(
+                [string[]]$BenchmarkFields
+            )
 
             Write-Verbose "Calling rmd/set_security_benchmarks..."
             try {
@@ -461,3 +414,4 @@ function Get-KeeperRiskManagementReport {
 }
 
 Set-Alias -Name risk-report -Value Get-KeeperRiskManagementReport
+Set-Alias -Name rmd -Value Get-KeeperRiskManagementReport

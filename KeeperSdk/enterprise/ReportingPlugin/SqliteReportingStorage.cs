@@ -387,42 +387,21 @@ namespace KeeperSecurity.Enterprise.ReportingPlugin
 
         public void ClearComplianceData()
         {
-            try
-            {
-                _sqlStorage.ClearNonAgingData();
-                Trace.TraceInformation("Cleared compliance data from SQLite");
-            }
-            catch (Exception ex)
-            {
-                Trace.TraceError($"Error clearing compliance data: {ex.Message}");
-            }
+            _sqlStorage.ClearNonAgingData();
+            Trace.TraceInformation("Cleared compliance data from SQLite");
         }
 
         public void ClearAgingData()
         {
-            try
-            {
-                _sqlStorage.ClearAgingData();
-                Trace.TraceInformation("Cleared aging data from SQLite");
-            }
-            catch (Exception ex)
-            {
-                Trace.TraceError($"Error clearing aging data: {ex.Message}");
-            }
+            _sqlStorage.ClearAgingData();
+            Trace.TraceInformation("Cleared aging data from SQLite");
         }
 
         public void ClearAll()
         {
-            try
-            {
-                ClearComplianceData();
-                ClearAgingData();
-                Trace.TraceInformation("Cleared all data from SQLite");
-            }
-            catch (Exception ex)
-            {
-                Trace.TraceError($"Error clearing all data: {ex.Message}");
-            }
+            ClearComplianceData();
+            ClearAgingData();
+            Trace.TraceInformation("Cleared all data from SQLite");
         }
     }
 }

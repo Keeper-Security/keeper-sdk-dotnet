@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.Serialization;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Authentication;
 using Enterprise;
@@ -12,10 +14,20 @@ using KeeperSecurity.Utils;
 
 namespace KeeperSecurity.Enterprise
 {
+    public static class BreachWatchReportLicenseExtensions
+    {
+        public static bool IsBreachWatchReportEnabled(this IAuthentication auth)
+        {
+            var license = auth?.AuthContext?.License;
+            return license?.BreachWatchEnabled == true && !license.BreachWatchFeatureDisable;
+        }
+    }
+
     /// <summary>Options for enterprise security and BreachWatch reports.</summary>
     public sealed class SecurityAuditReportRequest
     {
         public IReadOnlyCollection<long> NodeIds { get; set; }
+        public IReadOnlyCollection<string> Nodes { get; set; }
         public bool ShowUpdated { get; set; }
         public bool Save { get; set; }
         public bool AttemptFix { get; set; }
@@ -136,6 +148,36 @@ namespace KeeperSecurity.Enterprise
                 throw new ArgumentException("Score type must be default or strong_passwords.", nameof(request));
             var treeKey = enterprise.TreeKey;
             if (treeKey == null || treeKey.Length == 0) throw new EnterpriseException("Enterprise tree key is not available.");
+            var selectedNodeIds = request.NodeIds == null ? null : new HashSet<long>(request.NodeIds);
+            if (request.Nodes != null && request.Nodes.Count > 0)
+            {
+                selectedNodeIds ??= new HashSet<long>();
+                var children = data.Nodes.GroupBy(x => x.ParentNodeId)
+                    .ToDictionary(x => x.Key, x => x.Select(node => node.Id).ToArray());
+                foreach (var name in request.Nodes.Where(x => !string.IsNullOrWhiteSpace(x)))
+                {
+                    var matches = long.TryParse(name.Trim(), out var nodeId)
+                        ? data.Nodes.Where(x => x.Id == nodeId).ToArray()
+                        : data.Nodes.Where(x => string.Equals(x.DisplayName, name.Trim(),
+                            StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if (matches.Length != 1)
+                        throw new ArgumentException(matches.Length == 0
+                            ? $"Node '{name}' was not found." : $"Node '{name}' is ambiguous; use its ID.",
+                            nameof(request));
+                    var root = matches[0];
+                    var pending = new Queue<long>();
+                    var visited = new HashSet<long>();
+                    pending.Enqueue(root.Id);
+                    while (pending.Count > 0)
+                    {
+                        var id = pending.Dequeue();
+                        if (!visited.Add(id)) continue;
+                        selectedNodeIds.Add(id);
+                        if (children.TryGetValue(id, out var descendants))
+                            foreach (var childId in descendants) pending.Enqueue(childId);
+                    }
+                }
+            }
             RsaPrivateKey rsaKey = null;
             EcPrivateKey ecKey = null;
             if (enterprise.RsaPrivateKey?.Length > 0) rsaKey = CryptoUtils.LoadRsaPrivateKey(enterprise.RsaPrivateKey);
@@ -161,7 +203,7 @@ namespace KeeperSecurity.Enterprise
                 foreach (var security in response.SecurityReport)
                 {
                     if (!data.TryGetUserById(security.EnterpriseUserId, out var user)) continue;
-                    if (request.NodeIds != null && !request.NodeIds.Contains(user.ParentNodeId)) continue;
+                    if (selectedNodeIds != null && !selectedNodeIds.Contains(user.ParentNodeId)) continue;
                     Dictionary<string, int> values;
                     try
                     {
@@ -170,13 +212,14 @@ namespace KeeperSecurity.Enterprise
                                 security.NumberOfReusedPassword)
                             : SecurityScoreKeys.Concat(BreachWatchScoreKeys).ToDictionary(x => x, _ => 0);
                     }
-                    catch (Exception error)
+                    catch (Exception error) when (error is CryptographicException || error is JsonException ||
+                        error is ArgumentException || error is InvalidOperationException)
                     {
                         invalid.Add(security.EnterpriseUserId);
                         decryptionErrors.Add(new SecurityAuditDecryptionError
                         {
                             Email = user.Email ?? security.EnterpriseUserId.ToString(),
-                            Reason = error.Message
+                            Reason = "Security report data could not be decrypted."
                         });
                         continue;
                     }
@@ -194,12 +237,14 @@ namespace KeeperSecurity.Enterprise
                                 currentValues.Add(currentData);
                             } : null);
                         }
-                        catch (Exception error)
+                        catch (Exception error) when (error is CryptographicException || error is JsonException ||
+                            error is ArgumentException || error is InvalidOperationException)
                         {
                             userIncrementalErrors = true;
                             decryptionErrors.Add(new SecurityAuditDecryptionError
                             {
-                                Email = user.Email ?? security.EnterpriseUserId.ToString(), Reason = error.Message
+                                Email = user.Email ?? security.EnterpriseUserId.ToString(),
+                                Reason = "Incremental security data could not be applied."
                             });
                         }
                         if (request.Debug)
@@ -250,12 +295,14 @@ namespace KeeperSecurity.Enterprise
                                     Encoding.UTF8.GetBytes(FormatReportData(values)), treeKey))
                             });
                         }
-                        catch (Exception error)
+                        catch (Exception error) when (error is CryptographicException || error is JsonException ||
+                            error is ArgumentException || error is InvalidOperationException)
                         {
                             saveFailures++;
                             decryptionErrors.Add(new SecurityAuditDecryptionError
                             {
-                                Email = user.Email ?? security.EnterpriseUserId.ToString(), Reason = error.Message
+                                Email = user.Email ?? security.EnterpriseUserId.ToString(),
+                                Reason = "Security report data could not be encrypted."
                             });
                         }
                     }
@@ -288,11 +335,12 @@ namespace KeeperSecurity.Enterprise
                         {
                             decrypted = DecryptSecurityData(entry.CurrentSecurityData, entry.CurrentDataEncryptionType, rsaKey, ecKey);
                         }
-                        catch (Exception error)
+                        catch (Exception error) when (error is CryptographicException || error is JsonException ||
+                            error is ArgumentException || error is InvalidOperationException)
                         {
                             decryptionErrors.Add(new SecurityAuditDecryptionError
                             {
-                                Email = owner.Email, Reason = error.Message
+                                Email = owner.Email, Reason = "Record security data could not be decrypted."
                             });
                             invalid.Add(entry.EnterpriseUserId);
                             updates.RemoveAll(x => x.EnterpriseUserId == entry.EnterpriseUserId);
@@ -350,6 +398,33 @@ namespace KeeperSecurity.Enterprise
                 command.EnterpriseUserId.AddRange(ids.Skip(offset).Take(999));
                 await enterprise.Auth.ExecuteAuthRest("enterprise/clear_security_data", command);
             }
+        }
+
+        /// <summary>Request a security data sync for named enterprise vault owners.</summary>
+        public static async Task<int> RunSecurityAuditSyncAsync(this EnterpriseLoader enterprise,
+            EnterpriseData data, IReadOnlyCollection<string> emails, ClearSecurityDataType clearType)
+        {
+            if (enterprise == null) throw new ArgumentNullException(nameof(enterprise));
+            if (data == null) throw new ArgumentNullException(nameof(data));
+            if (emails == null || emails.Count == 0)
+                throw new ArgumentException("At least one vault owner email is required.", nameof(emails));
+            var all = emails.Any(x => string.Equals(x, "@all", StringComparison.OrdinalIgnoreCase));
+            if (all && emails.Count != 1)
+                throw new ArgumentException("@all cannot be combined with email addresses.", nameof(emails));
+            if (all)
+            {
+                await enterprise.ClearSecurityDataAsync(Array.Empty<long>(), clearType, allUsers: true);
+                return data.Users.Count();
+            }
+            var ids = new HashSet<long>();
+            foreach (var email in emails)
+            {
+                if (string.IsNullOrWhiteSpace(email) || !data.TryGetUserByEmail(email, out var user))
+                    throw new ArgumentException($"Enterprise user '{email}' was not found.", nameof(emails));
+                ids.Add(user.Id);
+            }
+            await enterprise.ClearSecurityDataAsync(ids, clearType);
+            return ids.Count;
         }
 
         private static Dictionary<string, int> FlattenReportData(string json, int numReusedPws)
@@ -463,18 +538,20 @@ namespace KeeperSecurity.Enterprise
                     decryptedBytes = CryptoUtils.DecryptRsa(dataBytes, rsaKey);
                 }
             }
-            catch (Exception error)
+            catch (Exception error) when (error is CryptographicException || error is ArgumentException ||
+                error is InvalidOperationException)
             {
-                throw new InvalidOperationException("Security data could not be decrypted.", error);
+                throw new InvalidOperationException("Security data could not be decrypted.");
             }
 
             try
             {
                 return JsonUtils.ParseJson<Dictionary<string, object>>(decryptedBytes);
             }
-            catch (Exception error)
+            catch (Exception error) when (error is JsonException || error is ArgumentException ||
+                error is InvalidOperationException)
             {
-                throw new InvalidOperationException("Decrypted security data is invalid.", error);
+                throw new InvalidOperationException("Decrypted security data is invalid.");
             }
             finally
             {
@@ -564,5 +641,64 @@ namespace KeeperSecurity.Enterprise
         private static double GetStrongByTotal(int total, int strong) => total == 0 ? 0 : (double)strong / total;
         private static double GetSecurityScore(int total, int strong, int unique, bool twoFactorOn) =>
             (GetStrongByTotal(total, strong) + (total == 0 ? 0 : (double)unique / total) + 1 + (twoFactorOn ? 1 : 0)) / 4;
+    }
+}
+
+namespace KeeperSecurity.Enterprise
+{
+    /// <summary>Selection for an enterprise BreachWatch report.</summary>
+    public sealed class BreachWatchReportOptions
+    {
+        public IReadOnlyCollection<long> NodeIds { get; set; }
+        public bool ShowUpdated { get; set; }
+        public bool Save { get; set; }
+        public bool AttemptFix { get; set; }
+    }
+
+    /// <summary>One enterprise user's BreachWatch totals.</summary>
+    public sealed class BreachWatchReportRow
+    {
+        public string Email { get; set; }
+        public string Name { get; set; }
+        public string SyncPending { get; set; }
+        public int AtRisk { get; set; }
+        public int Passed { get; set; }
+        public int Ignored { get; set; }
+    }
+
+    /// <summary>Read-only BreachWatch report data and any security data sync outcome.</summary>
+    public sealed class BreachWatchReportResult
+    {
+        public IReadOnlyList<BreachWatchReportRow> Rows { get; internal set; }
+        public SecurityAuditReportResult SecurityData { get; internal set; }
+    }
+
+    public static class BreachWatchReportExtensions
+    {
+        /// <summary>Get BreachWatch totals using the same enterprise security data as the security audit report.</summary>
+        public static async Task<BreachWatchReportResult> GenerateBreachWatchReportAsync(
+            this EnterpriseLoader enterprise, EnterpriseData data, BreachWatchReportOptions options = null)
+        {
+            if (enterprise == null) throw new ArgumentNullException(nameof(enterprise));
+            if (data == null) throw new ArgumentNullException(nameof(data));
+            options ??= new BreachWatchReportOptions();
+            var report = await enterprise.GetSecurityAuditReportAsync(data, new SecurityAuditReportRequest
+            {
+                NodeIds = options.NodeIds,
+                ShowUpdated = options.ShowUpdated || options.Save,
+                Save = options.Save,
+                AttemptFix = options.AttemptFix
+            }).ConfigureAwait(false);
+            if (options.Save) await enterprise.SyncSecurityDataAsync(report).ConfigureAwait(false);
+            return new BreachWatchReportResult
+            {
+                Rows = report.Rows.Select(row => new BreachWatchReportRow
+                {
+                    Email = row.Email, Name = row.Name, SyncPending = row.SyncPending,
+                    AtRisk = row.AtRisk, Passed = row.Passed, Ignored = row.Ignored
+                }).ToArray(),
+                SecurityData = report
+            };
+        }
     }
 }

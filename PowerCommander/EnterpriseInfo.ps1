@@ -784,9 +784,9 @@ function Get-KeeperUserReport {
     [CmdletBinding()]
     Param (
         [Parameter()][ValidateSet('table', 'json', 'csv')][string] $Format = 'table',
-        [Parameter()][string] $Output,
+        [Parameter()][Alias('o')][string] $Output,
         [Parameter()][ValidateRange(1, [int]::MaxValue)][int] $Days = 365,
-        [Parameter()][switch] $LastLogin
+        [Parameter()][Alias('l')][switch] $LastLogin
     )
 
     [Enterprise]$enterprise = getEnterprise
@@ -817,20 +817,9 @@ function Get-KeeperUserReport {
         }
         [PSCustomObject]$row
     })
-    if ($Output) {
-        switch ($Format) {
-            'json' { Set-Content -Path $Output -Value ($result | ConvertTo-Json -Depth 5) -Encoding utf8 }
-            'csv'  { $result | Export-Csv -Path $Output -NoTypeInformation -Encoding utf8 }
-            default { $result | Format-Table -AutoSize | Out-String -Width 4096 | Set-Content -Path $Output -Encoding utf8 }
-        }
-        Write-Host "Output written to $Output"
-    } else {
-        switch ($Format) {
-            'json' { $result | ConvertTo-Json -Depth 5 }
-            'csv'  { $result | ConvertTo-Csv -NoTypeInformation }
-            default { $result | Format-Table -AutoSize | Out-String -Width 4096 }
-        }
-    }
+    $columns = if ($LastLogin) { @('Email','Name','Status','TransferStatus','LastLogin') }
+        else { @('Email','Name','Status','TransferStatus','LastLogin','Node','Roles','Teams') }
+    Write-KeeperReportOutput -Rows $result -Format $Format -Output $Output -TableColumns $columns
 }
 
 New-Alias -Name user-report -Value Get-KeeperUserReport -ErrorAction SilentlyContinue

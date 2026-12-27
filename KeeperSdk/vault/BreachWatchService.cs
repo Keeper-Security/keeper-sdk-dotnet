@@ -61,24 +61,17 @@ namespace KeeperSecurity.Vault
                 if (!IsValidBreachWatchRecord(record) ||
                     !currentPasswords.TryGetValue(record.RecordUid, out var password) ||
                     !keys.TryGetValue(record.RecordUid, out var storageKey)) continue;
-                try
+                var key = _decryptRecordKey(storageKey);
+                if (key == null) continue;
+                var data = DecryptBreachWatchData(record.Data, key);
+                foreach (var entry in data.Passwords)
                 {
-                    var key = _decryptRecordKey(storageKey);
-                    if (key == null) continue;
-                    var data = DecryptBreachWatchData(record.Data, key);
-                    foreach (var entry in data.Passwords)
-                    {
-                        if (string.IsNullOrEmpty(entry.Value)) continue;
-                        counts[entry.Value] = counts.TryGetValue(entry.Value, out var count) ? count + 1 : 1;
-                    }
-                    var match = data.Passwords.FirstOrDefault(x => x.Value == password);
-                    if (match != null)
-                        statuses[record.RecordUid] = match.Status.ToString().ToLowerInvariant();
+                    if (string.IsNullOrEmpty(entry.Value)) continue;
+                    counts[entry.Value] = counts.TryGetValue(entry.Value, out var count) ? count + 1 : 1;
                 }
-                catch (Exception error)
-                {
-                    Trace.TraceError($"Decrypt BreachWatch data error for record {record.RecordUid}: {error.Message}");
-                }
+                var match = data.Passwords.FirstOrDefault(x => x.Value == password);
+                if (match != null)
+                    statuses[record.RecordUid] = match.Status.ToString().ToLowerInvariant();
             }
             foreach (var pair in statuses)
             {

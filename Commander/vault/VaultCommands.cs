@@ -227,10 +227,11 @@ namespace Commander
             cli.Aliases.Add("nsf-record-history", "record-history");
 
             cli.Commands.Add("shared-records-report",
-                new ParseableCommand<SharedRecordsReportCommandOptions>
+                new AliasedParseableCommand<SharedRecordsReportCommandOptions>
                 {
                     Order = 16,
                     Description = "Report shared records in the vault",
+                    OptionAliases = new Dictionary<string, string> { ["-tu"] = "--show-team-users" },
                     Action = options => SharedRecordsReportCommand.ExecuteAsync(context, options)
                 });
             cli.Aliases["srr"] = "shared-records-report";
@@ -528,6 +529,7 @@ namespace Commander
                     Description = "BreachWatch commands",
                     Action = context.BreachWatchCommand
                 });
+            context.AppendVaultReportCommands(cli);
             cli.Aliases.Add("list", "search");
             cli.Aliases.Add("d", "sync-down");
             cli.Aliases.Add("add", "add-record");
@@ -1152,7 +1154,9 @@ namespace Commander
 
             var report = await context.Vault.GeneratePasswordReportAsync(new PasswordReportRequest
             {
-                Policy = policy, FolderUid = options.Folder, Verbose = options.Verbose
+                Policy = policy, FolderUid = options.Folder, Verbose = options.Verbose,
+                FailingOnly = !string.IsNullOrWhiteSpace(options.PolicyFlag) || options.Length > 0 ||
+                    options.Lower > 0 || options.Upper > 0 || options.Digits > 0 || options.Special > 0
             });
             var fields = new List<string> { "record_uid", "title", "description", "length", "lower",
                 "upper", "digits", "special" };

@@ -1,16 +1,6 @@
 #requires -Version 5.1
 
-$script:AuditAlertSettingsCache = $null
 $script:AuditAlertEventTypes = $null
-$script:AuditAlertLastUser = $null
-$script:AuditAlertLastEnterpriseHint = $null
-
-function Clear-KeeperAuditAlertCache {
-    $script:AuditAlertSettingsCache = $null
-    $script:AuditAlertEventTypes = $null
-    $script:AuditAlertLastUser = $null
-    $script:AuditAlertLastEnterpriseHint = $null
-}
 
 function Stop-KeeperAuditAlert {
     <#
@@ -28,42 +18,14 @@ function Get-KeeperAuditAlertSettingsInternal {
         [Parameter()][KeeperSecurity.Enterprise.EnterpriseData] $EnterpriseData,
         [switch] $Reload
     )
-
-    $user = $Auth.Username
-    $entHint = if ($EnterpriseData) { $EnterpriseData.EnterpriseLicense.EnterpriseLicenseId.ToString() } else { '' }
-
-    if ($null -eq $script:AuditAlertEventTypes) {
-        try {
-            $dimensions = [KeeperSecurity.Enterprise.AuditReportQueryExtensions]::GetAuditReportDimensionsAsync(
-                $Auth, @('audit_event_type')
-            ).GetAwaiter().GetResult()
-        } catch {
-            Write-Error "Failed to load audit event types (get_audit_event_dimensions): $($_.Exception.Message)" -ErrorAction Stop
-        }
-        $map = @{}
-        if ($dimensions -and $dimensions.AuditEventTypes) {
-            foreach ($et in $dimensions.AuditEventTypes) {
-                if ($et.Name) { $map[$et.Name.ToLowerInvariant()] = $et.Id }
-            }
-        }
-        $script:AuditAlertEventTypes = $map
+    $dimensions = [KeeperSecurity.Enterprise.AuditReportQueryExtensions]::GetAuditReportDimensionsAsync(
+        $Auth, @('audit_event_type')).GetAwaiter().GetResult()
+    $eventMap = @{}
+    foreach ($eventType in @($dimensions.AuditEventTypes)) {
+        if ($eventType.Name) { $eventMap[$eventType.Name.ToLowerInvariant()] = $eventType.Id }
     }
-
-    $needReload = $Reload.IsPresent -or ($null -eq $script:AuditAlertSettingsCache) -or ($user -ne $script:AuditAlertLastUser) -or ($entHint -ne $script:AuditAlertLastEnterpriseHint)
-    if (-not $needReload) {
-        return $script:AuditAlertSettingsCache
-    }
-
-    try {
-        $rs = [KeeperSecurity.Enterprise.AuditAlertExtensions]::GetAuditAlertSettingsAsync($Auth).GetAwaiter().GetResult()
-    } catch {
-        Write-Error "Failed to load enterprise alert settings (get_enterprise_setting): $($_.Exception.Message)" -ErrorAction Stop
-    }
-
-    $script:AuditAlertSettingsCache = $rs
-    $script:AuditAlertLastUser = $user
-    $script:AuditAlertLastEnterpriseHint = $entHint
-    return $rs
+    $script:AuditAlertEventTypes = $eventMap
+    return [KeeperSecurity.Enterprise.AuditAlertExtensions]::GetAuditAlertSettingsAsync($Auth).GetAwaiter().GetResult()
 }
 
 function Get-KeeperAuditAlertContext {
@@ -94,335 +56,50 @@ function Get-KeeperAuditAlertUserEmailForId {
     return "$UserId"
 }
 
-function Set-KeeperAuditFilterIdSelectedEntries {
-    param(
-        [Parameter(Mandatory)][KeeperSecurity.Enterprise.AuditAlertFilterDetail] $Detail,
-        [Parameter(Mandatory)][ValidateSet('RecordUids', 'SharedFolderUids')][string] $Property,
-        [Parameter()][string[]] $Chunks
-    )
-    if (-not $Chunks -or $Chunks.Count -eq 0) { return }
-    $set = New-Object 'System.Collections.Generic.HashSet[string]'
-    foreach ($chunk in $Chunks) {
-        foreach ($r in $chunk.Split(',')) {
-            $x = $r.Trim()
-            if ($x) { [void]$set.Add($x) }
-        }
-    }
-    if ($set.Count -eq 0) {
-        if ($Property -eq 'RecordUids') { $Detail.RecordUids = $null } else { $Detail.SharedFolderUids = $null }
-        return
-    }
-    $arr = @($set | ForEach-Object {
-        $e = New-Object KeeperSecurity.Enterprise.IdSelectedEntry
-        $e.Id = $_
-        $e.Selected = $true
-        $e
-    })
-    if ($Property -eq 'RecordUids') { $Detail.RecordUids = $arr } else { $Detail.SharedFolderUids = $arr }
-}
-
-function ConvertFrom-KeeperAuditAlertFrequencyText {
-    param([string] $Text)
-    if ([string]::IsNullOrWhiteSpace($Text)) {
-        return (New-Object KeeperSecurity.Enterprise.AlertFrequency -Property @{ period = 'event' })
-    }
-    $num = 0
-    $occ = $Text
-    $idx = $Text.IndexOf(':')
-    if ($idx -ge 0) {
-        $left = $Text.Substring(0, $idx).Trim()
-        $occ = $Text.Substring($idx + 1).Trim().ToLowerInvariant()
-        if ($left) { [int]::TryParse($left, [ref]$num) | Out-Null }
-    } else {
-        $occ = $Text.Trim().ToLowerInvariant()
-    }
-
-    switch -Regex ($occ) {
-        '^e(vent)?$' { $occ = 'event' }
-        '^m(inute|inutes)?$' { $occ = 'minutes' }
-        '^h(our)?$' { $occ = 'hour' }
-        '^d(ay)?$' { $occ = 'day' }
-        default { Stop-KeeperAuditAlert "Invalid alert frequency `"$occ`". Use event, day, hour, minute, or N:period." }
-    }
-
-    if ($num -le 0) {
-        if ($occ -eq 'event') { $num = 0 } else { $num = 1 }
-    }
-
-    $f = New-Object KeeperSecurity.Enterprise.AlertFrequency
-    $f.Period = $occ
-    if ($num -gt 0) { $f.Count = $num }
-    return $f
-}
-
 function ConvertTo-KeeperAuditAlertFrequencyDisplay {
     param($Freq)
-    if (-not $Freq) { return $null }
-    $period = $Freq.Period
-    $count = $Freq.Count
-    if ($period -eq 'event') {
-        if ($count -and $count -gt 0) { return "$count of Occurrences Triggered" }
-        return 'Every Occurrence'
-    }
-    if ($period -in 'day', 'hour', 'minutes' -and $count -and $count -gt 0) {
-        $p = if ($period -eq 'minutes') { 'Minute' } else { (Get-Culture).TextInfo.ToTitleCase($period) }
-        return "$count $p(s) from First Occurrence"
-    }
-    return 'Not supported'
+    return [KeeperSecurity.Enterprise.AuditAlertExtensions]::FormatAuditAlertFrequency($Freq)
 }
 
 function Resolve-KeeperAuditAlertConfiguration {
-    param(
-        [Parameter(Mandatory)] $Settings,
-        [Parameter(Mandatory)][string] $Target
-    )
-    if ($null -eq $Settings) {
-        Stop-KeeperAuditAlert "Enterprise alert settings are not available. Ensure you are an enterprise admin and the server request succeeded."
-    }
-    if ([string]::IsNullOrWhiteSpace($Target)) { Stop-KeeperAuditAlert "Alert name or ID cannot be empty." }
-    $filters = $Settings.AuditAlertFilter
-    if (-not $filters -or $filters.Length -eq 0) {
-        Stop-KeeperAuditAlert "No audit alerts are configured, or alert `"$Target`" was not found. Run Get-KeeperAuditAlert -Action list to see IDs and names."
-    }
-
-    $asNum = 0
-    if ([int]::TryParse($Target, [ref]$asNum) -and $asNum -gt 0) {
-        foreach ($a in $filters) {
-            if ($a.Id -eq $asNum) { return $a }
-        }
-    }
-
-    $matches = [System.Collections.Generic.List[KeeperSecurity.Enterprise.AuditAlertFilterEntry]]::new()
-    $want = $Target.ToLowerInvariant()
-    foreach ($a in $filters) {
-        $n = $a.Name
-        if ($n -and $n.ToLowerInvariant() -eq $want) { $matches.Add($a) }
-    }
-    if ($matches.Count -eq 0) {
-        Write-Warning "No audit alert matches `"$Target`". Run Get-KeeperAuditAlert -Action list and use a real alert name or numeric ID for -Target."
-        return $null
-    }
-    if ($matches.Count -gt 1) {
-        Write-Warning "There are $($matches.Count) alerts named `"$Target`". Use the alert ID."
-        return $null
-    }
-    return $matches[0]
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)][string] $Target)
+    return [KeeperSecurity.Enterprise.AuditAlertExtensions]::ResolveAuditAlert(
+        $Settings.AuditAlertFilter, $Target)
 }
 
 function Write-AuditAlertTable {
     param($Objects, [string] $Format, [string] $OutputPath)
-    $eff = $Format
-    if ($eff -eq 'pdf') {
+    if ($Format -eq 'pdf') {
         Write-Warning 'PDF format is not supported; using table.'
-        $eff = 'table'
+        $Format = 'table'
     }
-    switch ($eff) {
-        'json' {
-            $j = $Objects | ConvertTo-Json -Depth 8
-            if ($OutputPath) { Set-Content -Path $OutputPath -Value $j -Encoding utf8 } else { $j }
-        }
-        'csv' {
-            $c = $Objects | ConvertTo-Csv -NoTypeInformation
-            if ($OutputPath) { Set-Content -Path $OutputPath -Value $c -Encoding utf8 } else { $c }
-        }
-        default {
-            if ($OutputPath) {
-                $tableOut = ($Objects | Format-Table -AutoSize -Wrap | Out-String -Width 8192).Trim()
-                Set-Content -Path $OutputPath -Value $tableOut -Encoding utf8
-            } else {
-                $Objects | Format-Table -AutoSize -Wrap
-            }
-        }
-    }
+    Write-KeeperReportOutput -Rows @($Objects) -Format $Format -Output $OutputPath -JsonDepth 8
 }
 
-function Find-AuditAlertRecipient {
-    param(
-        [Parameter(Mandatory)][KeeperSecurity.Enterprise.AuditAlertFilterEntry] $Alert,
-        [Parameter(Mandatory)][string] $NameOrId
-    )
-    $recs = $Alert.Recipients
-    if (-not $recs) { Stop-KeeperAuditAlert "Recipient `"$NameOrId`" not found on this alert." }
-    $rid = 0
-    if ([int]::TryParse($NameOrId, [ref]$rid) -and $rid -gt 0) {
-        foreach ($r in $recs) { if ($r.Id -eq $rid) { return $r } }
-    }
-    $want = $NameOrId.ToLowerInvariant()
-    $hits = [System.Collections.Generic.List[KeeperSecurity.Enterprise.AlertRecipient]]::new()
-    foreach ($r in $recs) {
-        $n = $r.Name
-        if ($n -and $n.ToLowerInvariant() -eq $want) { $hits.Add($r) }
-    }
-    if ($hits.Count -eq 0) { Stop-KeeperAuditAlert "Recipient `"$NameOrId`" not found on this alert." }
-    if ($hits.Count -gt 1) {
-        Stop-KeeperAuditAlert "There are $($hits.Count) recipients named `"$NameOrId`". Use recipient ID."
-    }
-    return $hits[0]
+function New-AuditAlertDefinitionOptions {
+    param([Parameter(Mandatory)][hashtable] $CallerParams)
+    $options = [KeeperSecurity.Enterprise.AuditAlertDefinitionOptions]::new()
+    if ($CallerParams.ContainsKey('Name')) { $options.Name = $CallerParams['Name'] }
+    if ($CallerParams.ContainsKey('Frequency')) { $options.Frequency = $CallerParams['Frequency'] }
+    if ($CallerParams.ContainsKey('AuditEvent')) { $options.AuditEvents = [string[]]$CallerParams['AuditEvent'] }
+    if ($CallerParams.ContainsKey('User')) { $options.Users = [string[]]$CallerParams['User'] }
+    if ($CallerParams.ContainsKey('RecordUid')) { $options.RecordUids = [string[]]$CallerParams['RecordUid'] }
+    if ($CallerParams.ContainsKey('SharedFolderUid')) { $options.SharedFolderUids = [string[]]$CallerParams['SharedFolderUid'] }
+    if ($CallerParams.ContainsKey('Active')) { $options.Active = $CallerParams['Active'] -eq 'on' }
+    return $options
 }
 
-function Apply-AuditAlertOptions {
-    param(
-        [Parameter(Mandatory)][KeeperSecurity.Enterprise.AuditAlertFilterEntry] $Alert,
-        [Parameter(Mandatory)][KeeperSecurity.Enterprise.EnterpriseData] $EnterpriseData,
-        [Parameter(Mandatory)][hashtable] $CallerParams
-    )
-    $eventMap = $script:AuditAlertEventTypes
-
-    $Name = $CallerParams['Name']
-    if ($Name) { $Alert.Name = $Name }
-
-    if ($CallerParams.ContainsKey('Frequency') -and $CallerParams['Frequency']) {
-        $Alert.Frequency = ConvertFrom-KeeperAuditAlertFrequencyText $CallerParams['Frequency']
-    }
-
-    if (-not $Alert.Filter) {
-        $Alert.Filter = New-Object KeeperSecurity.Enterprise.AuditAlertFilterDetail
-    }
-    $f = $Alert.Filter
-
-    $AuditEvent = $CallerParams['AuditEvent']
-    if ($AuditEvent -and $AuditEvent.Count -gt 0) {
-        if (-not $eventMap -or 0 -eq $eventMap.Count) {
-            Stop-KeeperAuditAlert "Audit event types are not loaded. Cannot validate -AuditEvent. Try again or sync enterprise data."
-        }
-        $ids = New-Object 'System.Collections.Generic.HashSet[int]'
-        foreach ($chunk in $AuditEvent) {
-            foreach ($evName in $chunk.Split(',')) {
-                $en = $evName.Trim().ToLowerInvariant()
-                if ([string]::IsNullOrEmpty($en)) { continue }
-                if (-not $eventMap.ContainsKey($en)) { Stop-KeeperAuditAlert "Event name `"$en`" is invalid." }
-                [void]$ids.Add($eventMap[$en])
-            }
-        }
-        if ($ids.Count -gt 0) {
-            $arr = [int[]]@($ids | Sort-Object)
-            $f.Events = $arr
-        } else {
-            $f.Events = $null
-        }
-    }
-
-    $User = $CallerParams['User']
-    if ($User -and $User.Count -gt 0) {
-        $emailLookup = @{}
-        foreach ($eu in $EnterpriseData.Users) {
-            if ($eu.Email) { $emailLookup[$eu.Email.ToLowerInvariant()] = $eu }
-        }
-        $userIds = New-Object 'System.Collections.Generic.HashSet[long]'
-        foreach ($chunk in $User) {
-            foreach ($un in $chunk.Split(',')) {
-                $u = $un.Trim().ToLowerInvariant()
-                if ([string]::IsNullOrEmpty($u)) { continue }
-                $eu = $emailLookup[$u]
-                if (-not $eu) { Stop-KeeperAuditAlert "Username `"$u`" is unknown." }
-                [void]$userIds.Add([long]$eu.Id)
-            }
-        }
-        if ($userIds.Count -gt 0) {
-            $f.UserIds = [long[]]@($userIds)
-        } else {
-            $f.UserIds = $null
-        }
-    }
-
-    $RecordUid = $CallerParams['RecordUid']
-    if ($RecordUid -and $RecordUid.Count -gt 0) {
-        $vault = getVault
-        foreach ($chunk in $RecordUid) {
-            foreach ($r in $chunk.Split(',')) {
-                $uid = $r.Trim()
-                if ([string]::IsNullOrEmpty($uid)) { continue }
-                [KeeperSecurity.Vault.KeeperRecord] $rec = $null
-                if (-not $vault.TryGetRecord($uid, [ref]$rec)) {
-                    Stop-KeeperAuditAlert "Record UID `"$uid`" was not found in the vault."
-                }
-            }
-        }
-        Set-KeeperAuditFilterIdSelectedEntries -Detail $f -Property RecordUids -Chunks $RecordUid
-    }
-
-    $SharedFolderUid = $CallerParams['SharedFolderUid']
-    if ($SharedFolderUid -and $SharedFolderUid.Count -gt 0) {
-        $vault = getVault
-        foreach ($chunk in $SharedFolderUid) {
-            foreach ($s in $chunk.Split(',')) {
-                $uid = $s.Trim()
-                if ([string]::IsNullOrEmpty($uid)) { continue }
-                [KeeperSecurity.Vault.SharedFolder] $sf = $null
-                if (-not $vault.TryGetSharedFolder($uid, [ref]$sf)) {
-                    Stop-KeeperAuditAlert "Shared folder UID `"$uid`" was not found in the vault."
-                }
-            }
-        }
-        Set-KeeperAuditFilterIdSelectedEntries -Detail $f -Property SharedFolderUids -Chunks $SharedFolderUid
-    }
-}
-
-function Apply-AuditAlertRecipientOptions {
-    param(
-        [Parameter(Mandatory)][KeeperSecurity.Enterprise.AlertRecipient] $R,
-        [Parameter(Mandatory)][hashtable] $CallerParams
-    )
-    if ($CallerParams.ContainsKey('RecipientName') -and $CallerParams['RecipientName']) { $R.Name = $CallerParams['RecipientName'] }
-    if ($CallerParams.ContainsKey('Email')) { $R.Email = $CallerParams['Email'] }
-    if ($CallerParams.ContainsKey('Phone')) {
-        $ph = $CallerParams['Phone']
-        if ($ph) {
-            if ($ph.StartsWith('+')) {
-                $rest = $ph.Substring(1).Trim()
-                $pc = ''
-                $i = 0
-                while ($i -lt $rest.Length -and [char]::IsDigit($rest[$i])) {
-                    $pc += $rest[$i]
-                    $i++
-                }
-                $phoneCountry = if ($pc) { [int]$pc } else { 1 }
-                $R.PhoneCountry = $phoneCountry
-                $R.Phone = $rest.Substring($i).Trim()
-            } else {
-                $R.PhoneCountry = 1
-                $R.Phone = $ph.Trim()
-            }
-        } else {
-            $R.Phone = $null
-            $R.PhoneCountry = $null
-        }
-    }
-    if ($CallerParams.ContainsKey('Webhook')) {
-        $Webhook = $CallerParams['Webhook']
-        if ([string]::IsNullOrEmpty($Webhook)) {
-            $R.Webhook = $null
-        } else {
-            if (-not $R.Webhook) {
-                $R.Webhook = New-Object KeeperSecurity.Enterprise.AlertWebhookInfo
-                $R.Webhook.Url = $Webhook
-                $R.Webhook.Token = [KeeperSecurity.Utils.CryptoUtils]::GenerateUid()
-                $R.Webhook.AllowUnverifiedCertificate = $false
-            } else {
-                $R.Webhook.Url = $Webhook
-            }
-        }
-    }
-    if ($CallerParams.ContainsKey('HttpBody') -and $R.Webhook) {
-        $hb = $CallerParams['HttpBody']
-        if ($hb -and $hb.StartsWith('@')) {
-            $path = $hb.Substring(1)
-            $path = [Environment]::ExpandEnvironmentVariables($path)
-            if (-not (Test-Path -LiteralPath $path)) { Stop-KeeperAuditAlert "File `"$path`" not found." }
-            $R.Webhook.Template = [System.IO.File]::ReadAllText($path)
-        } elseif ($hb) {
-            $R.Webhook.Template = $hb
-        } else {
-            $R.Webhook.Template = $null
-        }
-    }
-    if ($CallerParams.ContainsKey('CertErrors') -and $R.Webhook) {
-        $R.Webhook.AllowUnverifiedCertificate = ($CallerParams['CertErrors'] -eq 'ignore')
-    }
-    $gt = $CallerParams['GenerateToken']
-    if ($gt -is [switch] -and $gt.IsPresent -and $R.Webhook) {
-        $R.Webhook.Token = [KeeperSecurity.Utils.CryptoUtils]::GenerateUid()
-    }
+function New-AuditAlertRecipientOptions {
+    param([Parameter(Mandatory)][hashtable] $CallerParams)
+    $options = [KeeperSecurity.Enterprise.AuditAlertRecipientOptions]::new()
+    if ($CallerParams.ContainsKey('RecipientName')) { $options.Name = $CallerParams['RecipientName'] }
+    if ($CallerParams.ContainsKey('Email')) { $options.Email = $CallerParams['Email'] }
+    if ($CallerParams.ContainsKey('Phone')) { $options.Phone = $CallerParams['Phone'] }
+    if ($CallerParams.ContainsKey('Webhook')) { $options.Webhook = $CallerParams['Webhook'] }
+    if ($CallerParams.ContainsKey('HttpBody')) { $options.HttpBody = $CallerParams['HttpBody'] }
+    if ($CallerParams.ContainsKey('CertErrors')) { $options.CertErrors = $CallerParams['CertErrors'] }
+    if ($CallerParams.ContainsKey('GenerateToken')) { $options.GenerateToken = [bool]$CallerParams['GenerateToken'] }
+    return $options
 }
 
 function Invoke-AuditAlertList {
@@ -467,10 +144,10 @@ function Invoke-AuditAlertList {
 
         $freq = ConvertTo-KeeperAuditAlertFrequencyDisplay $alert.Frequency
         if ($lastSent) {
-            try {
-                $dto = [DateTimeOffset]::Parse($lastSent, $null, [System.Globalization.DateTimeStyles]::AssumeUniversal)
+            $dto = [DateTimeOffset]::MinValue
+            if ([DateTimeOffset]::TryParse($lastSent, $null, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$dto)) {
                 $lastSent = $dto.LocalDateTime.ToString('g')
-            } catch { }
+            }
         }
 
         $rows.Add([PSCustomObject]@{
@@ -562,10 +239,10 @@ function Invoke-AuditAlertView {
     $lines.Add([PSCustomObject]@{ Name = 'Status'; Value = $(if ($ctx -and $ctx.Disabled) { 'Disabled' } else { 'Enabled' }) })
     $ls = if ($ctx) { $ctx.LastSent } else { $null }
     if ($ls) {
-        try {
-            $dto = [DateTimeOffset]::Parse($ls, $null, [System.Globalization.DateTimeStyles]::AssumeUniversal)
+        $dto = [DateTimeOffset]::MinValue
+        if ([DateTimeOffset]::TryParse($ls, $null, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$dto)) {
             $ls = $dto.LocalDateTime.ToString('o')
-        } catch { }
+        }
     }
     $lines.Add([PSCustomObject]@{ Name = 'Frequency'; Value = (ConvertTo-KeeperAuditAlertFrequencyDisplay $alert.Frequency) })
     $lines.Add([PSCustomObject]@{ Name = 'Occurrences'; Value = $(if ($ctx) { $ctx.Counter } else { $null }) })
@@ -652,138 +329,49 @@ function Invoke-AuditAlertHistory {
 
 function Invoke-AuditAlertDelete {
     param(
-        [KeeperSecurity.Authentication.IAuthentication] $Auth,
-        $Settings,
-        [string] $Target,
-        [switch] $All,
-        [int] $From,
-        [int] $To,
-        [switch] $Force,
-        [hashtable] $CallerParams,
-        [string] $Format,
-        [string] $Output
+        [KeeperSecurity.Authentication.IAuthentication] $Auth, $Settings, [string] $Target,
+        [switch] $All, [int] $From, [int] $To, [switch] $Force,
+        [hashtable] $CallerParams, [string] $Format, [string] $Output
     )
-    if (-not $Settings -or -not $Settings.AuditAlertFilter -or $Settings.AuditAlertFilter.Length -eq 0) {
-        Write-Host 'No alerts found.'
-        return
-    }
-    $toDelete = @()
-    if ($CallerParams.ContainsKey('From') -and $CallerParams.ContainsKey('To')) {
-        if ($From -le 0 -or $To -le 0) { Stop-KeeperAuditAlert 'Alert IDs must be positive integers.' }
-        if ($From -ge $To) { Stop-KeeperAuditAlert "--From ($From) must be less than --To ($To)." }
-        foreach ($a in $Settings.AuditAlertFilter) {
-            if ($a.Id -ge $From -and $a.Id -le $To) { $toDelete += $a }
-        }
-        if ($toDelete.Count -eq 0) { Stop-KeeperAuditAlert "No alerts found in range $From-$To" }
-    }
-    elseif ($All.IsPresent) {
-        $toDelete = @($Settings.AuditAlertFilter)
-    }
-    elseif ($Target) {
-        $toDelete = @(Resolve-KeeperAuditAlertConfiguration -Settings $Settings -Target $Target)
-    } else {
-        Stop-KeeperAuditAlert 'delete requires -Target, -All, or both -From and -To.'
-    }
-
+    $fromId = if ($CallerParams.ContainsKey('From')) { [Nullable[int]]$From } else { $null }
+    $toId = if ($CallerParams.ContainsKey('To')) { [Nullable[int]]$To } else { $null }
+    $selected = [KeeperSecurity.Enterprise.AuditAlertExtensions]::SelectAuditAlerts(
+        $Settings.AuditAlertFilter, $Target, $All.IsPresent, $fromId, $toId)
+    if ($selected.Count -eq 0) { Write-Host 'No alerts found.'; return }
     if (-not $Force.IsPresent) {
-        Write-Host ""
-        Write-Host "The following $($toDelete.Count) alert(s) will be deleted:"
-        Write-Host ("-" * 60)
-        foreach ($a in $toDelete) { Write-Host "  ID: $($a.Id) | Name: $($a.Name)" }
-        Write-Host ("-" * 60)
-        $resp = Read-Host "Are you sure you want to delete $($toDelete.Count) alert(s)? (y/n)"
-        if ($resp -notin 'y', 'yes') { Write-Host 'Deletion cancelled.'; return }
+        Write-Host "The following $($selected.Count) alert(s) will be deleted:"
+        foreach ($alert in $selected) { Write-Host "  ID: $($alert.Id) | Name: $($alert.Name)" }
+        $answer = Read-Host "Are you sure you want to delete $($selected.Count) alert(s)? (y/n)"
+        if ($answer -notin 'y', 'yes') { Write-Host 'Deletion cancelled.'; return }
     }
-
-    $deleted = 0
-    foreach ($a in $toDelete) {
-        try {
-            [KeeperSecurity.Enterprise.AuditAlertExtensions]::DeleteAuditAlertAsync($Auth, [int]$a.Id).GetAwaiter().GetResult()
-            $deleted++
-        } catch {
-            Write-Warning "Failed to delete alert $($a.Name) (ID $($a.Id)): $($_.Exception.Message)"
-        }
-    }
-    Clear-KeeperAuditAlertCache
-    if ($deleted -gt 0) { Get-KeeperAuditAlert -Action list -Reload -Format $Format -Output $Output }
-    else { Write-Warning 'No alerts were deleted.' }
+    [KeeperSecurity.Enterprise.AuditAlertExtensions]::DeleteAuditAlertsAsync($Auth, $selected).GetAwaiter().GetResult() | Out-Null
+    Get-KeeperAuditAlert -Action list -Reload -Format $Format -Output $Output
 }
 
 function Invoke-AuditAlertAdd {
     param(
         [KeeperSecurity.Authentication.IAuthentication] $Auth,
         [KeeperSecurity.Enterprise.EnterpriseData] $EnterpriseData,
-        [hashtable] $CallerParams,
-        [string] $Format,
-        [string] $Output
+        [hashtable] $CallerParams, [string] $Format, [string] $Output
     )
-    $Name = $CallerParams['Name']
-    $Active = $CallerParams['Active']
-
-    if ([string]::IsNullOrWhiteSpace($Name)) { Stop-KeeperAuditAlert 'add requires -Name.' }
-    $settings = Get-KeeperAuditAlertSettingsInternal -Auth $Auth -EnterpriseData $EnterpriseData -Reload
-    $existing = $settings.AuditAlertFilter
-    foreach ($x in $existing) {
-        if ($x.Name -and $x.Name.ToLowerInvariant() -eq $Name.ToLowerInvariant()) {
-            Stop-KeeperAuditAlert "Alert name `"$Name`" is not unique."
-        }
-    }
-    $maxId = 0
-    foreach ($x in $existing) { if ($x.Id -gt $maxId) { $maxId = $x.Id } }
-    $newId = $maxId + 1
-    $alert = New-Object KeeperSecurity.Enterprise.AuditAlertFilterEntry
-    $alert.Id = $newId
-    $alert.AlertUid = Get-Random -Minimum 1 -Maximum ([int]::MaxValue)
-    $alert.Name = $Name
-    $alert.Frequency = New-Object KeeperSecurity.Enterprise.AlertFrequency
-    $alert.Frequency.Period = 'event'
-    $alert.Filter = New-Object KeeperSecurity.Enterprise.AuditAlertFilterDetail
-
-    Apply-AuditAlertOptions -Alert $alert -EnterpriseData $EnterpriseData -CallerParams $CallerParams
-
-    [KeeperSecurity.Enterprise.AuditAlertExtensions]::SaveAuditAlertAsync($Auth, $alert).GetAwaiter().GetResult()
-
-    if ($Active -eq 'off') {
-        $ctx = New-Object KeeperSecurity.Enterprise.AuditAlertContextPatch
-        $ctx.Id = $newId
-        $ctx.Disabled = $true
-        [KeeperSecurity.Enterprise.AuditAlertExtensions]::UpdateAuditAlertContextAsync($Auth, $ctx).GetAwaiter().GetResult()
-    }
-    Clear-KeeperAuditAlertCache
-    Get-KeeperAuditAlert -Action view -Target "$newId" -Format $Format -Output $Output
+    $options = New-AuditAlertDefinitionOptions -CallerParams $CallerParams
+    $vault = if ($options.RecordUids -or $options.SharedFolderUids) { getVault } else { $null }
+    $alert = [KeeperSecurity.Enterprise.AuditAlertExtensions]::CreateAuditAlertAsync(
+        $Auth, $EnterpriseData, $options, $vault).GetAwaiter().GetResult()
+    Get-KeeperAuditAlert -Action view -Target "$($alert.Id)" -Format $Format -Output $Output
 }
 
 function Invoke-AuditAlertEdit {
     param(
-        [KeeperSecurity.Authentication.IAuthentication] $Auth,
-        $Settings,
-        [KeeperSecurity.Enterprise.EnterpriseData] $EnterpriseData,
-        [string] $Target,
-        [hashtable] $CallerParams,
-        [string] $Format,
-        [string] $Output
+        [KeeperSecurity.Authentication.IAuthentication] $Auth, $Settings,
+        [KeeperSecurity.Enterprise.EnterpriseData] $EnterpriseData, [string] $Target,
+        [hashtable] $CallerParams, [string] $Format, [string] $Output
     )
-    $Active = $CallerParams['Active']
-
-    if ([string]::IsNullOrWhiteSpace($Target)) { Stop-KeeperAuditAlert 'edit requires -Target.' }
-    $alert = Resolve-KeeperAuditAlertConfiguration -Settings $Settings -Target $Target
-    Apply-AuditAlertOptions -Alert $alert -EnterpriseData $EnterpriseData -CallerParams $CallerParams
-
-    [KeeperSecurity.Enterprise.AuditAlertExtensions]::SaveAuditAlertAsync($Auth, $alert).GetAwaiter().GetResult()
-
-    if ($Active) {
-        $ctx = Get-KeeperAuditAlertContext -Settings $Settings -AlertId $alert.Id
-        $curOff = $ctx -and $ctx.Disabled
-        $wantOff = ($Active -eq 'off')
-        if ($curOff -ne $wantOff) {
-            $patch = New-Object KeeperSecurity.Enterprise.AuditAlertContextPatch
-            $patch.Id = $alert.Id
-            $patch.Disabled = $wantOff
-            [KeeperSecurity.Enterprise.AuditAlertExtensions]::UpdateAuditAlertContextAsync($Auth, $patch).GetAwaiter().GetResult()
-        }
-    }
-    Clear-KeeperAuditAlertCache
-    Get-KeeperAuditAlert -Action view -Target $Target -Format $Format -Output $Output
+    $options = New-AuditAlertDefinitionOptions -CallerParams $CallerParams
+    $vault = if ($options.RecordUids -or $options.SharedFolderUids) { getVault } else { $null }
+    $alert = [KeeperSecurity.Enterprise.AuditAlertExtensions]::EditAuditAlertAsync(
+        $Auth, $EnterpriseData, $Target, $options, $vault).GetAwaiter().GetResult()
+    Get-KeeperAuditAlert -Action view -Target "$($alert.Id)" -Format $Format -Output $Output
 }
 
 function Invoke-AuditAlertResetCounts {
@@ -795,121 +383,36 @@ function Invoke-AuditAlertResetCounts {
     if ([string]::IsNullOrWhiteSpace($Target)) { Stop-KeeperAuditAlert 'reset-counts requires -Target.' }
     $alert = Resolve-KeeperAuditAlertConfiguration -Settings $Settings -Target $Target
     [KeeperSecurity.Enterprise.AuditAlertExtensions]::ResetAuditAlertCountsAsync($Auth, [int]$alert.Id).GetAwaiter().GetResult()
-    Clear-KeeperAuditAlertCache
     Write-Host 'Alert counts reset to zero.'
 }
 
 function Invoke-AuditAlertEnableDisable {
     param(
-        [KeeperSecurity.Authentication.IAuthentication] $Auth,
-        $Settings,
-        [string] $Target,
-        [switch] $All,
-        [bool] $Disabled,
-        [string] $ActionLabel,
-        [string] $Format,
-        [string] $Output
+        [KeeperSecurity.Authentication.IAuthentication] $Auth, $Settings,
+        [string] $Target, [switch] $All, [bool] $Disabled,
+        [string] $ActionLabel, [string] $Format, [string] $Output
     )
-    if ($All.IsPresent -and $Target) { Stop-KeeperAuditAlert "Cannot use -All together with -Target." }
-    if ($All.IsPresent) {
-        $alerts = @($Settings.AuditAlertFilter | Where-Object { $_.Id })
-        if ($alerts.Count -eq 0) {
-            Write-Host "No valid alerts found to $ActionLabel."
-            return
-        }
-        $successCount = 0
-        foreach ($a in $alerts) {
-            try {
-                [KeeperSecurity.Enterprise.AuditAlertExtensions]::SetAuditAlertEnabledAsync(
-                    $Auth, [int]$a.Id, -not $Disabled
-                ).GetAwaiter().GetResult()
-                $successCount++
-            } catch {
-                Write-Warning "Failed to $ActionLabel alert $($a.Id) `"$($a.Name)`": $($_.Exception.Message)"
-            }
-        }
-        Clear-KeeperAuditAlertCache
-        $past = if ($Disabled) { 'Disabled' } else { 'Enabled' }
-        Write-Host "$past $successCount of $($alerts.Count) alert(s)."
-        Get-KeeperAuditAlert -Action list -Reload -Format $Format -Output $Output
-        return
-    }
-    if ([string]::IsNullOrWhiteSpace($Target)) { Stop-KeeperAuditAlert "$ActionLabel requires -Target or -All." }
-    $alert = Resolve-KeeperAuditAlertConfiguration -Settings $Settings -Target $Target
-    [KeeperSecurity.Enterprise.AuditAlertExtensions]::SetAuditAlertEnabledAsync(
-        $Auth, [int]$alert.Id, -not $Disabled
-    ).GetAwaiter().GetResult()
-    Clear-KeeperAuditAlertCache
-    if ($Disabled) {
-        Write-Host "Alert `"$($alert.Name)`" has been disabled."
-    } else {
-        Write-Host "Alert `"$($alert.Name)`" has been enabled."
-    }
-    Get-KeeperAuditAlert -Action view -Target $Target -Format $Format -Output $Output
+    $selected = [KeeperSecurity.Enterprise.AuditAlertExtensions]::SelectAuditAlerts(
+        $Settings.AuditAlertFilter, $Target, $All.IsPresent)
+    $count = [KeeperSecurity.Enterprise.AuditAlertExtensions]::SetAuditAlertsEnabledAsync(
+        $Auth, $selected, -not $Disabled).GetAwaiter().GetResult()
+    Write-Host "$ActionLabel $count alert(s)."
+    if ($All.IsPresent) { Get-KeeperAuditAlert -Action list -Reload -Format $Format -Output $Output }
+    else { Get-KeeperAuditAlert -Action view -Target $Target -Format $Format -Output $Output }
 }
 
 function Invoke-AuditAlertRecipient {
     param(
-        [KeeperSecurity.Authentication.IAuthentication] $Auth,
-        $Settings,
-        [KeeperSecurity.Enterprise.EnterpriseData] $EnterpriseData,
-        [string] $Target,
-        [string] $RecipientAction,
-        [string] $Recipient,
-        [hashtable] $CallerParams,
-        [string] $Format,
-        [string] $Output
+        [KeeperSecurity.Authentication.IAuthentication] $Auth, $Settings,
+        [KeeperSecurity.Enterprise.EnterpriseData] $EnterpriseData, [string] $Target,
+        [string] $RecipientAction, [string] $Recipient, [hashtable] $CallerParams,
+        [string] $Format, [string] $Output
     )
-    if ([string]::IsNullOrWhiteSpace($Target)) { Stop-KeeperAuditAlert 'recipient requires -Target alert.' }
-    if ([string]::IsNullOrWhiteSpace($RecipientAction)) { Stop-KeeperAuditAlert 'recipient requires -RecipientAction (enable|disable|delete|add|edit).' }
-    $alert = Resolve-KeeperAuditAlertConfiguration -Settings $Settings -Target $Target
-
-    switch ($RecipientAction) {
-        'enable' {
-            if ([string]::IsNullOrWhiteSpace($Recipient)) { Stop-KeeperAuditAlert 'recipient enable requires -Recipient.' }
-            if ($Recipient -eq '*') { $alert.SendToOriginator = $true }
-            else {
-                $r = Find-AuditAlertRecipient -Alert $alert -NameOrId $Recipient
-                $r.Disabled = $false
-            }
-        }
-        'disable' {
-            if ([string]::IsNullOrWhiteSpace($Recipient)) { Stop-KeeperAuditAlert 'recipient disable requires -Recipient.' }
-            if ($Recipient -eq '*') { $alert.SendToOriginator = $false }
-            else {
-                $r = Find-AuditAlertRecipient -Alert $alert -NameOrId $Recipient
-                $r.Disabled = $true
-            }
-        }
-        'delete' {
-            if ([string]::IsNullOrWhiteSpace($Recipient)) { Stop-KeeperAuditAlert 'recipient delete requires -Recipient.' }
-            $r = Find-AuditAlertRecipient -Alert $alert -NameOrId $Recipient
-            $list = [System.Collections.Generic.List[KeeperSecurity.Enterprise.AlertRecipient]]::new()
-            foreach ($x in $alert.Recipients) { if ($x.Id -ne $r.Id) { $list.Add($x) } }
-            $alert.Recipients = $list.ToArray()
-        }
-        'edit' {
-            if ([string]::IsNullOrWhiteSpace($Recipient)) { Stop-KeeperAuditAlert 'recipient edit requires -Recipient.' }
-            $r = Find-AuditAlertRecipient -Alert $alert -NameOrId $Recipient
-            Apply-AuditAlertRecipientOptions -R $r -CallerParams $CallerParams
-        }
-        'add' {
-            if (-not $alert.Recipients) { $alert.Recipients = @() }
-            $ids = @($alert.Recipients | ForEach-Object { $_.Id })
-            $newId = 0
-            for ($i = 1; $i -le 1000; $i++) {
-                if ($ids -notcontains $i) { $newId = $i; break }
-            }
-            if ($newId -eq 0) { Stop-KeeperAuditAlert 'Could not allocate recipient id.' }
-            $r = New-Object KeeperSecurity.Enterprise.AlertRecipient
-            $r.Id = $newId
-            $alert.Recipients = @($alert.Recipients) + @($r)
-            Apply-AuditAlertRecipientOptions -R $r -CallerParams $CallerParams
-        }
-    }
-
-    [KeeperSecurity.Enterprise.AuditAlertExtensions]::SaveAuditAlertAsync($Auth, $alert).GetAwaiter().GetResult()
-    Clear-KeeperAuditAlertCache
+    $alert = [KeeperSecurity.Enterprise.AuditAlertExtensions]::ResolveAuditAlert(
+        $Settings.AuditAlertFilter, $Target)
+    $options = New-AuditAlertRecipientOptions -CallerParams $CallerParams
+    [KeeperSecurity.Enterprise.AuditAlertExtensions]::ApplyAuditAlertRecipientActionAsync(
+        $Auth, $alert, $RecipientAction, $Recipient, $options).GetAwaiter().GetResult()
     Get-KeeperAuditAlert -Action view -Target $Target -Format $Format -Output $Output
 }
 
@@ -937,7 +440,7 @@ function Get-KeeperAuditAlert {
     [CmdletBinding(DefaultParameterSetName = 'list')]
     param(
         [Parameter(Position = 0)]
-        [ValidateSet('list', 'view', 'history', 'delete', 'add', 'edit', 'reset-counts', 'enable', 'disable', 'recipient')]
+        [ValidateSet('list', 'l', 'view', 'v', 'history', 'h', 'delete', 'd', 'add', 'a', 'edit', 'e', 'reset-counts', 'enable', 'disable', 'recipient', 'r')]
         [string] $Action = 'list',
 
         [Parameter()][string] $Target,
@@ -979,7 +482,11 @@ function Get-KeeperAuditAlert {
         $edata = $enterprise.enterpriseData
         $settings = Get-KeeperAuditAlertSettingsInternal -Auth $auth -EnterpriseData $edata -Reload:$Reload
 
-        switch ($Action) {
+        $resolvedAction = switch ($Action) {
+            'l' { 'list' } 'v' { 'view' } 'h' { 'history' } 'd' { 'delete' }
+            'a' { 'add' } 'e' { 'edit' } 'r' { 'recipient' } default { $Action }
+        }
+        switch ($resolvedAction) {
             'list'         { Invoke-AuditAlertList -Settings $settings -Format $Format -Output $Output }
             'view'         { Invoke-AuditAlertView -Settings $settings -EnterpriseData $edata -Target $Target -All:$All -Format $Format -Output $Output }
             'history'      { Invoke-AuditAlertHistory -Auth $auth -Settings $settings -Target $Target -Format $Format -Output $Output }
@@ -1009,3 +516,4 @@ function Get-KeeperAuditAlert {
     }
 }
 New-Alias -Name audit-alert -Value Get-KeeperAuditAlert
+New-Alias -Name aa -Value Get-KeeperAuditAlert

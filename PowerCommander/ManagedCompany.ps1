@@ -172,8 +172,8 @@ function Get-KeeperManagedCompany {
 
     if ($ManagedCompany) {
         $mcInput = $ManagedCompany.Trim()
-        $isId = $false
-        try { [long]::Parse($mcInput) | Out-Null; $isId = $true } catch { }
+        $managedCompanyId = 0L
+        $isId = [long]::TryParse($mcInput, [ref]$managedCompanyId)
         $filtered = @(if ($isId) {
             @($list) | Where-Object { $_.EnterpriseId -eq [long]$mcInput }
         } else {
@@ -866,6 +866,8 @@ function Get-KeeperMspLegacyReport {
 }
 
 New-Alias -Name 'msp-legacy-report' -Value Get-KeeperMspLegacyReport
+New-Alias -Name mlr -Value Get-KeeperMspLegacyReport
+New-Alias -Name mbr -Value Get-MspBillingReport
 
 function findManagedCompany {
     Param (

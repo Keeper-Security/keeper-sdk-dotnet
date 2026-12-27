@@ -2,8 +2,17 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using KeeperSecurity.Authentication;
 using KeeperSecurity.Enterprise;
 using KeeperSecurity.Enterprise.AuditLogCommands;
+using KeeperSecurity.Enterprise.ReportingPlugin;
+using KeeperSecurity.Utils;
+using ComplianceReportRequest = Enterprise.ComplianceReportRequest;
+using ComplianceReportResponse = Enterprise.ComplianceReportResponse;
+using ComplianceReportRun = Enterprise.ComplianceReportRun;
+using ComplianceReportCriteriaAndFilter = Enterprise.ComplianceReportCriteriaAndFilter;
+using ComplianceReportCriteria = Enterprise.ComplianceReportCriteria;
+using Google.Protobuf;
 
 namespace KeeperSecurity.Vault
 {
@@ -46,6 +55,7 @@ namespace KeeperSecurity.Vault
         public ShareReportView View { get; set; }
         public IReadOnlyCollection<string> Records { get; set; }
         public IReadOnlyCollection<string> Emails { get; set; }
+        public IReadOnlyCollection<string> Containers { get; set; }
         public bool ShowTeamUsers { get; set; }
         public bool Detailed { get; set; }
         public bool IncludeShareDate { get; set; }
@@ -79,6 +89,7 @@ namespace KeeperSecurity.Vault
         public IReadOnlyList<string> Columns { get; internal set; }
         public IReadOnlyList<ShareReportRow> Rows { get; internal set; }
         public IReadOnlyList<string> MissingRecords { get; internal set; }
+        public IReadOnlyList<string> MissingContainers { get; internal set; }
         public IReadOnlyList<string> Warnings { get; internal set; }
     }
 
@@ -91,23 +102,31 @@ namespace KeeperSecurity.Vault
         {
             if (vault == null) throw new ArgumentNullException(nameof(vault));
             options ??= new ShareReportOptions();
+            var missingContainers = new List<string>();
+            var selectedFolders = ResolveFolders(vault, options.Containers, missingContainers);
+            var selectedFolderUids = selectedFolders == null ? null : new HashSet<string>(
+                selectedFolders.Select(x => x.FolderUid), StringComparer.Ordinal);
             var emailFilter = new HashSet<string>(options.Emails ?? Array.Empty<string>(),
                 StringComparer.OrdinalIgnoreCase);
             if ((options.View == ShareReportView.UserRecords || options.View == ShareReportView.UserFolders) &&
                 emailFilter.Count == 0)
                 throw new ArgumentException("At least one email is required for a user view.", nameof(options));
+            var records = vault.KeeperRecords.ToArray();
+            var recordsByUid = records.GroupBy(x => x.Uid, StringComparer.Ordinal)
+                .ToDictionary(x => x.Key, x => x.First(), StringComparer.Ordinal);
+            var recordsByTitle = records.Where(x => !string.IsNullOrEmpty(x.Title))
+                .GroupBy(x => x.Title, StringComparer.Ordinal)
+                .ToDictionary(x => x.Key, x => x.First(), StringComparer.Ordinal);
             var matchingRecords = (options.Records ?? Array.Empty<string>()).Select(name => new
             {
                 Name = name,
-                Record = vault.KeeperRecords.FirstOrDefault(record =>
-                    string.Equals(record.Uid, name, StringComparison.Ordinal) ||
-                    string.Equals(record.Title, name, StringComparison.Ordinal))
+                Record = name != null && recordsByUid.TryGetValue(name, out var byUid) ? byUid
+                    : name != null && recordsByTitle.TryGetValue(name, out var byTitle) ? byTitle : null
             }).ToArray();
             var missing = matchingRecords.Where(x => x.Record == null).Select(x => x.Name).ToArray();
             var recordFilter = new HashSet<string>(matchingRecords.Where(x => x.Record != null)
                 .Select(x => x.Record.Uid), StringComparer.Ordinal);
             var rows = new List<ShareReportRow>();
-            var warnings = new List<string>();
             var view = options.View;
             var title = "Share Report Summary";
             string[] columns;
@@ -119,6 +138,7 @@ namespace KeeperSecurity.Vault
                     : new[] { "username", "folder_uid", "folder_name" };
                 foreach (var folder in vault.SharedFolders)
                 {
+                    if (selectedFolderUids != null && !selectedFolderUids.Contains(folder.Uid)) continue;
                     var path = GetFolderPath(vault, folder.Uid) ?? folder.Name;
                     foreach (var recipient in folder.UsersPermissions)
                     {
@@ -140,7 +160,8 @@ namespace KeeperSecurity.Vault
             else
             {
                 var shared = await vault.GenerateSharedRecordsReportAsync(
-                    new SharedRecordsReportOptions { AllRecords = true, ShowTeamUsers = options.ShowTeamUsers }, enterprise);
+                    new SharedRecordsReportOptions { AllRecords = true, ShowTeamUsers = options.ShowTeamUsers,
+                        Folders = options.Containers }, enterprise);
                 var selected = shared.Rows.Where(row => options.Records == null || options.Records.Count == 0 ||
                     recordFilter.Contains(row.RecordUid))
                     .ToArray();
@@ -163,7 +184,11 @@ namespace KeeperSecurity.Vault
                         columns = new[] { "record_owner", "record_uid", "record_title", "shared_with", "folder_path" }
                             .Concat(options.IncludeShareDate ? new[] { "share_date" } : Array.Empty<string>()).ToArray();
                         var ownerRows = selected.Where(row => emailFilter.Count == 0 || emailFilter.Contains(row.SharedTo));
-                        foreach (var group in ownerRows.GroupBy(row => row.RecordUid))
+                        var ownerGroups = ownerRows.GroupBy(row => row.RecordUid).ToArray();
+                        var shareDates = options.IncludeShareDate
+                            ? await GetRecordShareDatesAsync(vault, ownerGroups.Select(group => group.Key).ToArray())
+                            : new Dictionary<string, DateTimeOffset?>();
+                        foreach (var group in ownerGroups)
                         {
                             var first = group.First();
                             var row = ToShareRow(first);
@@ -172,15 +197,8 @@ namespace KeeperSecurity.Vault
                                 : group.Count().ToString();
                             if (options.IncludeShareDate)
                             {
-                                try
-                                {
-                                    row.ShareDate = await GetRecordShareDateAsync(vault, group.Key);
-                                    row.ShareDateText = row.ShareDate?.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'") ?? "";
-                                }
-                                catch (Exception error) when (error is KeeperSecurity.Authentication.KeeperApiException)
-                                {
-                                    warnings.Add($"Share activity dates are unavailable: {error.Message}");
-                                }
+                                row.ShareDate = shareDates.TryGetValue(group.Key, out var shareDate) ? shareDate : null;
+                                row.ShareDateText = row.ShareDate?.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'") ?? "";
                             }
                             rows.Add(row);
                         }
@@ -216,38 +234,48 @@ namespace KeeperSecurity.Vault
             return new ShareReportResult
             {
                 View = view, Title = title, Columns = columns, Rows = rows,
-                MissingRecords = missing, Warnings = warnings
+                MissingRecords = missing, MissingContainers = missingContainers, Warnings = Array.Empty<string>()
             };
         }
 
-        private static async Task<DateTimeOffset?> GetRecordShareDateAsync(VaultOnline vault, string recordUid)
+        private static async Task<Dictionary<string, DateTimeOffset?>> GetRecordShareDatesAsync(
+            VaultOnline vault, IReadOnlyList<string> recordUids)
         {
-            var report = await vault.Auth.GetAuditReportRowsAsync(new GetAuditEventReportsCommand
+            var latest = new Dictionary<(string RecordUid, string Target), (string Type, long Created)>();
+            for (var offset = 0; offset < recordUids.Count; offset += 1000)
             {
-                ReportType = "raw", Order = "descending", Limit = 1000,
-                Filter = new ReportFilter
+                var report = await vault.Auth.GetAuditReportRowsAsync(new GetAuditEventReportsCommand
                 {
-                    EventTypes = new[] { "share", "record_share_outside_user", "remove_share",
-                        "folder_add_team", "folder_remove_team", "folder_add_record", "folder_remove_record" },
-                    RecordUid = new[] { recordUid }
+                    ReportType = "raw", Order = "descending",
+                    Filter = new ReportFilter
+                    {
+                        EventTypes = new[] { "share", "record_share_outside_user", "remove_share",
+                            "folder_add_team", "folder_remove_team", "folder_add_record", "folder_remove_record" },
+                        RecordUid = recordUids.Skip(offset).Take(1000).ToArray()
+                    }
+                }, int.MaxValue, TimeZoneInfo.Utc);
+                foreach (var item in report)
+                {
+                    var recordUid = item.TryGetValue("record_uid", out var uid) ? uid?.ToString() : null;
+                    var type = item.TryGetValue("audit_event_type", out var t) ? t?.ToString() : null;
+                    var target = item.TryGetValue("to_username", out var toUser) && toUser != null
+                        ? "user:" + toUser : item.TryGetValue("shared_folder_uid", out var folder) && folder != null
+                            ? "folder:" + folder : null;
+                    if (string.IsNullOrEmpty(recordUid) || target == null ||
+                        !item.TryGetValue("created", out var timestamp) ||
+                        !long.TryParse(timestamp?.ToString(), out var created)) continue;
+                    var key = (recordUid, target);
+                    if (!latest.TryGetValue(key, out var current) || created > current.Created)
+                        latest[key] = (type, created);
                 }
-            }, 1000, TimeZoneInfo.Utc);
-            var latest = new Dictionary<string, (string Type, long Created)>(StringComparer.Ordinal);
-            foreach (var item in report)
-            {
-                var type = item.TryGetValue("audit_event_type", out var t) ? t?.ToString() : null;
-                var target = item.TryGetValue("to_username", out var toUser) && toUser != null
-                    ? "user:" + toUser : item.TryGetValue("shared_folder_uid", out var folder) && folder != null
-                        ? "folder:" + folder : null;
-                if (target == null || !item.TryGetValue("created", out var timestamp) ||
-                    !long.TryParse(timestamp?.ToString(), out var created)) continue;
-                if (!latest.TryGetValue(target, out var current) || created > current.Created)
-                    latest[target] = (type, created);
             }
-            var active = latest.Values.Where(value => value.Type == "share" ||
-                value.Type == "record_share_outside_user" || value.Type == "folder_add_record")
-                .Select(value => value.Created).Where(value => value >= 946684800).ToArray();
-            return active.Length == 0 ? (DateTimeOffset?)null : DateTimeOffset.FromUnixTimeSeconds(active.Min());
+            return latest.Where(pair => pair.Value.Type == "share" ||
+                    pair.Value.Type == "record_share_outside_user" || pair.Value.Type == "folder_add_record")
+                .Where(pair => pair.Value.Created >= 946684800)
+                .GroupBy(pair => pair.Key.RecordUid, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key,
+                    group => (DateTimeOffset?)DateTimeOffset.FromUnixTimeSeconds(group.Min(pair => pair.Value.Created)),
+                    StringComparer.Ordinal);
         }
 
         private static ShareReportRow ToShareRow(SharedRecordsReportRow row) => new ShareReportRow
@@ -418,6 +446,177 @@ namespace KeeperSecurity.Vault
             if (canEdit) return "Can Edit";
             if (canShare) return "Can Share";
             return "Read Only";
+        }
+    }
+}
+
+namespace KeeperSecurity.Vault
+{
+    public sealed class ExternalSharesReportOptions
+    {
+        public IRoleData RoleData { get; set; }
+        public string ShareType { get; set; } = "all";
+        public bool RefreshData { get; set; }
+    }
+
+    public sealed class ExternalSharesReportRow
+    {
+        public string Uid { get; set; }
+        public string Name { get; set; }
+        public string Type { get; set; }
+        public string SharedTo { get; set; }
+        public string Permissions { get; set; }
+    }
+
+    public sealed class ExternalSharesRemovalResult
+    {
+        public int Removed { get; internal set; }
+        public int Failed { get; internal set; }
+        public IReadOnlyList<string> Errors { get; internal set; }
+    }
+
+    public static class ExternalSharesReportExtensions
+    {
+        public static async Task<IReadOnlyList<ExternalSharesReportRow>> GenerateExternalSharesReportAsync(
+            this EnterpriseLoader enterprise, EnterpriseData data, ExternalSharesReportOptions options = null)
+        {
+            if (enterprise == null) throw new ArgumentNullException(nameof(enterprise));
+            if (data == null) throw new ArgumentNullException(nameof(data));
+            options ??= new ExternalSharesReportOptions();
+            if (options.ShareType != "all" && options.ShareType != "direct" &&
+                options.ShareType != "shared-folder")
+                throw new ArgumentException("ShareType must be direct, shared-folder, or all.", nameof(options));
+            ComplianceReportExtensions.EnsureComplianceAccess(enterprise, data, options.RoleData);
+            if (enterprise.EcPrivateKey == null || enterprise.EcPrivateKey.Length == 0)
+                throw new InvalidOperationException("The enterprise EC key is required for external shares reporting.");
+            var key = CryptoUtils.LoadEcPrivateKey(enterprise.EcPrivateKey);
+            var plugin = new ReportingPlugin(data, null, key);
+            var baseReport = await plugin.GenerateComplianceReportAsync(enterprise.Auth,
+                new ComplianceReportConfig { SharedRecordsOnly = true, Rebuild = options.RefreshData });
+            if (!string.IsNullOrWhiteSpace(baseReport.ErrorMessage))
+                throw new InvalidOperationException(baseReport.ErrorMessage);
+            var records = baseReport.Entries.Where(x => x.Shared && !string.IsNullOrEmpty(x.RecordUid))
+                .GroupBy(x => x.RecordUid, StringComparer.Ordinal)
+                .ToDictionary(x => x.Key, x => x.ToArray(), StringComparer.Ordinal);
+            if (records.Count == 0) return Array.Empty<ExternalSharesReportRow>();
+            var userIdsByEmail = data.Users.Where(x => !string.IsNullOrWhiteSpace(x.Email))
+                .ToDictionary(x => x.Email, x => x.Id, StringComparer.OrdinalIgnoreCase);
+            var rows = new Dictionary<string, ExternalSharesReportRow>(StringComparer.OrdinalIgnoreCase);
+            var recordUids = records.Keys.ToArray();
+            for (var recordOffset = 0; recordOffset < recordUids.Length; recordOffset += 1000)
+            {
+                var batch = recordUids.Skip(recordOffset).Take(1000).ToArray();
+                var owners = batch.SelectMany(uid => records[uid]).Select(x => x.Owner)
+                    .Where(userIdsByEmail.ContainsKey).Select(email => userIdsByEmail[email])
+                    .Distinct().ToArray();
+                for (var ownerOffset = 0; ownerOffset < owners.Length; ownerOffset += 5000)
+                {
+                    var request = new ComplianceReportRequest
+                    {
+                        SaveReport = false,
+                        ReportName = "External Shares Report",
+                        ComplianceReportRun = new ComplianceReportRun
+                        {
+                            ReportCriteriaAndFilter = new ComplianceReportCriteriaAndFilter
+                            {
+                                NodeId = data.RootNode.Id,
+                                Criteria = new ComplianceReportCriteria { IncludeNonShared = false }
+                            }
+                        }
+                    };
+                    request.ComplianceReportRun.Users.AddRange(owners.Skip(ownerOffset).Take(5000));
+                    request.ComplianceReportRun.Records.AddRange(batch.Select(uid =>
+                        ByteString.CopyFrom(CryptoUtils.Base64UrlDecode(uid))));
+                    var response = await enterprise.Auth.ExecuteAuthRest<ComplianceReportRequest, ComplianceReportResponse>(
+                        "enterprise/run_compliance_report", request);
+                    if (response == null)
+                        throw new InvalidOperationException("External shares API returned an empty response.");
+                    var externalUsers = response.UserProfiles
+                        .Where(x => (x.EnterpriseUserId >> 32) == 0 && !string.IsNullOrWhiteSpace(x.Email))
+                        .GroupBy(x => x.EnterpriseUserId)
+                        .ToDictionary(x => x.Key, x => x.First().Email);
+                    if (options.ShareType != "shared-folder")
+                    {
+                        foreach (var userRecord in response.UserRecords)
+                        {
+                            if (!externalUsers.TryGetValue(userRecord.EnterpriseUserId, out var email)) continue;
+                            foreach (var permission in userRecord.RecordPermissions)
+                            {
+                                var uid = CryptoUtils.Base64UrlEncode(permission.RecordUid.ToByteArray());
+                                if (!records.TryGetValue(uid, out var record)) continue;
+                                var row = new ExternalSharesReportRow
+                                {
+                                    Uid = uid, Name = record[0].Title, Type = "Direct", SharedTo = email,
+                                    Permissions = PermissionText(permission.PermissionBits)
+                                };
+                                rows[$"direct:{uid}:{email}"] = row;
+                            }
+                        }
+                    }
+                    if (options.ShareType != "direct")
+                    {
+                        foreach (var folder in response.SharedFolderUsers)
+                        {
+                            var uid = CryptoUtils.Base64UrlEncode(folder.SharedFolderUid.ToByteArray());
+                            foreach (var userId in folder.EnterpriseUserIds)
+                            {
+                                if (!externalUsers.TryGetValue(userId, out var email)) continue;
+                                rows[$"shared-folder:{uid}:{email}"] = new ExternalSharesReportRow
+                                {
+                                    Uid = uid, Name = "", Type = "Shared Folder", SharedTo = email,
+                                    Permissions = ""
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+            return rows.Values.OrderBy(x => x.Type, StringComparer.Ordinal)
+                .ThenBy(x => x.Uid, StringComparer.Ordinal)
+                .ThenBy(x => x.SharedTo, StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+
+        public static async Task<ExternalSharesRemovalResult> RemoveExternalSharesAsync(this VaultOnline vault,
+            IEnumerable<ExternalSharesReportRow> shares)
+        {
+            if (vault == null) throw new ArgumentNullException(nameof(vault));
+            if (shares == null) throw new ArgumentNullException(nameof(shares));
+            var errors = new List<string>();
+            var removed = 0;
+            foreach (var share in shares)
+            {
+                try
+                {
+                    if (share.Type == "Direct") await vault.RevokeShareFromUser(share.Uid, share.SharedTo);
+                    else if (share.Type == "Shared Folder")
+                        await vault.RemoveUserFromSharedFolder(share.Uid, share.SharedTo, UserType.User);
+                    else throw new ArgumentException("Unknown external share type.", nameof(shares));
+                    removed++;
+                }
+                catch (VaultException ex)
+                {
+                    errors.Add($"{share.Type}:{share.Uid}->{share.SharedTo}: {ex.Message}");
+                }
+                catch (KeeperApiException ex)
+                {
+                    errors.Add($"{share.Type}:{share.Uid}->{share.SharedTo}: {ex.Message}");
+                }
+            }
+            return new ExternalSharesRemovalResult
+            {
+                Removed = removed, Failed = errors.Count, Errors = errors
+            };
+        }
+
+        private static string PermissionText(int bits)
+        {
+            var parts = new List<string>();
+            if ((bits & 1) != 0) parts.Add("owner");
+            if ((bits & 2) != 0) parts.Add("mask");
+            if ((bits & 4) != 0) parts.Add("edit");
+            if ((bits & 8) != 0) parts.Add("share");
+            if ((bits & 16) != 0) parts.Add("share_admin");
+            return parts.Count == 0 ? "read-only" : string.Join(",", parts);
         }
     }
 }

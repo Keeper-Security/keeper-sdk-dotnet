@@ -1324,7 +1324,7 @@ function Get-TypedFieldValueString {
     try {
         $values = [KeeperSecurity.Utils.RecordTypesUtils]::GetTypedFieldValues($Field)
         if ($values) { return (@($values) -join ", ") }
-    } catch { }
+    } catch { Write-Verbose 'Unable to format typed field.' }
     return $null
 }
 
@@ -2535,11 +2535,13 @@ function Get-KeeperPasswordReport {
     param (
         [string]$Policy = '',
         [string]$Folder = '',
-        [int]$Length = 0,
+        [Alias('l')][int]$Length = 0,
         [int]$Lower = 0,
-        [int]$Upper = 0,
-        [int]$Digits = 0,
-        [int]$Special = 0,
+        [Alias('u')][int]$Upper = 0,
+        [Alias('d')][int]$Digits = 0,
+        [Alias('s')][int]$Special = 0,
+        [ValidateSet('table','csv','json')][string]$Format = 'table',
+        [string]$Output,
         [switch]$ShowErrors
     )
 
@@ -2558,6 +2560,7 @@ function Get-KeeperPasswordReport {
         $request = [KeeperSecurity.Vault.PasswordReportRequest]::new()
         $request.Policy = [KeeperSecurity.Vault.PasswordReportPolicy]::Parse($Policy)
         $request.FolderUid = $Folder
+        $request.Verbose = $PSBoundParameters.ContainsKey('Verbose')
         $request.FailingOnly = $filterToFailingOnly
         $rows = [KeeperSecurity.Vault.PasswordReportExtensions]::GeneratePasswordReportAsync(
             $vault, $request
@@ -2572,8 +2575,15 @@ function Get-KeeperPasswordReport {
         else { Write-Host 'No records with passwords found.' }
         return
     }
-    $rows | Select-Object @{Name='Record UID';Expression={$_.RecordUid}}, Title, Description,
-        Length, Lower, Upper, Digits, Special | Format-Table -AutoSize
+    $display = @($rows | ForEach-Object {
+        [PSCustomObject][ordered]@{
+            record_uid = $_.RecordUid; title = $_.Title; description = $_.Description
+            length = $_.Length; lower = $_.Lower; upper = $_.Upper
+            digits = $_.Digits; special = $_.Special
+        }
+    })
+    Write-KeeperReportOutput -Rows $display -Format $Format -Output $Output `
+        -TableColumns @('record_uid','title','description','length','lower','upper','digits','special')
 }
 
 function Get-KeeperRecordHistory {

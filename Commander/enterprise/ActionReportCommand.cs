@@ -4,6 +4,7 @@ using KeeperSecurity.Enterprise;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
 using System.Threading.Tasks;
 
 namespace Commander.Enterprise
@@ -23,13 +24,19 @@ namespace Commander.Enterprise
             HelpText = "Filter users by node (node name or ID)")]
         public string Node { get; set; }
 
+        [Option("recursive", HelpText = "Include child nodes when --node is specified")]
+        public bool Recursive { get; set; }
+
         [Option('a', "apply-action", Required = false, Default = "none",
-            HelpText = "Admin action to apply: none, lock, delete, transfer")]
+            HelpText = "Admin action to apply: none, lock, delete, transfer, move")]
         public string ApplyAction { get; set; }
 
         [Option("target-user", Required = false,
             HelpText = "Username/email of account to transfer users to when --apply-action=transfer")]
         public string TargetUser { get; set; }
+
+        [Option("target-node", HelpText = "Target node for --apply-action=move")]
+        public string TargetNode { get; set; }
 
         [Option('n', "dry-run", Required = false, Default = false,
             HelpText = "Enable dry-run mode (don't actually apply actions)")]
@@ -42,6 +49,12 @@ namespace Commander.Enterprise
         [Option("columns", Required = false,
             HelpText = "Comma-separated list of columns to show: name, status, node, 2fa_enabled")]
         public string Columns { get; set; }
+
+        [Option("format", Default = "table", HelpText = "Output format: table, csv, json")]
+        public string Format { get; set; }
+
+        [Option("output", HelpText = "Write report to a file")]
+        public string Output { get; set; }
 
         [Option("syntax-help", Required = false, Default = false,
             HelpText = "Display detailed syntax help")]
@@ -68,7 +81,7 @@ namespace Commander.Enterprise
             if (!TryParseAdminAction(options.ApplyAction, out var adminAction))
             {
                 Console.WriteLine($"Invalid action: {options.ApplyAction}");
-                Console.WriteLine("Valid values: none, lock, delete, transfer");
+                Console.WriteLine("Valid values: none, lock, delete, transfer, move");
                 return;
             }
 
@@ -77,40 +90,36 @@ namespace Commander.Enterprise
                 Console.WriteLine("Error: --target-user is required when using --apply-action=transfer");
                 return;
             }
+            if (adminAction == ActionReportAdminAction.Move && string.IsNullOrWhiteSpace(options.TargetNode))
+                throw new ArgumentException("--target-node is required when --apply-action=move");
 
             var reportOptions = new ActionReportOptions
             {
                 TargetStatus = targetStatus,
                 DaysSince = options.DaysSince,
                 Node = options.Node,
+                Recursive = options.Recursive,
                 ApplyAction = adminAction,
                 TargetUser = options.TargetUser,
+                TargetNode = options.TargetNode,
+                IncludeLockTime = (options.Columns ?? "").Split(',').Any(x =>
+                    string.Equals(x.Trim(), "lock_time", StringComparison.OrdinalIgnoreCase)),
                 DryRun = options.DryRun,
                 Force = options.Force
             };
-
-
-            bool isDestructive = adminAction == ActionReportAdminAction.Lock || 
-                                 adminAction == ActionReportAdminAction.Delete || 
-                                 adminAction == ActionReportAdminAction.Transfer;
-            
-            if (isDestructive && !options.Force)
+            reportOptions.ConfirmAction = async _ =>
             {
                 Console.WriteLine();
                 Console.Write($"Do you want to proceed with {adminAction.ToString().ToLower()} these users? (y/n): ");
                 var response = await inputManager.ReadLine();
                 response = response?.Trim().ToLower();
-                if (response != "y" && response != "yes")
-                {
-                    Console.WriteLine("Action report and action cancelled.");
-                    return;
-                }
-            }
+                return response == "y" || response == "yes";
+            };
 
             var result = await context.EnterpriseData.RunActionReport(
                 context.Enterprise.Auth,
                 reportOptions,
-                context.RoleManagement);
+                context.RoleManagement, context.UserAliasData);
 
             if (!string.IsNullOrEmpty(result.ErrorMessage))
             {
@@ -125,6 +134,11 @@ namespace Commander.Enterprise
                 _ => 30
             });
 
+            var format = (options.Format ?? "table").ToLowerInvariant();
+            if (format != "table" && format != "csv" && format != "json")
+                throw new ArgumentException("Format must be table, csv, or json.");
+            if (format == "table")
+            {
             Console.WriteLine();
             Console.WriteLine("Admin Action Taken:");
             if (adminAction == ActionReportAdminAction.None)
@@ -138,7 +152,7 @@ namespace Commander.Enterprise
             {
                 Console.WriteLine($"\tCOMMAND: {result.ActionApplied ?? "none"}");
                 Console.WriteLine($"\tSTATUS: {result.ActionStatus ?? "n/a"}");
-                Console.WriteLine($"\tSERVER MESSAGE: n/a");
+                Console.WriteLine($"\tSERVER MESSAGE: {result.ServerMessage}");
                 Console.WriteLine($"\tAFFECTED: {result.AffectedCount}");
             }
 
@@ -149,13 +163,28 @@ namespace Commander.Enterprise
             var nodeInfo = !string.IsNullOrEmpty(options.Node) ? $" in Node \"{options.Node}\"" : "";
             Console.WriteLine($"{result.Users.Count} User(s) With \"{statusDescription}\" Status Older Than {daysSince} Day(s){nodeInfo}: ");
 
-            if (result.Users.Count == 0)
-            {
-                Console.WriteLine();
-                return;
             }
 
             var columns = GetDisplayColumns(options.Columns);
+            if (format != "table" || !string.IsNullOrWhiteSpace(options.Output))
+            {
+                var keys = columns.Select(x => x.Header.ToLowerInvariant().Replace(' ', '_')).ToArray();
+                var values = result.Users.OrderBy(x => x.Username)
+                    .Select(user => columns.Select(column => column.GetValue(user)).ToArray()).ToList();
+                var json = values.Select(row => keys.Select((key, index) => (key, index))
+                    .ToDictionary(x => x.key, x => row[x.index])).ToList();
+                var path = global::Commander.EnterpriseExtensions.ReportOutputPath(options.Output, format);
+                if (path == null)
+                    global::Commander.EnterpriseExtensions.WriteFormattedOutput(Console.Out, format,
+                        columns.Select(x => x.Header).ToArray(), values, json, rowNumber: false);
+                else
+                {
+                    using var writer = new StreamWriter(path);
+                    global::Commander.EnterpriseExtensions.WriteFormattedOutput(writer, format,
+                        columns.Select(x => x.Header).ToArray(), values, json, rowNumber: false);
+                }
+                return;
+            }
 
             var table = new Tabulate(columns.Count)
             {
@@ -230,6 +259,9 @@ namespace Commander.Enterprise
                 case "transfer":
                     action = ActionReportAdminAction.Transfer;
                     return true;
+                case "move":
+                    action = ActionReportAdminAction.Move;
+                    return true;
                 default:
                     return false;
             }
@@ -264,6 +296,7 @@ namespace Commander.Enterprise
                 { "role_count", new ColumnDefinition("Role Count", u => u.RoleCount.ToString()) },
                 { "roles", new ColumnDefinition("Roles", u => string.Join(", ", u.Roles ?? new List<string>())) },
                 { "alias", new ColumnDefinition("Alias", u => u.Alias ?? "") },
+                { "lock_time", new ColumnDefinition("Lock Time", u => u.LockTime ?? "") },
             };
 
             var defaultColumns = new[] { "user_id", "email", "name", "status", "transfer_status", "node" };

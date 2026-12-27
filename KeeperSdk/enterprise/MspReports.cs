@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using KeeperSecurity.Authentication;
+using KeeperSecurity.Commands;
 
 namespace KeeperSecurity.Enterprise
 {
@@ -74,7 +75,7 @@ namespace KeeperSecurity.Enterprise
             var pricing = await auth.ExecuteAuthRest<BI.SubscriptionMcPricingRequest, BI.SubscriptionMcPricingResponse>(
                 auth.GetBiUrl("subscription/mc_pricing"), new BI.SubscriptionMcPricingRequest());
             var snapshot = await auth.ExecuteAuthRest<BI.ReportingDailySnapshotRequest, BI.ReportingDailySnapshotResponse>(
-                auth.GetBiUrl("reporting/daily_snapshot"), new BI.ReportingDailySnapshotRequest { Year = month.Year, Month = month.Month - 1 });
+                auth.GetBiUrl("reporting/daily_snapshot"), new BI.ReportingDailySnapshotRequest { Year = month.Year, Month = month.Month });
             if (mappings == null || pricing == null || snapshot == null)
                 throw new EnterpriseException("MSP billing data is unavailable.");
 
@@ -247,7 +248,13 @@ namespace KeeperSecurity.Enterprise
             else if (range == "last_month") to = from.AddMonths(1).AddTicks(-1);
             else if (range == "last_year") to = from.AddYears(1).AddTicks(-1);
             if (from > to) throw new ArgumentException("From must be no later than To.");
-            var entries = await companies.GetMspLegacyReport(from.ToUnixTimeMilliseconds(), to.ToUnixTimeMilliseconds());
+            var response = await companies.Enterprise.Auth.ExecuteAuthCommand<GetMcLicenseAdjustmentLogCommand,
+                GetMcLicenseAdjustmentLogResponse>(new GetMcLicenseAdjustmentLogCommand
+                {
+                    From = from.ToUnixTimeMilliseconds(), To = to.ToUnixTimeMilliseconds()
+                });
+            AuditLogExtensions.EnsureAuditReportSuccess(response, "MSP legacy report");
+            var entries = response.Log ?? new List<LicenseAdjustmentLogEntry>();
             return entries.Select(entry => new MspLegacyReportRow
             {
                 Id = entry.Id, Time = entry.Date, CompanyId = entry.EnterpriseId,

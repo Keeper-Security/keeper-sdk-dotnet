@@ -304,9 +304,6 @@ namespace KeeperSecurity.Enterprise
         /// </summary>
         public string DisplayName { get; set; }
 
-        /// <summary>Job title supplied in enterprise user data.</summary>
-        public string JobTitle { get; internal set; }
-
         /// <summary>
         ///     User ID.
         /// </summary>

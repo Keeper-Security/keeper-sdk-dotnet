@@ -187,15 +187,16 @@ function Get-KeeperSecurityAuditReport {
     [CmdletBinding()]
     param(
         [ValidateSet('table', 'json', 'csv')][string] $Format = 'table',
-        [string] $Output,
+        [Alias('o')][string] $Output,
         [switch] $SyntaxHelp,
-        [string[]] $Node,
-        [switch] $BreachWatch,
-        [switch] $ShowUpdated,
-        [switch] $Save,
-        [ValidateSet('strong_passwords', 'default')][string] $ScoreType = 'default',
+        [Alias('n')][string[]] $Node,
+        [Alias('b')][switch] $BreachWatch,
+        [Alias('su')][switch] $ShowUpdated,
+        [Alias('s')][switch] $Save,
+        [Alias('st')][ValidateSet('strong_passwords', 'default')][string] $ScoreType = 'default',
+        [switch] $RecordDetails,
         [switch] $AttemptFix,
-        [switch] $Force
+        [Alias('f')][switch] $Force
     )
     if ($SyntaxHelp) { Show-KeeperSecurityAuditSyntaxHelp; return }
     [Enterprise]$enterprise = getEnterprise
@@ -204,12 +205,13 @@ function Get-KeeperSecurityAuditReport {
         return
     }
     $request = [KeeperSecurity.Enterprise.SecurityAuditReportRequest]::new()
-    $resolvedNodes = Resolve-EnterpriseNodeFilter -Enterprise $enterprise -Nodes $Node
-    if ($resolvedNodes) { $request.NodeIds = [long[]]@($resolvedNodes) }
+    $request.Nodes = [string[]]@($Node)
     $request.ShowUpdated = $ShowUpdated.IsPresent -or $Save.IsPresent
     $request.Save = $Save.IsPresent
     $request.AttemptFix = $AttemptFix.IsPresent
     $request.ScoreType = $ScoreType
+    $request.RecordDetails = $RecordDetails.IsPresent
+    $request.Debug = $PSBoundParameters.ContainsKey('Debug')
     try {
         $report = [KeeperSecurity.Enterprise.SecurityAuditReportExtensions]::GetSecurityAuditReportAsync(
             $enterprise.loader, $enterprise.enterpriseData, $request
@@ -233,7 +235,31 @@ function Get-KeeperSecurityAuditReport {
             [KeeperSecurity.Enterprise.SecurityAuditReportExtensions]::SyncSecurityDataAsync(
                 $enterprise.loader, $report
             ).GetAwaiter().GetResult()
-        } catch { Write-Warning "Error saving security reports: $($_.Exception.Message)" }
+        } catch {
+            $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message "Error saving security reports: $($_.Exception.Message)"))
+            return
+        }
+    }
+    if ($PSBoundParameters.ContainsKey('Debug')) {
+        $debugRows = @($report.DebugRows | ForEach-Object {
+            [PSCustomObject][ordered]@{
+                vault_owner = $_.VaultOwner
+                old_incremental_data = $_.OldIncrementalData
+                current_incremental_data = $_.CurrentIncrementalData
+            }
+        })
+        Write-KeeperReportOutput -Rows $debugRows -Format $Format -Output $Output
+        return
+    }
+    if ($RecordDetails) {
+        $detailRows = @($report.RecordDetails | ForEach-Object {
+            [PSCustomObject][ordered]@{
+                email = $_.Email; name = $_.Name; record_uid = $_.RecordUid
+                strength = $_.Strength; strength_category = $_.StrengthCategory; node = $_.Node
+            }
+        })
+        Write-KeeperReportOutput -Rows $detailRows -Format $Format -Output $Output
+        return
     }
     $rows = @($report.Rows | Sort-Object Email | ForEach-Object {
         [PSCustomObject]@{
@@ -247,12 +273,49 @@ function Get-KeeperSecurityAuditReport {
     Write-KeeperSecurityAuditOutput -Rows $rows -ShowBreachWatch:$BreachWatch.IsPresent -Format $Format -Output $Output
 }
 
+function Sync-KeeperSecurityAuditReport {
+    <# .SYNOPSIS Request a security audit data sync for enterprise vault owners. #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$true, Position=0)][string[]]$Email,
+        [switch]$Soft,
+        [switch]$Medium,
+        [switch]$Hard,
+        [switch]$Force,
+        [ValidateSet('table','csv','json')][string]$Format = 'table',
+        [string]$Output
+    )
+    if (([int]$Soft.IsPresent + [int]$Medium.IsPresent + [int]$Hard.IsPresent) -gt 1) {
+        Write-Error '-Soft, -Medium, and -Hard are mutually exclusive.' -ErrorAction Stop
+    }
+    [Enterprise]$enterprise = getEnterprise
+    if (-not (Test-KeeperRunReportsPrivilege -Enterprise $enterprise)) {
+        Write-Error 'RUN_REPORTS privilege is required.' -ErrorAction Stop
+    }
+    $type = if ($Hard) { [Enterprise.ClearSecurityDataType]::ForceClientResendSecurityData }
+        elseif ($Medium) { [Enterprise.ClearSecurityDataType]::ForceClientCheckForMissingData }
+        else { [Enterprise.ClearSecurityDataType]::RecalculateSummaryReport }
+    if (-not (Confirm-KeeperSecurityAuditAction -Prompt 'Sync security audit data? (y/n)' -Force:$Force)) { return }
+    try {
+        $count = [KeeperSecurity.Enterprise.SecurityAuditReportExtensions]::RunSecurityAuditSyncAsync(
+            $enterprise.loader, $enterprise.enterpriseData, [string[]]$Email, $type
+        ).GetAwaiter().GetResult()
+        Write-Host "Requested security audit sync for $count user(s)."
+        if ($PSBoundParameters.ContainsKey('Verbose')) {
+            Get-KeeperSecurityAuditReport -Format $Format -Output $Output -Force:$Force
+        }
+    }
+    catch { Write-Error $_.Exception.Message }
+}
+New-Alias -Name sar -Value Get-KeeperSecurityAuditReport
+New-Alias -Name sas -Value Sync-KeeperSecurityAuditReport
+
 function Get-KeeperBreachWatchReport {
     <# .SYNOPSIS Run the enterprise BreachWatch report. #>
     [CmdletBinding()]
     param(
         [ValidateSet('table', 'json', 'csv')][string] $Format = 'table',
-        [string] $Output
+        [Alias('o')][string] $Output
     )
     [Enterprise]$enterprise = getEnterprise
     if (-not (Test-KeeperRunReportsPrivilege -Enterprise $enterprise)) {
@@ -263,9 +326,11 @@ function Get-KeeperBreachWatchReport {
         throw 'BreachWatch is not enabled for this enterprise.'
     }
     try {
+        $options = [KeeperSecurity.Enterprise.BreachWatchReportOptions]::new()
+        $options.Save = $true
         $report = [KeeperSecurity.Enterprise.BreachWatchReportExtensions]::GenerateBreachWatchReportAsync(
             $enterprise.loader, $enterprise.enterpriseData,
-            [KeeperSecurity.Enterprise.BreachWatchReportOptions]::new()
+            $options
         ).GetAwaiter().GetResult()
     } catch {
         $PSCmdlet.WriteError((New-KeeperReportErrorRecord -Message $_.Exception.Message))

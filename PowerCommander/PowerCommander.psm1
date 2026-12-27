@@ -153,11 +153,11 @@ Invoke-KeeperEnterpriseNodeWipeOut
 
 Export-ModuleMember -Alias ked, keu, ket, keta, kete, ketdel, ketu, ketr, keut, ken, ker, keru, kert, kerap, kena, kenu, kend, kenwipe, kers, kep, kta,
 kerua, kerur, kerta, kertr, keradd, kerdel, kercopy, keitree, kein, keiu, keit, keir, keimc, invite-user, 
-lock-user, unlock-user, transfer-user, delete-user, kuser-alias-add, kuser-alias-remove, list-team, kar, user-report, kal, audit-alert
+lock-user, unlock-user, transfer-user, delete-user, kuser-alias-add, kuser-alias-remove, list-team, kar, ar, user-report, kal, al, audit-alert, aa
 
 Export-ModuleMember -Function Get-KeeperManagedCompany, New-KeeperManagedCompany, Convert-KeeperMspNode, Remove-KeeperManagedCompany,
 Edit-KeeperManagedCompany, Get-MspBillingReport, Get-KeeperMspLegacyReport, Switch-KeeperMC, Switch-KeeperMSP, Copy-KeeperMCRole
-Export-ModuleMember -Alias kmc, kamc, krmc, kemc, switch-to-mc, switch-to-msp, msp-copy-role, msp-legacy-report, msp-convert-node
+Export-ModuleMember -Alias kmc, kamc, krmc, kemc, switch-to-mc, switch-to-msp, msp-copy-role, msp-legacy-report, mlr, mbr, msp-convert-node
 
 Export-ModuleMember -Function Show-KeeperRecordShare, Grant-KeeperRecordAccess, Revoke-KeeperRecordAccess, 
 Revoke-KeeperSharesWithUser,Set-KeeperSharedFolderRecordPermission,Grant-KeeperSharedFolderAccess, Revoke-KeeperSharedFolderAccess, Get-KeeperAvailableTeam,
@@ -165,7 +165,8 @@ Move-KeeperRecordOwnership,New-KeeperOneTimeShare, Get-KeeperOneTimeShare, Remov
 Get-KeeperComplianceTeamReport, Get-KeeperComplianceRecordAccessReport, Get-KeeperComplianceSummaryReport, 
 Get-KeeperComplianceSharedFolderReport, Get-KeeperExternalSharesReport, Get-KeeperAgingReport
 Export-ModuleMember -Alias kshrsh, kshr, kushr, ksfr, kcancelshare, kshf, kushf, kat, ktr, kotsr, kotsn, kotsg, compliance-report,
-compliance-team-report, record-access-report, compliance-summary-report, compliance-shared-folder-report, external-shares-report, aging-report
+compliance-team-report, record-access-report, compliance-summary-report, compliance-shared-folder-report, external-shares-report, aging-report,
+cr, rar, sfr, ext-shares-report, esr
 
 Export-ModuleMember -Function Get-KeeperSecretManagerApp, Add-KeeperSecretManagerApp, Remove-KeeperSecretManagerApp,
 Grant-KeeperSecretManagerFolderAccess, Revoke-KeeperSecretManagerFolderAccess, Update-KeeperSecretManagerShare,
@@ -178,8 +179,8 @@ Export-ModuleMember -Alias kda, krfa, file-report
 
 Export-ModuleMember -Function Get-KeeperBreachWatchList, Test-PasswordAgainstBreachWatch,
 Set-KeeperBreachWatchRecordIgnore, Get-KeeperIgnoredBreachWatchRecords,
-Get-KeeperSecurityAuditReport, Get-KeeperBreachWatchReport
-Export-ModuleMember -Alias kbw, kbwp, kbwi, kbwig, bw-report
+Get-KeeperSecurityAuditReport, Sync-KeeperSecurityAuditReport, Get-KeeperBreachWatchReport
+Export-ModuleMember -Alias kbw, kbwp, kbwi, kbwig, bw-report, sar, sas
 
 Export-ModuleMember -Function Register-KeeperBiometricCredential, Assert-KeeperBiometricCredential, 
 Show-KeeperBiometricCredentials, Unregister-KeeperBiometricCredential
@@ -195,10 +196,10 @@ Export-ModuleMember -Function Get-KeeperActionReport
 Export-ModuleMember -Alias action-report
 
 Export-ModuleMember -Function Get-KeeperShareReport, Get-KeeperSharedRecordsReport
-Export-ModuleMember -Alias ksrr
+Export-ModuleMember -Alias ksrr, srr
 
 Export-ModuleMember -Function Get-KeeperRiskManagementReport
-Export-ModuleMember -Alias risk-report
+Export-ModuleMember -Alias risk-report, rmd
 
 Export-ModuleMember -Function Get-KeeperNSFList, Get-KeeperNSFFolderList, Get-KeeperNSFRecordList, Get-KeeperNSFRecord, Get-KeeperNSFRecordDetails
 Export-ModuleMember -Alias nsf-list, nsf-folders, nsf-records, nsf-get, nsf-record-details
