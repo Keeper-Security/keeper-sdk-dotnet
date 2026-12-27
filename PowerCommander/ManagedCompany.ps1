@@ -47,6 +47,19 @@ function Switch-KeeperMSP {
 }
 New-Alias -Name switch-to-msp -Value Switch-KeeperMSP
 
+function Get-KeeperMspLicenses {
+    <#
+    .SYNOPSIS
+    Get the current MSP license pool.
+    #>
+    [CmdletBinding()]
+    param()
+
+    [Enterprise]$enterprise = getMspEnterprise
+    [KeeperSecurity.Enterprise.MspReportExtensions]::GetMspLicensePool($enterprise.enterpriseData)
+}
+New-Alias -Name msp-license -Value Get-KeeperMspLicenses
+
 
 function Get-KeeperManagedCompany {
     <#

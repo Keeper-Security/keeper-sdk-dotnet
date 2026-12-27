@@ -34,6 +34,17 @@ namespace KeeperSecurity.Enterprise
     /// <summary>MSP report operations.</summary>
     public static class MspReportExtensions
     {
+        /// <summary>Get the current MSP license pool.</summary>
+        public static IReadOnlyList<global::Enterprise.MSPPool> GetMspLicensePool(this EnterpriseData enterprise)
+        {
+            if (enterprise == null) throw new ArgumentNullException(nameof(enterprise));
+            var license = enterprise.EnterpriseLicense;
+            if (license == null || string.IsNullOrWhiteSpace(license.LicenseStatus) ||
+                !license.LicenseStatus.StartsWith("msp", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("An MSP enterprise license is required.");
+            return license.MspPool.ToArray();
+        }
+
         /// <summary>Options for an MSP consumption billing report.</summary>
         public sealed class BillingRequest
         {
