@@ -1386,7 +1386,15 @@ namespace KeeperSecurity.Vault
                 return TryResolveKeeperNSFFolder(identifier, out folder);
             }
 
-            folder = ResolveKeeperNSFFolderPath(identifier.Replace('\\', '/'));
+            try
+            {
+                folder = ResolveKeeperNSFFolderPath(identifier.Replace('\\', '/'));
+            }
+            catch (AmbiguousFolderException)
+            {
+                folder = null;
+            }
+
             return folder != null;
         }
 
@@ -1426,7 +1434,8 @@ namespace KeeperSecurity.Vault
 
         /// <summary>
         /// Resolves a path by walking the folder tree one level at a time, so a '/' inside a folder name
-        /// can never be mistaken for a separator. Returns <c>null</c> when nothing matches or a level is ambiguous.
+        /// can never be mistaken for a separator. Returns <c>null</c> when nothing matches and throws
+        /// <see cref="AmbiguousFolderException"/> when a level matches more than one folder.
         /// </summary>
         private FolderNode ResolveKeeperNSFFolderPath(string path)
         {
@@ -1448,15 +1457,8 @@ namespace KeeperSecurity.Vault
             FolderNode selected = null;
             foreach (var component in components)
             {
-                try
-                {
-                    selected = SelectKeeperNSFFolderByName(candidates, component, component);
-                }
-                catch (AmbiguousFolderException)
-                {
-                    return null;
-                }
-
+                // An ambiguous level throws AmbiguousFolderException so the caller can report it.
+                selected = SelectKeeperNSFFolderByName(candidates, component, component);
                 if (selected == null)
                 {
                     return null;
