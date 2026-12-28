@@ -19,6 +19,7 @@ using Google.Protobuf;
 using System.Security.Cryptography;
 using System.Threading;
 using ZeroDep;
+using Commander.Enterprise;
 
 namespace Commander
 {
@@ -1335,10 +1336,20 @@ namespace Commander
             {
                 await BreachWatchPasswordCommand(context, options);
             }
+            else if (string.Equals(options.subCommand, "report", StringComparison.InvariantCultureIgnoreCase))
+            {
+                if (context.EnterpriseContext == null)
+                    throw new InvalidOperationException("An enterprise context is required for the BreachWatch report.");
+                await context.EnterpriseContext.BreachWatchReportCommand(
+                    new Commander.Enterprise.BreachWatchReportOptions
+                    {
+                        Format = options.Format, Output = options.Output
+                    }, Program.GetInputManager());
+            }
             else
             {
                 Console.WriteLine($"Unknown sub-command: {options.subCommand}");
-                Console.WriteLine("Available commands: list, scan, password, ignore");
+                Console.WriteLine("Available commands: list, scan, password, ignore, report");
             }
         }
 
@@ -2147,8 +2158,14 @@ namespace Commander
 
     class BreachWatchOptions
     {
-        [Value(0, Required = false, Default = "list", HelpText = "BreachWatch Command. Supported commands are: 'list', 'scan', 'password', 'ignore'")]
+        [Value(0, Required = false, Default = "list", HelpText = "BreachWatch Command. Supported commands are: 'list', 'scan', 'password', 'ignore', 'report'")]
         public string subCommand { get; set; }
+
+        [Option("format", Default = "table", HelpText = "Report output format: table, csv, json")]
+        public string Format { get; set; }
+
+        [Option("output", HelpText = "Write report to a file")]
+        public string Output { get; set; }
 
         [Option("all", Required = false, Default = false, HelpText = "if all breachwatch records are to be shown")]
         public bool All { get; set; }

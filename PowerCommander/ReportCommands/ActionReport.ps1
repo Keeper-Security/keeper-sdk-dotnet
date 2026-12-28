@@ -7,7 +7,7 @@ function Get-KeeperActionReport {
 
     .DESCRIPTION
     Generates a report of enterprise users based on their activity (or lack thereof)
-    and can optionally apply administrative actions (lock, delete, transfer) to those users.
+    and can optionally apply administrative actions (lock, delete, transfer, move) to those users.
 
     Alias: action-report
 
@@ -32,6 +32,7 @@ function Get-KeeperActionReport {
       lock     - Lock the user accounts
       delete   - Delete the user accounts
       transfer - Transfer accounts to another user
+      move     - Move accounts to another node
 
     .PARAMETER TargetUser
     Username/email of the account to transfer users to. Required when -ApplyAction is 'transfer'.
@@ -83,26 +84,37 @@ function Get-KeeperActionReport {
     [CmdletBinding()]
     Param(
         [Parameter(Position = 0)]
+        [Alias('t')]
         [ValidateSet('all', 'no-logon', 'no-update', 'locked', 'invited', 'no-recovery')]
         [string] $Target = 'all',
 
         [Parameter()]
+        [Alias('d')]
         [int] $DaysSince,
 
         [Parameter()]
         [string] $Node,
 
         [Parameter()]
-        [ValidateSet('none', 'lock', 'delete', 'transfer')]
+        [switch] $Recursive,
+
+        [Parameter()]
+        [Alias('a')]
+        [ValidateSet('none', 'lock', 'delete', 'transfer', 'move')]
         [string] $ApplyAction = 'none',
 
         [Parameter()]
         [string] $TargetUser,
 
         [Parameter()]
+        [string] $TargetNode,
+
+        [Parameter()]
+        [Alias('n')]
         [switch] $DryRun,
 
         [Parameter()]
+        [Alias('f')]
         [switch] $Force,
 
         [Parameter()]
@@ -137,22 +149,6 @@ function Get-KeeperActionReport {
         Write-Error "-TargetUser is required when using -ApplyAction transfer" -ErrorAction Stop
     }
 
-    $allowedActionsMap = @{
-        'all'         = @('none')
-        'no-logon'    = @('none', 'lock')
-        'no-update'   = @('none')
-        'locked'      = @('none', 'delete', 'transfer')
-        'invited'     = @('none', 'delete')
-        'no-recovery' = @('none')
-    }
-
-    if ($ApplyAction -ne 'none') {
-        $allowed = $allowedActionsMap[$Target]
-        if ($ApplyAction -notin $allowed) {
-            Write-Error "Action '$ApplyAction' is not allowed for target '$Target'. Allowed: $($allowed -join ', ')" -ErrorAction Stop
-        }
-    }
-
     $targetStatusMap = @{
         'all'         = [KeeperSecurity.Enterprise.ActionReportTargetStatus]::All
         'no-logon'    = [KeeperSecurity.Enterprise.ActionReportTargetStatus]::NoLogon
@@ -167,12 +163,15 @@ function Get-KeeperActionReport {
         'lock'     = [KeeperSecurity.Enterprise.ActionReportAdminAction]::Lock
         'delete'   = [KeeperSecurity.Enterprise.ActionReportAdminAction]::Delete
         'transfer' = [KeeperSecurity.Enterprise.ActionReportAdminAction]::Transfer
+        'move'     = [KeeperSecurity.Enterprise.ActionReportAdminAction]::Move
     }
 
     $options = New-Object KeeperSecurity.Enterprise.ActionReportOptions
     $options.TargetStatus = $targetStatusMap[$Target]
     $options.Node = $Node
+    $options.Recursive = $Recursive.IsPresent
     $options.TargetUser = $TargetUser
+    $options.TargetNode = $TargetNode
     $options.DryRun = [bool]$DryRun
     $options.Force = [bool]$Force
 
@@ -402,6 +401,8 @@ function Script:Write-ActionReportOutput {
         [string] $Output
     )
 
+    $Output = Resolve-KeeperReportOutputPath -Output $Output -Format $Format
+
     $content = $null
 
     switch ($Format) {
@@ -467,7 +468,9 @@ Options:
   -Target <status>          Target user status (default: all)
   -DaysSince <days>         Number of days since event (default: 0 for all, 30 otherwise, 90 for locked)
   -Node <name|id>           Filter users by node (includes child nodes)
-  -ApplyAction <action>     Admin action: none, lock, delete, transfer
+  -ApplyAction <action>     Admin action: none, lock, delete, transfer, move
+  -TargetNode <node>        Destination node for move
+  -Recursive                Include child nodes when filtering by node
   -TargetUser <email>       Target user for transfer action
   -DryRun                   Preview action without executing
   -Force                    Skip confirmation for destructive actions

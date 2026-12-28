@@ -301,6 +301,12 @@ namespace KeeperSecurity.Vault
             return _breachWatchService.GetBreachWatchRecords();
         }
 
+        internal IReadOnlyDictionary<string, (string Status, int Reused)> GetPasswordReportScanData(
+            IReadOnlyDictionary<string, string> currentPasswords)
+        {
+            return _breachWatchService.GetPasswordReportData(currentPasswords);
+        }
+
         /// <inheritdoc/>
         public bool TryGetRecordTypeByName(string name, out RecordType recordType)
         {
