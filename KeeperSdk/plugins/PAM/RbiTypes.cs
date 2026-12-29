@@ -8,7 +8,7 @@ namespace KeeperSecurity.Plugins.PAM
   /// </summary>
   public class PamRbiEditOptions
   {
-    /// <summary>pamRemoteBrowser record UID or title.</summary>
+    /// <summary>pamRemoteBrowser or pamCloudResource record UID or title.</summary>
     public string Record { get; set; }
 
     /// <summary>PAM Configuration UID or title.</summary>
@@ -45,6 +45,12 @@ namespace KeeperSecurity.Plugins.PAM
     /// Allow file downloads in the RBI session.
     /// </summary>
     public string AllowFileDownloads { get; set; }
+
+    /// <summary>Suppress JavaScript dialogs: on / off / default.</summary>
+    public string SuppressJsDialogs { get; set; }
+
+    /// <summary>HTTP Accept-Language value; empty or default clears the override.</summary>
+    public string AcceptedLanguageCodes { get; set; }
 
     /// <summary>URL allow-list patterns (joined with newlines).</summary>
     public IList<string> AllowedUrls { get; set; }
@@ -88,7 +94,7 @@ namespace KeeperSecurity.Plugins.PAM
   public class PamRbiEditResult
   {
     /// <summary>
-    /// UID of the pamRemoteBrowser record that was edited.
+    /// UID of the pamRemoteBrowser or pamCloudResource record that was edited.
     /// </summary>
     public string RecordUid { get; set; }
 

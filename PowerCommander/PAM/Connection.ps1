@@ -7,7 +7,7 @@ function Set-KeeperPamConnection {
 
         .Description
         Edits connection protocol, credentials, recording, and related permissions for a PAM
-        machine, database, directory, remote browser, or PAM configuration record.
+        machine, database, directory, remote browser, cloud resource, or PAM configuration record.
 
         .Parameter Record
         PAM resource or configuration record UID or title. Alias: -r.
@@ -55,6 +55,7 @@ function Set-KeeperPamConnection {
         Set-KeeperPamConnection -Record "<uid>" -Protocol ssh -Connections on
         Set-KeeperPamConnection -r "My Server" -c "AWS Config" -AdminUser "admin-user" -LaunchUser "launch-user"
         pam-connection-edit -r "<uid>" -Protocol rdp -ConnectionsRecording on
+        Set-KeeperPamConnection -Record "<pamCloudResource-uid>" -Configuration "<pam-config-uid>" -Connections on -Protocol http
     #>
     [CmdletBinding()]
     Param (
