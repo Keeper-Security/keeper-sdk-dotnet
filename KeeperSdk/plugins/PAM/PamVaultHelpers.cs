@@ -196,16 +196,16 @@ namespace KeeperSecurity.Plugins.PAM
     }
 
     internal static async Task<TypedRecord> ResolveRecordForEditAsync(
-      VaultOnline vault, string identifier)
+      VaultOnline vault, string identifier, IEnumerable<string> allowedTypes)
     {
-      var record = ResolveRecord(vault, identifier, null);
+      var record = ResolveRecord(vault, identifier, allowedTypes);
       if (record != null || vault == null || string.IsNullOrWhiteSpace(identifier))
       {
         return record;
       }
 
       await vault.SyncDown().ConfigureAwait(false);
-      return ResolveRecord(vault, identifier, null);
+      return ResolveRecord(vault, identifier, allowedTypes);
     }
 
     public static SharedFolder FindSharedFolderForRecord(VaultOnline vault, string recordUid, string folderUidHint = null)

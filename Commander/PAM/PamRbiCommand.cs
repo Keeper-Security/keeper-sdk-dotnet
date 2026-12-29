@@ -87,6 +87,8 @@ namespace Commander.PAM
                     IgnoreServerCert = options.IgnoreServerCert,
                     AllowFileUploads = options.AllowFileUploads,
                     AllowFileDownloads = options.AllowFileDownloads,
+                    SuppressJsDialogs = options.SuppressJsDialogs,
+                    AcceptedLanguageCodes = options.AcceptedLanguageCodes ?? options.AcceptLanguageAlias,
                     AllowedUrls = ToListOrNull(options.AllowedUrls),
                     AllowedResourceUrls = ToListOrNull(options.AllowedResourceUrls),
                     AutofillTargets = ToListOrNull(options.AutofillTargets),
@@ -142,10 +144,12 @@ namespace Commander.PAM
         [Value(0, Required = false, HelpText = "Command: edit (default)")]
         public string Command { get; set; }
 
-        [Value(1, Required = false, HelpText = "pamRemoteBrowser or pamCloudResource record UID / title")]
+        [Value(1, Required = false, HelpText = PamRecordTypes.RemoteBrowser + " or "
+            + PamRecordTypes.CloudResource + " record UID / title")]
         public string Record { get; set; }
 
-        [Option('r', "record", Required = false, HelpText = "pamRemoteBrowser or pamCloudResource record UID or path")]
+        [Option('r', "record", Required = false, HelpText = PamRecordTypes.RemoteBrowser + " or "
+            + PamRecordTypes.CloudResource + " record UID or path")]
         public string RecordFlag { get; set; }
 
         [Option('c', "configuration", Required = false, HelpText = "PAM Configuration UID or title")]
@@ -177,6 +181,17 @@ namespace Commander.PAM
         [Option("allow-file-downloads", Required = false,
             HelpText = "Allow file downloads in RBI sessions: on, off, default")]
         public string AllowFileDownloads { get; set; }
+
+        [Option("suppress-js-dialogs", Required = false,
+            HelpText = "Suppress JavaScript dialogs: on, off, or default")]
+        public string SuppressJsDialogs { get; set; }
+
+        [Option("accepted-language-codes", Required = false,
+            HelpText = "HTTP Accept-Language value; empty or default clears")]
+        public string AcceptedLanguageCodes { get; set; }
+
+        [Option("accept-language", Required = false, Hidden = true)]
+        public string AcceptLanguageAlias { get; set; }
 
         [Option("allowed-urls", Separator = ',', Required = false,
             HelpText = "Allowed URL patterns (repeatable / comma-separated; replaces existing). Use empty string to clear.")]

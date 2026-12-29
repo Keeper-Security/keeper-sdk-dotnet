@@ -15,13 +15,13 @@ namespace KeeperSecurity.Plugins.PAM
       "pamDirectory",
       "pamDatabase",
       "pamMachine",
-      "pamRemoteBrowser");
+      RemoteBrowser);
 
     public static readonly HashSet<string> Resource = Create(
       "pamMachine",
       "pamDatabase",
       "pamDirectory",
-      "pamRemoteBrowser");
+      RemoteBrowser);
 
     public const string RemoteBrowser = "pamRemoteBrowser";
     public const string CloudResource = "pamCloudResource";
@@ -63,7 +63,7 @@ namespace KeeperSecurity.Plugins.PAM
       "pamMachine",
       "pamDirectory",
       "pamDatabase",
-      "pamRemoteBrowser");
+      RemoteBrowser);
 
     public static readonly HashSet<string> Script = Create(
       "pamUser",

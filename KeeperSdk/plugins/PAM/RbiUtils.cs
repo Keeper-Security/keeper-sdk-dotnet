@@ -56,6 +56,7 @@ namespace KeeperSecurity.Plugins.PAM
       ValidateTriState(options.IgnoreServerCert, "--ignore-server-cert");
       ValidateTriState(options.AllowFileUploads, "--allow-file-uploads");
       ValidateTriState(options.AllowFileDownloads, "--allow-file-downloads");
+      ValidateTriState(options.SuppressJsDialogs, "--suppress-js-dialogs");
       ValidateTriState(options.AllowCopy, "--allow-copy");
       ValidateTriState(options.AllowPaste, "--allow-paste");
       ValidateTriState(options.DisableAudio, "--disable-audio");
@@ -117,6 +118,11 @@ namespace KeeperSecurity.Plugins.PAM
       connectionDirty |= ApplyConnectionToggle(connection, nameof(connection.AllowFileDownloads),
         v => connection.AllowFileDownloads = v, () => connection.AllowFileDownloads,
         options.AllowFileDownloads);
+      connectionDirty |= ApplyConnectionToggle(connection, nameof(connection.SuppressJsDialogs),
+        v => connection.SuppressJsDialogs = v, () => connection.SuppressJsDialogs,
+        options.SuppressJsDialogs);
+      connectionDirty |= ApplyConnectionText(options.AcceptedLanguageCodes,
+        v => connection.AcceptLanguage = v, () => connection.AcceptLanguage);
       connectionDirty |= ApplyConnectionString(connection, options.AllowedUrls,
         v => connection.AllowedUrlPatterns = v, () => connection.AllowedUrlPatterns);
       connectionDirty |= ApplyConnectionString(connection, options.AllowedResourceUrls,
@@ -295,6 +301,8 @@ namespace KeeperSecurity.Plugins.PAM
              || options.IgnoreServerCert != null
              || options.AllowFileUploads != null
              || options.AllowFileDownloads != null
+             || options.SuppressJsDialogs != null
+             || options.AcceptedLanguageCodes != null
              || HasMultiValueOption(options.AllowedUrls)
              || HasMultiValueOption(options.AllowedResourceUrls)
              || HasMultiValueOption(options.AutofillTargets)
@@ -324,7 +332,8 @@ namespace KeeperSecurity.Plugins.PAM
     {
       try
       {
-        return await PamVaultHelpers.ResolveRecordForEditAsync(vault, identifier).ConfigureAwait(false);
+        return await PamVaultHelpers.ResolveRecordForEditAsync(
+          vault, identifier, PamRecordTypes.RemoteBrowserIsolation).ConfigureAwait(false);
       }
       catch (PamRecordLookupException ex)
       {
@@ -548,6 +557,28 @@ namespace KeeperSecurity.Plugins.PAM
       }
 
       assign(newValue);
+      return true;
+    }
+
+    internal static bool ApplyConnectionText(string value, Action<string> assign, Func<string> current)
+    {
+      if (value == null)
+      {
+        return false;
+      }
+
+      var normalized = value.Trim();
+      if (normalized.Length == 0 || string.Equals(normalized, "default", StringComparison.OrdinalIgnoreCase))
+      {
+        normalized = null;
+      }
+
+      if (string.Equals(current(), normalized, StringComparison.Ordinal))
+      {
+        return false;
+      }
+
+      assign(normalized);
       return true;
     }
 

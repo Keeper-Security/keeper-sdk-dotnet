@@ -36,6 +36,12 @@ function Set-KeeperPamRbi {
         .Parameter AllowFileDownloads
         Allow file downloads in RBI sessions: on, off, or default. Alias: -fd.
 
+        .Parameter SuppressJsDialogs
+        Suppress JavaScript dialogs in browser sessions: on, off, or default.
+
+        .Parameter AcceptedLanguageCodes
+        HTTP Accept-Language value. Empty or default clears the override. Alias: -AcceptLanguage.
+
         .Parameter AllowedUrls
         Allowed URL patterns (comma-separated or array; replaces existing). Use empty string to clear. Alias: -au.
 
@@ -77,6 +83,7 @@ function Set-KeeperPamRbi {
         Set-KeeperPamRbi -r "My Browser" -c "AWS Config" -AllowedUrls "https://*.example.com"
         pam-rbi-edit -r "<uid>" -AllowFileDownloads on -SessionPersistence user
         Set-KeeperPamRbi -Record "<pamCloudResource-uid>" -Configuration "<pam-config-uid>" -RemoteBrowserIsolation on -SessionPersistence user
+        Set-KeeperPamRbi -Record "<pamCloudResource-uid>" -SuppressJsDialogs on -AcceptedLanguageCodes "en-US,en;q=0.9"
     #>
     [CmdletBinding()]
     Param (
@@ -122,6 +129,14 @@ function Set-KeeperPamRbi {
         [Alias('fd')]
         [ValidateSet('on', 'off', 'default')]
         [string] $AllowFileDownloads,
+
+        [Parameter()]
+        [ValidateSet('on', 'off', 'default')]
+        [string] $SuppressJsDialogs,
+
+        [Parameter()]
+        [Alias('AcceptLanguage')]
+        [string] $AcceptedLanguageCodes,
 
         [Parameter()]
         [Alias('au')]
@@ -192,7 +207,8 @@ function Set-KeeperPamRbi {
     $propertiesToMap = @(
         'Configuration', 'RemoteBrowserIsolation', 'ConnectionsRecording', 'KeyEvents',
         'AutofillCredentials', 'AllowUrlNavigation', 'IgnoreServerCert',
-        'AllowFileUploads', 'AllowFileDownloads', 'AllowCopy', 'AllowPaste',
+        'AllowFileUploads', 'AllowFileDownloads', 'SuppressJsDialogs', 'AcceptedLanguageCodes',
+        'AllowCopy', 'AllowPaste',
         'DisableAudio', 'SessionPersistence', 'AudioChannels', 'AudioBitDepth', 'AudioSampleRate'
     )
     $listProperties = @('AllowedUrls', 'AllowedResourceUrls', 'AutofillTargets')

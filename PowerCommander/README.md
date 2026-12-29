@@ -1127,6 +1127,8 @@ Official documentation (**Keeper Docs / GitBook**): **[Shared folder — without
     For a cloud resource:
     ```
     PS > Set-KeeperPamRbi -Record "<pamCloudResource-uid>" -Configuration "<pam-config-uid>" -RemoteBrowserIsolation on -SessionPersistence user
+    PS > Set-KeeperPamRbi -Record "<pamCloudResource-uid>" -SuppressJsDialogs on -AcceptedLanguageCodes "en-US,en;q=0.9"
+    PS > Set-KeeperPamRbi -Record "<pamCloudResource-uid>" -SuppressJsDialogs default -AcceptedLanguageCodes default
     ```
 
 66. Run PAM launch preflight

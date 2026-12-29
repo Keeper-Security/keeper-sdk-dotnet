@@ -46,6 +46,12 @@ namespace KeeperSecurity.Plugins.PAM
     /// </summary>
     public string AllowFileDownloads { get; set; }
 
+    /// <summary>Suppress JavaScript dialogs: on / off / default.</summary>
+    public string SuppressJsDialogs { get; set; }
+
+    /// <summary>HTTP Accept-Language value; empty or default clears the override.</summary>
+    public string AcceptedLanguageCodes { get; set; }
+
     /// <summary>URL allow-list patterns (joined with newlines).</summary>
     public IList<string> AllowedUrls { get; set; }
 

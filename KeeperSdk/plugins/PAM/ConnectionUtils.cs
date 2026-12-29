@@ -478,7 +478,8 @@ namespace KeeperSecurity.Plugins.PAM
     {
       try
       {
-        return await PamVaultHelpers.ResolveRecordForEditAsync(vault, identifier).ConfigureAwait(false);
+        var allowedTypes = PamRecordTypes.ConnectionResource.Concat(PamRecordTypes.Configuration);
+        return await PamVaultHelpers.ResolveRecordForEditAsync(vault, identifier, allowedTypes).ConfigureAwait(false);
       }
       catch (PamRecordLookupException ex)
       {

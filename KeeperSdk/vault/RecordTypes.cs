@@ -383,6 +383,14 @@ namespace KeeperSecurity.Vault
         [DataMember(Name = "allowFileDownloads", EmitDefaultValue = false)]
         public bool? AllowFileDownloads { get; set; }
 
+        /// <summary>Suppress JavaScript dialogs in the isolated browser.</summary>
+        [DataMember(Name = "suppressJsDialogs", EmitDefaultValue = false)]
+        public bool? SuppressJsDialogs { get; set; }
+
+        /// <summary>HTTP Accept-Language value sent by the isolated browser.</summary>
+        [DataMember(Name = "acceptLanguage", EmitDefaultValue = false)]
+        public string AcceptLanguage { get; set; }
+
         /// <summary>URL patterns the user may navigate to within the session.</summary>
         [DataMember(Name = "allowedUrlPatterns", EmitDefaultValue = false)]
         public string AllowedUrlPatterns { get; set; }
