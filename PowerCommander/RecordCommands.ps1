@@ -559,7 +559,7 @@ function script:ConvertTo-KeeperKeyValuePairInput {
 #   keyValuePairs.LABEL=... / c.keyValuePairs.LABEL=...   custom field labeled LABEL
 # An empty value clears the groups (or removes the named group / custom field).
 function script:Set-KeeperRecordKeyValuePairs {
-    param([KeeperSecurity.Vault.TypedRecord] $Record, [string] $FieldKey, $Value, [bool] $AutoMask = $true)
+    param([KeeperSecurity.Vault.TypedRecord] $Record, [string] $FieldKey, $Value, [bool] $AutoMask = $false)
     $custom = $false
     $label = ''
     if ($FieldKey -match '^(?i:f\.keyValuePairs)(?:\.(.*))?$') { $label = $Matches[1] }
@@ -852,9 +852,7 @@ function Show-KeeperClassicRecordDetail {
                 foreach ($group in $groups) {
                     if ($group.Name) { Write-DetailRow "  $($group.Name)" '' }
                     foreach ($pair in ($group.Pairs | Where-Object { $_.Key -or $_.Value })) {
-                        $text = if ([KeeperSecurity.Vault.KeyValuePairsUtils]::IsPasswordKey($pair.Key)) {
-                            [KeeperSecurity.Vault.RecordSecurity]::Mask($pair.Value, $Unmask.IsPresent)
-                        } else { $pair.Value }
+                        $text = [KeeperSecurity.Vault.RecordSecurity]::Mask($pair.Value, $Unmask.IsPresent)
                         if ($pair.Notes) { $text += "  ($($pair.Notes))" }
                         Write-DetailRow "    $($pair.Key)" $text
                     }
@@ -1910,9 +1908,12 @@ function Add-KeeperRecord {
 	The file name is the group name unless NAME is given. Repeatable. YAML/TOML need YamlDotNet.dll /
 	Tomlyn.dll in the module folder.
 
+	.Parameter AutoMask
+	Move password-like keys (password, secret, token, API_KEY...) out of the group into masked custom
+	password fields. Off by default: every variable stays in its group.
+
 	.Parameter NoAutoMask
-	Keep password-like keys (password, secret, token, API_KEY...) as plain pairs instead of storing them
-	as masked custom password fields.
+	Deprecated, has no effect: keeping password-like keys in the group is the default.
 
 	.Parameter Fields
 	A list of record Fields. See DESCRIPTION
@@ -2025,6 +2026,7 @@ function Add-KeeperRecord {
         [Parameter()] [ValidateSet('table', 'json')] [string] $Format = 'table',
         [Parameter()] [string[]] $KeyValuePair,
         [Parameter()] [string[]] $KeyValueFile,
+        [Parameter()] [switch] $AutoMask,
         [Parameter()] [switch] $NoAutoMask,
         [Parameter(ValueFromRemainingArguments = $true)] $Extra
     )
@@ -2119,6 +2121,10 @@ function Add-KeeperRecord {
             foreach ($name in $emptyFields.Keys) {
                 $fields[$name] = $emptyFields[$name]
             }
+        }
+        if ($record -is [KeeperSecurity.Vault.TypedRecord]) {
+            # a property file always holds its keyValuePairs field with at least one group
+            [void][KeeperSecurity.Vault.KeyValuePairsRecordExtensions]::EnsureKeyValuePairsField($record)
         }
         if ($Title) {
             $record.Title = $Title
@@ -2305,7 +2311,7 @@ function Add-KeeperRecord {
             if ($pairValue -is [securestring]) {
                 $pairValue = (New-Object PSCredential 'a', $pairValue).GetNetworkCredential().Password
             }
-            Set-KeeperRecordKeyValuePairs -Record $record -FieldKey $spec.Key -Value $pairValue -AutoMask (-not $NoAutoMask.IsPresent)
+            Set-KeeperRecordKeyValuePairs -Record $record -FieldKey $spec.Key -Value $pairValue -AutoMask $AutoMask.IsPresent
         }
         $saveRecord = $true
     }

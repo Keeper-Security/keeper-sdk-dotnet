@@ -252,6 +252,8 @@ namespace Commander
                     Action = context.UpdateRecordCommand
                 });
 
+            PropertyFileCommands.Register(cli, context);
+
             cli.Commands.Add("download-attachment",
                 new ParseableCommand<DownloadAttachmentOptions>
                 {

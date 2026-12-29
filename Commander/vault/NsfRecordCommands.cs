@@ -214,7 +214,7 @@ namespace Commander
                 try
                 {
                     fieldDict = NsfHelpers.ParseFieldSpecs(fieldSpecs, options.GeneratePassword, out _,
-                        !options.NoAutoMask);
+                        options.AutoMask);
                 }
                 catch (ArgumentException ex)
                 {
@@ -233,6 +233,8 @@ namespace Commander
                 fieldDict = new Dictionary<string, object>();
             if (fieldDict != null)
                 ResolveNsfPasswordFields(context, fieldDict, null, options.GeneratePassword, options.GeneratePassphrase);
+
+            fieldDict = NsfHelpers.EnsurePropertyFileGroup(fieldDict, options.RecordType);
 
             try
             {
@@ -290,7 +292,7 @@ namespace Commander
                 try
                 {
                     fieldDict = NsfHelpers.ParseFieldSpecs(fieldSpecs, options.GeneratePassword, out parsedCount,
-                        !options.NoAutoMask);
+                        options.AutoMask);
                 }
                 catch (ArgumentException ex)
                 {

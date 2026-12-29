@@ -276,7 +276,7 @@ function Script:Get-KeeperNSFFieldSpecsWithPairs {
 }
 
 # Adds keyValuePairs group(s) from a field spec to the NSF field dictionary.
-# Password-like keys become c.password.<label> custom fields unless AutoMask is off.
+# Password-like keys become c.password.<label> custom fields only when AutoMask is on.
 function Script:Add-KeeperNSFKeyValuePairsSpec {
     Param($FieldDict, [string] $Key, [string] $Value, [bool] $AutoMask)
 
@@ -332,6 +332,26 @@ function Script:Get-KeeperNSFPairGroups {
     return , $groups
 }
 
+# The group an update replaces: same id, else a unique name (or an id given as the name), else the first group
+# for a single unnamed update. -1 means the update is a new group. An ambiguous name is an error listing the ids.
+function Script:Find-KeeperNSFPairGroupIndex {
+    Param($Groups, $Update, [bool] $SingleUpdate)
+
+    if ($Update.Id) {
+        for ($i = 0; $i -lt $Groups.Count; $i++) { if ($Groups[$i].Id -ceq $Update.Id) { return $i } }
+    }
+    if ($Update.Name) { return [KeeperSecurity.Vault.KeyValuePairsUtils]::FindGroupIndex($Groups, $Update.Name) }
+    if ($SingleUpdate -and $Groups.Count -gt 0) { return 0 }
+    return -1
+}
+
+# The update keeps the replaced group's id (and its name unless it was matched by its own id).
+function Script:Set-KeeperNSFPairGroupIdentity {
+    Param($Existing, $Update)
+
+    if ($Existing.Id -cne $Update.Id) { $Update.Name = $Existing.Name; $Update.Id = $Existing.Id }
+}
+
 # Merges keyValuePairs updates into the groups already stored on an NSF record (update only),
 # so named groups that are not mentioned are preserved.
 function Script:Merge-KeeperNSFKeyValuePairs {
@@ -351,17 +371,17 @@ function Script:Merge-KeeperNSFKeyValuePairs {
         }
         $current = Get-KeeperNSFPairGroups -Field $existingField
         $affected = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $firstGroupId = if ($current.Count -gt 0) { $current[0].Id } else { $null }
 
         foreach ($entry in $standard) {
             $value = $Fields[$entry.Key]
             if ($value -isnot [object[]]) { continue }
             foreach ($update in $value) {
                 if ($update -isnot [KeeperSecurity.Vault.FieldTypeKeyValuePairs]) { continue }
-                $index = -1
-                for ($i = 0; $i -lt $current.Count; $i++) { if ($current[$i].Name -ceq $update.Name) { $index = $i; break } }
-                [void]$affected.Add([string]$update.Name)
+                $index = Find-KeeperNSFPairGroupIndex -Groups $current -Update $update -SingleUpdate (@($value).Count -eq 1)
+                [void]$affected.Add($(if ($index -ge 0) { [string]$current[$index].Name } else { [string]$update.Name }))
                 if ($index -ge 0) {
-                    $update.Id = $current[$index].Id
+                    Set-KeeperNSFPairGroupIdentity -Existing $current[$index] -Update $update
                     if ($update.Pairs.Count -gt 0) { $current[$index] = $update } else { $current.RemoveAt($index) }
                 }
                 elseif ($update.Pairs.Count -gt 0) {
@@ -377,8 +397,10 @@ function Script:Merge-KeeperNSFKeyValuePairs {
         }
         else {
             foreach ($entry in @($standard | Where-Object { $_.Label -and $Fields[$_.Key] -is [string] -and $Fields[$_.Key].Length -eq 0 })) {
-                [void]$affected.Add($entry.Label)
-                for ($i = $current.Count - 1; $i -ge 0; $i--) { if ($current[$i].Name -ceq $entry.Label) { $current.RemoveAt($i) } }
+                $removeIndex = [KeeperSecurity.Vault.KeyValuePairsUtils]::FindGroupIndex($current, $entry.Label)
+                if ($removeIndex -lt 0) { continue }
+                [void]$affected.Add([string]$current[$removeIndex].Name)
+                $current.RemoveAt($removeIndex)
             }
         }
 
@@ -397,6 +419,10 @@ function Script:Merge-KeeperNSFKeyValuePairs {
         }
 
         foreach ($entry in $standard) { [void]$Fields.Remove($entry.Key) }
+        if ($current.Count -eq 0 -and [KeeperSecurity.Vault.KeyValuePairsUtils]::IsPropertyFileType($Record.Type)) {
+            # a property file always holds at least one group
+            $current.Add([KeeperSecurity.Vault.KeyValuePairsUtils]::NewGroup($null, '', $firstGroupId))
+        }
         $Fields['f.keyValuePairs'] = [object[]]$current.ToArray()
     }
 
@@ -408,9 +434,8 @@ function Script:Merge-KeeperNSFKeyValuePairs {
         $current = Get-KeeperNSFPairGroups -Field $existingField
         foreach ($update in $updates) {
             if ($update -isnot [KeeperSecurity.Vault.FieldTypeKeyValuePairs]) { continue }
-            $index = -1
-            for ($i = 0; $i -lt $current.Count; $i++) { if ($current[$i].Name -ceq $update.Name) { $index = $i; break } }
-            if ($index -ge 0) { $update.Id = $current[$index].Id; $current[$index] = $update } else { $current.Add($update) }
+            $index = Find-KeeperNSFPairGroupIndex -Groups $current -Update $update -SingleUpdate $false
+            if ($index -ge 0) { Set-KeeperNSFPairGroupIdentity -Existing $current[$index] -Update $update; $current[$index] = $update } else { $current.Add($update) }
         }
         $Fields[$entry.Key] = [object[]]$current.ToArray()
     }
@@ -432,7 +457,7 @@ function Script:Parse-KeeperNSFFieldSpecs {
         [string[]] $FieldSpecs,
 
         [Parameter()]
-        [bool] $AutoMask = $true
+        [bool] $AutoMask = $false
     )
 
     $fieldDict = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase)
@@ -555,8 +580,11 @@ function Add-KeeperNSFRecord {
 	.Parameter KeyValueFile
 	Loads a .env, .properties, .json, .yaml, .yml or .toml file as a keyValuePairs group: [NAME=]FILE. Repeatable.
 
+	.Parameter AutoMask
+	Move password-like keys (password, secret, token, API_KEY...) into masked password fields. Off by default.
+
 	.Parameter NoAutoMask
-	Keep password-like keys (password, secret, token, API_KEY...) as plain pairs instead of masked password fields.
+	Deprecated, has no effect: keeping password-like keys in the group is the default.
 
 	.Parameter GeneratePassword
 	When present, generates a random password via CryptoUtils.GeneratePassword and stores it on the
@@ -642,6 +670,7 @@ function Add-KeeperNSFRecord {
         [string[]] $KeyValueFile,
 
         [Parameter()]
+        [switch] $AutoMask,
         [switch] $NoAutoMask,
 
         [Parameter(ValueFromRemainingArguments = $true)]
@@ -691,7 +720,7 @@ function Add-KeeperNSFRecord {
     if (($Fields -and $Fields.Count -gt 0) -or $GeneratePassword.IsPresent -or $generatePassphrase) {
         $fieldDict = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase)
         if ($Fields) {
-            try { $parsed = Parse-KeeperNSFFieldSpecs -FieldSpecs $Fields -AutoMask (-not $NoAutoMask.IsPresent) }
+            try { $parsed = Parse-KeeperNSFFieldSpecs -FieldSpecs $Fields -AutoMask $AutoMask.IsPresent }
             catch [System.ArgumentException] {
                 Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
                 return
@@ -726,6 +755,12 @@ function Add-KeeperNSFRecord {
             }
         }
         elseif (-not (Resolve-KeeperGeneratedFieldValues -Fields $fieldDict -Policy $passwordPolicy)) { return }
+    }
+
+    if ([KeeperSecurity.Vault.KeyValuePairsUtils]::IsPropertyFileType($RecordType) -and -not ($fieldDict -and $fieldDict.ContainsKey('f.keyValuePairs'))) {
+        # a new property file holds one (empty) group
+        if (-not $fieldDict) { $fieldDict = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase) }
+        $fieldDict['f.keyValuePairs'] = [object[]]@([KeeperSecurity.Vault.KeyValuePairsUtils]::NewGroup($null))
     }
 
     try {
@@ -1030,8 +1065,11 @@ function Edit-KeeperNSFRecord {
 	.Parameter KeyValueFile
 	Loads a .env, .properties, .json, .yaml, .yml or .toml file as a keyValuePairs group: [NAME=]FILE. Repeatable.
 
+	.Parameter AutoMask
+	Move password-like keys into masked password fields. Off by default.
+
 	.Parameter NoAutoMask
-	Keep password-like keys as plain pairs instead of masked password fields.
+	Deprecated, has no effect: keeping password-like keys in the group is the default.
 
 	.Parameter GeneratePassword
 	When present, generates a random password via CryptoUtils.GeneratePassword and stores it on the
@@ -1102,6 +1140,7 @@ function Edit-KeeperNSFRecord {
         [string[]] $KeyValueFile,
 
         [Parameter()]
+        [switch] $AutoMask,
         [switch] $NoAutoMask,
 
         [Parameter(ValueFromRemainingArguments = $true)]
@@ -1171,7 +1210,7 @@ function Edit-KeeperNSFRecord {
     if ($hasFields -or $GeneratePassword.IsPresent -or $generatePassphrase) {
         $fieldDict = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase)
         if ($hasFields) {
-            try { $parsed = Parse-KeeperNSFFieldSpecs -FieldSpecs $Fields -AutoMask (-not $NoAutoMask.IsPresent) }
+            try { $parsed = Parse-KeeperNSFFieldSpecs -FieldSpecs $Fields -AutoMask $AutoMask.IsPresent }
             catch [System.ArgumentException] {
                 Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
                 return

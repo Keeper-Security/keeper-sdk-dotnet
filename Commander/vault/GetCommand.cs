@@ -283,9 +283,7 @@ namespace Commander
 
                             foreach (var pair in pairs)
                             {
-                                var line = KeyValuePairsUtils.IsPasswordKey(pair.Key)
-                                    ? RecordSecurity.Mask(pair.Value, unmask)
-                                    : pair.Value ?? "";
+                                var line = RecordSecurity.Mask(pair.Value, unmask) ?? "";
                                 if (!string.IsNullOrEmpty(pair.Notes)) line += $"  ({pair.Notes})";
                                 tab.AddRow($"    {pair.Key}:", line);
                             }

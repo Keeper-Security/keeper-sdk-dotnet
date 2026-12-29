@@ -1023,19 +1023,19 @@ namespace Commander
             if (value is IDictionary dictionary)
             {
                 var pairObject = dictionary.Contains("key") && dictionary.Contains("value");
-                var key = pairObject ? dictionary["key"]?.ToString() : null;
                 var result = new Dictionary<string, object>();
                 foreach (DictionaryEntry entry in dictionary)
                 {
                     if (entry.Key is not string property) continue;
-                    if (pairObject && string.Equals(property, "value", StringComparison.Ordinal)
-                        && KeyValuePairsUtils.IsPasswordKey(key))
+                    if (pairObject && string.Equals(property, "value", StringComparison.Ordinal))
                     {
                         result[property] = RecordSecurity.Mask(entry.Value?.ToString(), false);
                     }
-                    else if (!pairObject && KeyValuePairsUtils.IsPasswordKey(property))
+                    else if (!pairObject && entry.Value != null && entry.Value is not IDictionary
+                             && (entry.Value is string || entry.Value is not IEnumerable)
+                             && KeyValuePairsUtils.IsPasswordKey(property))
                     {
-                        result[property] = RecordSecurity.Mask(entry.Value?.ToString(), false);
+                        result[property] = RecordSecurity.Mask(entry.Value.ToString(), false);
                     }
                     else
                     {

@@ -22,6 +22,129 @@ namespace KeeperSecurity.Vault
             "api key", "private key", "secret key", "access key", "client secret",
         };
 
+        /// <summary>The record type that holds "keyValuePairs" variable groups.</summary>
+        public const string PropertyFileRecordType = "propertyFile";
+
+        /// <summary>True when <paramref name="recordType"/> is the propertyFile record type.</summary>
+        public static bool IsPropertyFileType(string recordType) =>
+            string.Equals(recordType, PropertyFileRecordType, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Index of the group named by <paramref name="selector"/>: its id, otherwise its name when exactly one group
+        /// has it (an exact match first, then a case-insensitive one). An empty selector selects the first group.
+        /// Returns -1 when nothing matches.
+        /// </summary>
+        /// <exception cref="ArgumentException">More than one group has the name; the message lists the group ids.</exception>
+        public static int FindGroupIndex(IList<FieldTypeKeyValuePairs> groups, string selector)
+        {
+            if (groups == null || groups.Count == 0) return -1;
+            if (string.IsNullOrEmpty(selector)) return 0;
+
+            for (var i = 0; i < groups.Count; i++)
+            {
+                if (!string.IsNullOrEmpty(groups[i]?.Id) && string.Equals(groups[i].Id, selector, StringComparison.Ordinal)) return i;
+            }
+
+            foreach (var comparison in new[] { StringComparison.Ordinal, StringComparison.OrdinalIgnoreCase })
+            {
+                var matches = Enumerable.Range(0, groups.Count)
+                    .Where(i => groups[i] != null && string.Equals(groups[i].Name ?? "", selector, comparison))
+                    .ToList();
+                if (matches.Count == 1) return matches[0];
+                if (matches.Count > 1)
+                {
+                    throw new ArgumentException(
+                        $"More than one variable group is named \"{selector}\". Use the group id: " +
+                        string.Join(", ", matches.Select(i => groups[i].Id)));
+                }
+            }
+
+            return -1;
+        }
+
+        /// <summary>A group holds at most this many variables.</summary>
+        public const int MaxVariables = 10000;
+
+        // ECMAScript WhiteSpace + LineTerminator: exactly what the Vault's String.prototype.trim() removes.
+        // C# Trim() differs: it also removes U+001C-U+001F and U+0085 but keeps U+FEFF.
+        internal static readonly char[] JsWhitespaceChars =
+            ("\t\n\u000b\u000c\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
+             "\u2028\u2029\u202f\u205f\u3000\ufeff").ToCharArray();
+
+        /// <summary>Trims like JavaScript's <c>String.prototype.trim()</c>, as the Keeper Vault does.</summary>
+        public static string JsTrim(string text) => text?.Trim(JsWhitespaceChars) ?? "";
+
+        /// <summary>
+        /// The Vault's save normalization of a group's variables (<c>toPersistablePairs</c>): names are trimmed and rows
+        /// without a name are dropped. A later row is dropped when its name was seen before with the same value as the
+        /// first row of that name; any other repeat is kept (it is a conflict). Values and notes are kept as written.
+        /// </summary>
+        public static List<KeyValuePairEntry> CollapseIdentical(IEnumerable<KeyValuePairEntry> pairs)
+        {
+            var firstValue = new Dictionary<string, string>(StringComparer.Ordinal);
+            var result = new List<KeyValuePairEntry>();
+            foreach (var pair in pairs ?? Enumerable.Empty<KeyValuePairEntry>())
+            {
+                var key = JsTrim(pair?.Key);
+                if (key.Length == 0) continue;
+                var value = pair.Value ?? "";
+                if (firstValue.TryGetValue(key, out var first) && string.Equals(first, value, StringComparison.Ordinal)) continue;
+                if (!firstValue.ContainsKey(key)) firstValue[key] = value;
+                result.Add(new KeyValuePairEntry { Key = key, Value = value, Notes = pair.Notes ?? "", ExtensionData = pair.ExtensionData });
+            }
+
+            return result;
+        }
+
+        /// <summary>Names that repeat with values that differ (compared after trimming), in order of first appearance.</summary>
+        public static List<string> FindConflictingKeys(IEnumerable<KeyValuePairEntry> pairs)
+        {
+            var values = new List<(string Key, HashSet<string> Values)>();
+            var index = new Dictionary<string, int>(StringComparer.Ordinal);
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var pair in pairs ?? Enumerable.Empty<KeyValuePairEntry>())
+            {
+                var key = JsTrim(pair?.Key);
+                if (key.Length == 0) continue;
+                if (!index.TryGetValue(key, out var i))
+                {
+                    i = values.Count;
+                    index[key] = i;
+                    values.Add((key, new HashSet<string>(StringComparer.Ordinal)));
+                    counts[key] = 0;
+                }
+
+                counts[key]++;
+                values[i].Values.Add(JsTrim(pair.Value));
+            }
+
+            return values.Where(x => counts[x.Key] > 1 && x.Values.Count > 1).Select(x => x.Key).ToList();
+        }
+
+        /// <summary>
+        /// Saves a group the way the Vault editor does: normalizes it with <see cref="CollapseIdentical"/>, then refuses
+        /// names that repeat with different values and groups over <see cref="MaxVariables"/> variables.
+        /// </summary>
+        /// <exception cref="ArgumentException">A name repeats with different values, or there are too many variables.</exception>
+        public static List<KeyValuePairEntry> PersistPairs(IEnumerable<KeyValuePairEntry> pairs, string context = "the group")
+        {
+            var result = CollapseIdentical(pairs);
+            var conflicts = FindConflictingKeys(result);
+            if (conflicts.Count > 0)
+            {
+                throw new ArgumentException(
+                    $"Variable names repeat with different values in {context}: {string.Join(", ", conflicts)}. " +
+                    "The Keeper Vault does not save a group like this; keep one value per name.");
+            }
+
+            if (result.Count > MaxVariables)
+            {
+                throw new ArgumentException($"A variable group can hold at most {MaxVariables} variables.");
+            }
+
+            return result;
+        }
+
         /// <summary>
         /// Creates a new pair; the key is trimmed.
         /// </summary>
@@ -29,7 +152,7 @@ namespace KeeperSecurity.Vault
         {
             return new KeyValuePairEntry
             {
-                Key = (key ?? "").Trim(),
+                Key = JsTrim(key),
                 Value = value ?? "",
                 Notes = notes ?? "",
             };
@@ -43,7 +166,7 @@ namespace KeeperSecurity.Vault
             return new FieldTypeKeyValuePairs
             {
                 Id = string.IsNullOrEmpty(id) ? CryptoUtils.GenerateUid() : id,
-                Name = (name ?? "").Trim(),
+                Name = JsTrim(name),
                 Pairs = pairs ?? new List<KeyValuePairEntry>(),
             };
         }
@@ -61,16 +184,16 @@ namespace KeeperSecurity.Vault
             {
                 foreach (var part in line.Split(';'))
                 {
-                    var entry = part.Trim();
+                    var entry = JsTrim(part);
                     if (entry.Length == 0) continue;
                     var eq = entry.IndexOf('=');
                     var key = eq >= 0 ? entry.Substring(0, eq) : entry;
-                    if (key.Trim().Length == 0)
+                    if (JsTrim(key).Length == 0)
                     {
                         throw new ArgumentException($"Invalid key/value pair \"{entry}\": key cannot be empty");
                     }
 
-                    pairs.Add(NewPair(key, eq >= 0 ? entry.Substring(eq + 1).Trim() : ""));
+                    pairs.Add(NewPair(key, eq >= 0 ? JsTrim(entry.Substring(eq + 1)) : ""));
                 }
             }
 
@@ -151,7 +274,7 @@ namespace KeeperSecurity.Vault
         }
 
         /// <summary>
-        /// Returns a copy of the group with the values of password-type keys masked.
+        /// Returns a copy of the group with every value masked (a variable is never masked differently because of its name).
         /// </summary>
         public static FieldTypeKeyValuePairs MaskGroup(FieldTypeKeyValuePairs group, bool unmask = false)
         {
@@ -162,7 +285,7 @@ namespace KeeperSecurity.Vault
                 Pairs = group.Pairs?.Select(pair => new KeyValuePairEntry
                 {
                     Key = pair.Key,
-                    Value = IsPasswordKey(pair.Key) ? RecordSecurity.Mask(pair.Value, unmask) : pair.Value,
+                    Value = RecordSecurity.Mask(pair.Value, unmask),
                     Notes = pair.Notes,
                     ExtensionData = pair.ExtensionData,
                 }).ToList() ?? new List<KeyValuePairEntry>(),

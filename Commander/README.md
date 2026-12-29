@@ -1,4 +1,4 @@
-# Commander CLI
+﻿# Commander CLI
 
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)](https://dotnet.microsoft.com/)
 [![License](https://img.shields.io/github/license/Keeper-Security/keeper-sdk-dotnet)](../LICENSE)
@@ -230,9 +230,36 @@ Put multiple assignments in one `-k` value, separated by semicolons. Repeat
 `f.keyValuePairs.NAME=...` adds or replaces the named standard group `NAME` while
 preserving other groups. `keyValuePairs.LABEL=...` addresses a custom key/value-pairs field
 labeled `LABEL`. Files support `.env`, `.properties`, `.json`, `.yaml`, `.yml`, and `.toml`;
-the file name is used as the group name unless `[NAME=]FILE` is specified. By default,
-password-like keys (for example `API_KEY`, `password`, and `token`) are stored as masked
-password fields; use `--no-auto-mask` to retain them as plain pairs. `add-record --syntax-help`
+the file name is used as the group name unless `[NAME=]FILE` is specified. Every variable
+stays in its group; use `--auto-mask` to move password-like keys (for example `API_KEY`,
+`password`, and `token`) into masked password fields (`--no-auto-mask` is deprecated and has no effect). `add-record --syntax-help`
+
+### Property file variables (`property-file`, alias `pf`)
+
+`property-file` edits the variable groups and variables of `propertyFile` records (classic and Keeper Drive) in the format the Keeper Vault uses.
+A group has a stable `id` (never changed), a name (not unique) and ordered variables (`key`, `value`, `notes`). A property file always keeps at least one group.
+Groups are selected with `-g/--group` by id or by a name that is unique in the record; without `--group` the first group is used.
+Values are never masked or moved because of their name; `get` masks every value in the table unless `--unmask` is given.
+
+| Command | What it does |
+|---|---|
+| `property-file list RECORD [--format json]` | Groups with id, name and variable count |
+| `property-file get RECORD [-g GROUP] [--format table\|json\|env\|properties] [--unmask] [--output FILE]` | Show or export variables (json/env/properties hold real values) |
+| `property-file create TITLE [KEY=VALUE ...] [--folder F] [--group-name N] [--file PATH] [--note KEY=NOTE]` | New record with one group |
+| `property-file set RECORD [KEY=VALUE ...] [-g GROUP] [--note KEY=NOTE]` | Add variables or change values and notes; new ones go last |
+| `property-file unset RECORD KEY ... [-g GROUP]` | Delete variables |
+| `property-file rename-key RECORD OLD NEW [-g GROUP]` | Rename a variable keeping value, note and position |
+| `property-file group-add RECORD [KEY=VALUE ...] [--name N] [--file PATH]` | Add a group |
+| `property-file group-rename RECORD -g GROUP --name N` | Rename a group (id unchanged) |
+| `property-file group-remove RECORD (-g GROUP \| --all)` | Delete groups (one empty group remains) |
+| `property-file import RECORD --file PATH [-g GROUP \| --new-group N] [--mode replace\|merge\|append] [--remove-key K] [--on-conflict P]` | Import local files |
+| `property-file resolve-duplicates RECORD [-g GROUP] --keep first\|last` | Keep one value per name that repeats with different values |
+
+Put `KEY=VALUE` arguments before options such as `--file`, `--note` and `--remove-key`, which take every following value (give several files as `--file a.env b.env`). Use `$BASE64:<base64>` for values with awkward characters.
+`--expected-revision N` makes an edit fail without changes when the record revision differs.
+Variables are saved with the Vault's rules: names are trimmed (JavaScript `trim()` rules), identical repeats collapse, and a name that repeats with different values is refused
+(use `resolve-duplicates`, `set NAME=VALUE` or `unset NAME`). Import rules: `replace`/`merge` are all-or-nothing (512 KiB, 10,000 variables, errors by line, never with values);
+`append` follows the Vault's import dialog, skips and reports unusable lines, and settles conflicts with `--on-conflict keep-existing|keep-imported` (default: fail and list the names).
 
 NSF CLI compatibility: `nsf-record-add` now requires `--title` and `-t/--type` instead of a positional title and an implicit `login` type. `nsf-share-record` requires `-r/--role` for grants instead of defaulting to `viewer`; existing scripts should add `-r viewer` where appropriate. Sharing also accepts `--contacts-only` and `--rotate-on-expiration`.
 

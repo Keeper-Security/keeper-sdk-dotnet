@@ -599,20 +599,16 @@ function ConvertFrom-KdNsfKeyValuePairsJson {
     return $parsed
 }
 
-# Masks values of password-like keys inside a parsed keyValuePairs group / pair / list.
+# Masks every pair value inside a parsed keyValuePairs group / pair / list.
 function Hide-KdNsfKeyValuePairs {
     Param($Value)
 
     if ($Value -is [System.Management.Automation.PSCustomObject]) {
         $names = @($Value.PSObject.Properties.Name)
         $isPair = ($names -contains 'key') -and ($names -contains 'value')
-        $pairKey = if ($isPair) { [string]$Value.key } else { $null }
         $result = [ordered]@{}
         foreach ($property in $Value.PSObject.Properties) {
-            if ($isPair -and $property.Name -ceq 'value' -and [KeeperSecurity.Vault.KeyValuePairsUtils]::IsPasswordKey($pairKey)) {
-                $result[$property.Name] = [KeeperSecurity.Vault.RecordSecurity]::Mask([string]$property.Value, $false)
-            }
-            elseif (-not $isPair -and [KeeperSecurity.Vault.KeyValuePairsUtils]::IsPasswordKey($property.Name)) {
+            if ($isPair -and $property.Name -ceq 'value') {
                 $result[$property.Name] = [KeeperSecurity.Vault.RecordSecurity]::Mask([string]$property.Value, $false)
             }
             else {

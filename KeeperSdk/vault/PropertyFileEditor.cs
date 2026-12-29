@@ -1,0 +1,584 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace KeeperSecurity.Vault
+{
+    /// <summary>How a repeated variable name with different values is settled when files are imported.</summary>
+    public enum PropertyFileConflictPolicy
+    {
+        /// <summary>Fail and list the names.</summary>
+        Fail,
+        /// <summary>Keep the group's value, or the first one in the files.</summary>
+        KeepExisting,
+        /// <summary>Keep the last value in the files.</summary>
+        KeepImported,
+    }
+
+    /// <summary>How <see cref="PropertyFileEditor.ImportVariables"/> combines imported variables with a group.</summary>
+    public enum PropertyFileImportMode
+    {
+        /// <summary>The group holds exactly the imported variables (the Vault's programmatic import).</summary>
+        Replace,
+        /// <summary>Same names are updated in place, new names are added at the end; names can be removed.</summary>
+        Merge,
+        /// <summary>Imported variables are added after the existing ones; conflicts follow a policy (the Vault's import dialog).</summary>
+        Append,
+    }
+
+    /// <summary>
+    /// Edits the variable groups and variables of a propertyFile record the way the Keeper Vault does:
+    /// variables are trimmed, identical repeats collapse, a name never repeats with different values, and a group's
+    /// id never changes. All operations change the in-memory record; saving it is up to the caller.
+    /// </summary>
+    public static class PropertyFileEditor
+    {
+        /// <summary>The mask shown instead of a value.</summary>
+        public const string Mask = "********";
+
+        /// <summary>Raised for a request that cannot be applied; the message never carries a value.</summary>
+        public static ArgumentException Error(string message) => new ArgumentException(message);
+
+        /// <summary>The record's variable groups, ready to edit (a property file always holds at least one).</summary>
+        /// <exception cref="ArgumentException">The record is not a property file.</exception>
+        public static IList<FieldTypeKeyValuePairs> RequireGroups(TypedRecord record)
+        {
+            if (record == null || !KeyValuePairsUtils.IsPropertyFileType(record.TypeName))
+            {
+                throw Error($"The record is not a property file (record type \"{KeyValuePairsUtils.PropertyFileRecordType}\").");
+            }
+
+            return record.EnsureKeyValuePairsField().Values;
+        }
+
+        /// <summary>The group named by an id or a unique name; the first group when <paramref name="selector"/> is empty.</summary>
+        /// <exception cref="ArgumentException">Not found, or the name is ambiguous (the message lists the ids).</exception>
+        public static FieldTypeKeyValuePairs FindGroup(IList<FieldTypeKeyValuePairs> groups, string selector)
+        {
+            var index = KeyValuePairsUtils.FindGroupIndex(groups, selector);
+            if (index < 0)
+            {
+                throw Error(string.IsNullOrEmpty(selector)
+                    ? "The record has no variable groups."
+                    : $"Variable group \"{selector}\" was not found.");
+            }
+
+            return groups[index];
+        }
+
+        /// <summary>A short label for messages: the name, or the id for an unnamed group.</summary>
+        public static string GroupLabel(FieldTypeKeyValuePairs group) =>
+            string.IsNullOrEmpty(group.Name) ? $"(unnamed) {group.Id}" : $"{group.Name} ({group.Id})";
+
+        private static string Context(FieldTypeKeyValuePairs group) => $"variable group {GroupLabel(group)}";
+
+        private static string NormalizeKey(string key)
+        {
+            var trimmed = KeyValuePairsUtils.JsTrim(key);
+            if (trimmed.Length == 0) throw Error("A variable name cannot be empty.");
+            return trimmed;
+        }
+
+        /// <summary>
+        /// Sets variables by name (compared after trimming). Every row of an existing name gets the new value (and the
+        /// new note when one is given), so setting a repeated name also resolves it; a new name is added at the end.
+        /// </summary>
+        /// <param name="group">The group to change.</param>
+        /// <param name="updates">Key, value and note. A null value keeps the existing value (a note-only change); a null note keeps the existing note.</param>
+        /// <returns>The number of variables updated and added.</returns>
+        public static (int Updated, int Added) SetVariables(FieldTypeKeyValuePairs group,
+            IEnumerable<(string Key, string Value, string Notes)> updates)
+        {
+            var result = group.Pairs.Select(Copy).ToList();
+            int updated = 0, added = 0;
+            foreach (var update in updates)
+            {
+                var key = NormalizeKey(update.Key);
+                var matches = result.Where(p => KeyValuePairsUtils.JsTrim(p.Key) == key).ToList();
+                if (matches.Count > 0)
+                {
+                    foreach (var existing in matches)
+                    {
+                        if (update.Value != null) existing.Value = update.Value;
+                        if (update.Notes != null) existing.Notes = update.Notes;
+                    }
+
+                    updated++;
+                }
+                else
+                {
+                    if (update.Value == null) throw Error($"Variable \"{key}\" was not found; give a value to add it.");
+                    result.Add(KeyValuePairsUtils.NewPair(key, update.Value, update.Notes ?? ""));
+                    added++;
+                }
+            }
+
+            group.Pairs = KeyValuePairsUtils.PersistPairs(result, Context(group));
+            return (updated, added);
+        }
+
+        /// <summary>Sets one variable (see <see cref="SetVariables"/>). Returns <c>true</c> when it was added, <c>false</c> when it was updated.</summary>
+        public static bool SetVariable(FieldTypeKeyValuePairs group, string key, string value, string notes = null) =>
+            SetVariables(group, new[] { (key, value, notes) }).Added > 0;
+
+        /// <summary>Removes every row of the given names. Returns the names that were not found.</summary>
+        public static List<string> RemoveVariables(FieldTypeKeyValuePairs group, IEnumerable<string> keys)
+        {
+            var wanted = keys.Select(NormalizeKey).ToList();
+            var present = new HashSet<string>(group.Pairs.Select(p => KeyValuePairsUtils.JsTrim(p.Key)), StringComparer.Ordinal);
+            var missing = wanted.Where(k => !present.Contains(k)).ToList();
+            var remove = new HashSet<string>(wanted, StringComparer.Ordinal);
+            group.Pairs = group.Pairs.Where(p => !remove.Contains(KeyValuePairsUtils.JsTrim(p.Key))).Select(Copy).ToList();
+            return missing;
+        }
+
+        /// <summary>Renames a variable, keeping its value, note and position.</summary>
+        public static void RenameVariable(FieldTypeKeyValuePairs group, string oldKey, string newKey)
+        {
+            oldKey = NormalizeKey(oldKey);
+            newKey = NormalizeKey(newKey);
+            var present = new HashSet<string>(group.Pairs.Select(p => KeyValuePairsUtils.JsTrim(p.Key)), StringComparer.Ordinal);
+            if (!present.Contains(oldKey)) throw Error($"Variable \"{oldKey}\" was not found.");
+            if (oldKey != newKey && present.Contains(newKey)) throw Error($"Variable \"{newKey}\" already exists in the group.");
+            group.Pairs = group.Pairs.Select(p =>
+            {
+                var copy = Copy(p);
+                if (KeyValuePairsUtils.JsTrim(copy.Key) == oldKey) copy.Key = newKey;
+                return copy;
+            }).ToList();
+        }
+
+        /// <summary>Adds a group with a new id.</summary>
+        public static FieldTypeKeyValuePairs AddGroup(TypedRecord record, string name, IEnumerable<KeyValuePairEntry> pairs)
+        {
+            var groups = RequireGroups(record);
+            var group = KeyValuePairsUtils.NewGroup(new List<KeyValuePairEntry>(), name);
+            group.Pairs = KeyValuePairsUtils.PersistPairs(pairs ?? Enumerable.Empty<KeyValuePairEntry>(), Context(group));
+            // the empty default group of a new property file takes the first group that is added
+            if (groups.Count == 1 && groups[0].Pairs.Count == 0 && string.IsNullOrEmpty(groups[0].Name))
+            {
+                groups[0].Name = group.Name;
+                groups[0].Pairs = group.Pairs;
+                return groups[0];
+            }
+
+            groups.Add(group);
+            return group;
+        }
+
+        /// <summary>Renames a group; its id does not change.</summary>
+        public static void RenameGroup(FieldTypeKeyValuePairs group, string name) => group.Name = KeyValuePairsUtils.JsTrim(name);
+
+        /// <summary>
+        /// Removes the selected groups, or all of them. A property file always keeps one group: removing the last one
+        /// leaves an empty group with the same id.
+        /// </summary>
+        /// <returns>The number of groups removed.</returns>
+        public static int RemoveGroups(TypedRecord record, string selector, bool all)
+        {
+            var groups = RequireGroups(record);
+            var firstId = groups.Count > 0 ? groups[0].Id : null;
+            int removed;
+            if (all)
+            {
+                removed = groups.Count;
+                groups.Clear();
+            }
+            else
+            {
+                groups.Remove(FindGroup(groups, selector));
+                removed = 1;
+            }
+
+            if (groups.Count == 0) groups.Add(KeyValuePairsUtils.NewGroup(null, "", firstId));
+            return removed;
+        }
+
+        // -- duplicates and import -----------------------------------------------------------------------
+
+        private sealed class Occurrence
+        {
+            public string Value, Notes;
+            public int Index;
+        }
+
+        private sealed class Conflict
+        {
+            public string Key;
+            public List<Occurrence> Unique, All;
+        }
+
+        private static KeyValuePairEntry Copy(KeyValuePairEntry p) =>
+            new KeyValuePairEntry { Key = p.Key, Value = p.Value ?? "", Notes = p.Notes ?? "", ExtensionData = p.ExtensionData };
+
+        private static List<Occurrence> DedupeByValue(IEnumerable<Occurrence> occurrences)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            return occurrences.Where(o => seen.Add(KeyValuePairsUtils.JsTrim(o.Value))).ToList();
+        }
+
+        private static List<Conflict> BuildInlineConflicts(IList<KeyValuePairEntry> pairs)
+        {
+            var byKey = new List<(string Key, List<Occurrence> Occs)>();
+            var index = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (var i = 0; i < pairs.Count; i++)
+            {
+                var key = KeyValuePairsUtils.JsTrim(pairs[i].Key);
+                if (key.Length == 0) continue;
+                if (!index.TryGetValue(key, out var at))
+                {
+                    at = byKey.Count;
+                    index[key] = at;
+                    byKey.Add((key, new List<Occurrence>()));
+                }
+
+                byKey[at].Occs.Add(new Occurrence { Value = pairs[i].Value ?? "", Notes = pairs[i].Notes ?? "", Index = i });
+            }
+
+            var conflicts = new List<Conflict>();
+            foreach (var (key, occs) in byKey)
+            {
+                if (occs.Count < 2) continue;
+                var unique = DedupeByValue(occs);
+                if (unique.Count > 1) conflicts.Add(new Conflict { Key = key, Unique = unique, All = occs });
+            }
+
+            return conflicts;
+        }
+
+        private static Dictionary<string, List<int>> IndicesByKey(IList<KeyValuePairEntry> pairs, out List<string> order)
+        {
+            var result = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+            order = new List<string>();
+            for (var i = 0; i < pairs.Count; i++)
+            {
+                var key = KeyValuePairsUtils.JsTrim(pairs[i].Key);
+                if (key.Length == 0) continue;
+                if (!result.TryGetValue(key, out var list))
+                {
+                    list = new List<int>();
+                    result[key] = list;
+                    order.Add(key);
+                }
+
+                list.Add(i);
+            }
+
+            return result;
+        }
+
+        // splits imported variables into those that can be added as they are and conflicts
+        private static List<KeyValuePairEntry> DetectImportConflicts(IList<KeyValuePairEntry> imported,
+            IList<KeyValuePairEntry> existing, out List<Conflict> conflicts)
+        {
+            var existingByKey = IndicesByKey(existing, out _);
+            var importedByKey = IndicesByKey(imported, out var importedOrder);
+            var consumed = new HashSet<int>();
+            conflicts = new List<Conflict>();
+            foreach (var key in importedOrder)
+            {
+                var importedIndices = importedByKey[key];
+                existingByKey.TryGetValue(key, out var existingIndices);
+                existingIndices ??= new List<int>();
+                if (existingIndices.Count == 0 && importedIndices.Count < 2) continue;
+                var occs = existingIndices.Select(i => new Occurrence { Value = existing[i].Value ?? "", Notes = existing[i].Notes ?? "", Index = i })
+                    .Concat(importedIndices.Select(i => new Occurrence { Value = imported[i].Value ?? "", Notes = imported[i].Notes ?? "", Index = i }))
+                    .ToList();
+                var unique = DedupeByValue(occs);
+                foreach (var i in importedIndices) consumed.Add(i);
+                if (unique.Count > 1) conflicts.Add(new Conflict { Key = key, Unique = unique, All = occs });
+                else if (existingIndices.Count == 0) consumed.Remove(importedIndices[0]);
+            }
+
+            return imported.Where((_, i) => !consumed.Contains(i)).Select(Copy).ToList();
+        }
+
+        private static List<KeyValuePairEntry> ApplyResolutions(IEnumerable<KeyValuePairEntry> pairs,
+            List<(string Key, string Value, string Notes)> resolutions)
+        {
+            var resolved = new HashSet<string>(resolutions.Select(r => r.Key), StringComparer.Ordinal);
+            var result = pairs.Where(p => !resolved.Contains(KeyValuePairsUtils.JsTrim(p.Key))).Select(Copy).ToList();
+            foreach (var (key, value, notes) in resolutions) result.Add(KeyValuePairsUtils.NewPair(key, value, notes));
+            return result;
+        }
+
+        private static List<(string Key, string Value, string Notes)> ResolveConflicts(List<Conflict> conflicts,
+            PropertyFileConflictPolicy policy)
+        {
+            if (conflicts.Count > 0 && policy == PropertyFileConflictPolicy.Fail)
+            {
+                throw Error("These variable names already hold a different value, or repeat with different values: " +
+                            string.Join(", ", conflicts.Select(c => c.Key)) +
+                            ". Choose which value to keep (keep-existing or keep-imported), or change the variables first.");
+            }
+
+            return conflicts.Select(c =>
+            {
+                var chosen = policy == PropertyFileConflictPolicy.KeepExisting ? c.Unique[0] : c.All[c.All.Count - 1];
+                return (c.Key, chosen.Value, chosen.Notes);
+            }).ToList();
+        }
+
+        /// <summary>
+        /// The Vault's duplicate dialog for one group: keeps one value for every name that repeats with different values.
+        /// </summary>
+        /// <param name="group">The group to fix.</param>
+        /// <param name="keepFirst"><c>true</c> keeps the first value of a name, <c>false</c> the last.</param>
+        /// <returns>The names that were resolved.</returns>
+        public static List<string> ResolveDuplicates(FieldTypeKeyValuePairs group, bool keepFirst)
+        {
+            var working = KeyValuePairsUtils.CollapseIdentical(group.Pairs);
+            var conflicts = BuildInlineConflicts(working);
+            var resolutions = ResolveConflicts(conflicts,
+                keepFirst ? PropertyFileConflictPolicy.KeepExisting : PropertyFileConflictPolicy.KeepImported);
+            group.Pairs = KeyValuePairsUtils.CollapseIdentical(ApplyResolutions(working, resolutions));
+            return conflicts.Select(c => c.Key).ToList();
+        }
+
+        /// <summary>
+        /// Imports variables into a group. <see cref="PropertyFileImportMode.Replace"/> and <see cref="PropertyFileImportMode.Merge"/>
+        /// are the Vault's programmatic import; <see cref="PropertyFileImportMode.Append"/> is its import dialog: variables are added
+        /// after the existing ones, a name that already holds the same value is added once, and a name with a different value is a
+        /// conflict settled by <paramref name="policy"/> (the resolved variable moves to the end).
+        /// </summary>
+        /// <param name="group">The group to change.</param>
+        /// <param name="incoming">The imported variables, in order.</param>
+        /// <param name="mode">How to combine them with the group.</param>
+        /// <param name="removeKeys">Names to delete (merge only).</param>
+        /// <param name="policy">Conflict policy (append only).</param>
+        public static void ImportVariables(FieldTypeKeyValuePairs group, IList<KeyValuePairEntry> incoming,
+            PropertyFileImportMode mode, IEnumerable<string> removeKeys = null, PropertyFileConflictPolicy policy = PropertyFileConflictPolicy.Fail)
+        {
+            var context = Context(group);
+            if (mode == PropertyFileImportMode.Append)
+            {
+                var existing = group.Pairs.ToList();
+                List<KeyValuePairEntry> rows;
+                if (incoming.Count == 0)
+                {
+                    rows = existing.Select(Copy).ToList();
+                }
+                else
+                {
+                    var nonConflicting = DetectImportConflicts(incoming, existing, out var conflicts);
+                    var resolutions = ResolveConflicts(conflicts, policy);
+                    rows = (resolutions.Count > 0 ? ApplyResolutions(existing, resolutions) : existing.Select(Copy).ToList())
+                        .Concat(nonConflicting).ToList();
+                }
+
+                group.Pairs = KeyValuePairsUtils.PersistPairs(rows, context);
+                return;
+            }
+
+            List<KeyValuePairEntry> pairs;
+            if (mode == PropertyFileImportMode.Replace)
+            {
+                pairs = incoming.Select(Copy).ToList();
+            }
+            else
+            {
+                var removed = new HashSet<string>(removeKeys ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
+                var incomingByKey = new Dictionary<string, KeyValuePairEntry>(StringComparer.Ordinal);
+                foreach (var p in incoming) incomingByKey[p.Key] = p;
+                var existingKeys = new HashSet<string>(group.Pairs.Select(p => p.Key), StringComparer.Ordinal);
+                pairs = group.Pairs.Where(p => !removed.Contains(p.Key))
+                    .Select(p => Copy(incomingByKey.TryGetValue(p.Key, out var replacement) ? replacement : p)).ToList();
+                pairs.AddRange(incoming.Where(p => !existingKeys.Contains(p.Key)).Select(Copy));
+            }
+
+            if (pairs.Count > KeyValuePairsUtils.MaxVariables)
+            {
+                throw Error($"The import would exceed the limit of {KeyValuePairsUtils.MaxVariables} variables in {context}.");
+            }
+
+            // saved as computed: the strict parse already refused repeated names
+            group.Pairs = pairs;
+        }
+
+        // -- reading files -------------------------------------------------------------------------------
+
+        private static string FormatOrThrow(string path, string format)
+        {
+            format = string.IsNullOrEmpty(format) ? PropertyFileParsers.FormatForFile(path) : format.ToLowerInvariant();
+            if (format == null || !PropertyFileParsers.Formats.Contains(format))
+            {
+                throw Error($"Cannot tell the format of \"{Path.GetFileName(path)}\" from its name. Use one of: {string.Join(", ", PropertyFileParsers.Formats)}");
+            }
+
+            return format;
+        }
+
+        private static string ExpandPath(string path)
+        {
+            if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal))
+            {
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path.Substring(1).TrimStart('/', '\\'));
+            }
+
+            return path;
+        }
+
+        /// <summary>
+        /// Strictly reads a property file (all or nothing: any unusable line, repeated name, or a file over 512 KiB or
+        /// 10,000 variables fails with line-numbered errors that never include values).
+        /// </summary>
+        public static List<KeyValuePairEntry> ReadFileStrict(string path, string format = null)
+        {
+            path = ExpandPath(path);
+            format = FormatOrThrow(path, format);
+            if (!File.Exists(path)) throw Error($"File \"{path}\" does not exist or is not a regular file.");
+            if (new FileInfo(path).Length > PropertyFileParsers.MaxImportContentBytes)
+            {
+                throw Error($"\"{Path.GetFileName(path)}\": the file is larger than {PropertyFileParsers.MaxImportContentBytes} bytes.");
+            }
+
+            return PropertyFileParsers.ParseStrict(format, PropertyFileParsers.DecodeContent(File.ReadAllBytes(path)));
+        }
+
+        /// <summary>Largest file the lenient (import dialog style) read accepts.</summary>
+        public const int MaxLenientImportBytes = 10 * 1024 * 1024;
+
+        /// <summary>
+        /// Reads a property file the way the Vault's import dialog does: lines that cannot be used are skipped and reported
+        /// as warnings (naming lines, never values); repeated names are kept. A file that is empty, looks like HTML or XML,
+        /// or has nothing importable fails.
+        /// </summary>
+        public static List<KeyValuePairEntry> ReadFileLenient(string path, out List<string> warnings, string format = null)
+        {
+            path = ExpandPath(path);
+            format = FormatOrThrow(path, format);
+            if (!File.Exists(path)) throw Error($"File \"{path}\" does not exist or is not a regular file.");
+            var name = Path.GetFileName(path);
+            if (new FileInfo(path).Length > MaxLenientImportBytes) throw Error($"File \"{name}\" is larger than {MaxLenientImportBytes} bytes.");
+            var content = PropertyFileParsers.DecodeContent(File.ReadAllBytes(path));
+            if (KeyValuePairsUtils.JsTrim(content).Length == 0) throw Error($"\"{name}\": the file is empty.");
+            if (PropertyFileParsers.LooksLikeMarkup(content)) throw Error($"\"{name}\": the file appears to be HTML or XML, not a key-value config file.");
+            var result = PropertyFileParsers.Parse(format, content);
+            if (!result.Ok) throw Error($"\"{name}\": {result.Reason}");
+            warnings = result.Warnings.Select(w => $"\"{name}\": {w}").ToList();
+            return result.Pairs.Select(p => KeyValuePairsUtils.NewPair(p.Key, p.Value, p.Notes)).ToList();
+        }
+
+        // -- export --------------------------------------------------------------------------------------
+
+        private static readonly Regex EnvUnsafe = new Regex("[\\s\"'`#\\\\]", RegexOptions.Compiled);
+        private static readonly Regex NewLine = new Regex("\r\n|\r|\n", RegexOptions.Compiled);
+
+        private static string EnvValue(string value)
+        {
+            // a bare "==" would be read back as a base64 token; unquoted values are trimmed and cut at whitespace + "#"
+            if (!string.IsNullOrEmpty(value) && !EnvUnsafe.IsMatch(value) && value.IndexOfAny(KeyValuePairsUtils.JsWhitespaceChars) < 0
+                && value.Any(c => c != '='))
+            {
+                return value;
+            }
+
+            return "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "\\r").Replace("\t", "\\t") + "\"";
+        }
+
+        private static IEnumerable<string> CommentLines(string notes) =>
+            string.IsNullOrEmpty(notes)
+                ? Enumerable.Empty<string>()
+                : NewLine.Split(notes).Select(l => ("# " + l).TrimEnd(KeyValuePairsUtils.JsWhitespaceChars));
+
+        /// <summary>A .env document that the Vault's .env parser reads back to the same variables and notes.</summary>
+        public static string ToEnv(IEnumerable<KeyValuePairEntry> pairs)
+        {
+            var lines = new List<string>();
+            foreach (var pair in pairs)
+            {
+                lines.AddRange(CommentLines(pair.Notes));
+                lines.Add($"{pair.Key}={EnvValue(pair.Value ?? "")}");
+            }
+
+            return lines.Count == 0 ? "" : string.Join("\n", lines) + "\n";
+        }
+
+        private static string PropertiesEscape(string text, bool isKey)
+        {
+            var sb = new StringBuilder();
+            for (var i = 0; i < text.Length; i++)
+            {
+                var ch = text[i];
+                if (ch == '\\') sb.Append("\\\\");
+                else if (ch == '\n') sb.Append("\\n");
+                else if (ch == '\r') sb.Append("\\r");
+                else if (ch == '\t') sb.Append("\\t");
+                else if (ch == '\f') sb.Append("\\f");
+                else if (isKey && "=: #!".IndexOf(ch) >= 0) sb.Append('\\').Append(ch);
+                else if (!isKey && i == 0 && " #!=:".IndexOf(ch) >= 0) sb.Append('\\').Append(ch);
+                else if (ch < 0x20) sb.Append("\\u").Append(((int) ch).ToString("x4"));
+                else sb.Append(ch);
+            }
+
+            return sb.ToString();
+        }
+
+        /// <summary>A .properties document that the Vault's parser reads back to the same variables and notes.</summary>
+        public static string ToProperties(IEnumerable<KeyValuePairEntry> pairs)
+        {
+            var lines = new List<string>();
+            foreach (var pair in pairs)
+            {
+                lines.AddRange(CommentLines(pair.Notes));
+                lines.Add($"{PropertiesEscape(pair.Key, true)}={PropertiesEscape(pair.Value ?? "", false)}");
+            }
+
+            return lines.Count == 0 ? "" : string.Join("\n", lines) + "\n";
+        }
+
+        /// <summary>A JSON string literal.</summary>
+        public static string JsonQuote(string s)
+        {
+            var sb = new StringBuilder("\"");
+            foreach (var ch in s)
+            {
+                switch (ch)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (ch < ' ') sb.Append("\\u").Append(((int) ch).ToString("x4"));
+                        else sb.Append(ch);
+                        break;
+                }
+            }
+
+            return sb.Append('"').ToString();
+        }
+
+        /// <summary>A JSON array the Vault's JSON parser reads back to the same variables and notes.</summary>
+        public static string ToJsonPairs(IEnumerable<KeyValuePairEntry> pairs)
+        {
+            var items = pairs.Select(p =>
+            {
+                var item = $"  {{\n    \"key\": {JsonQuote(p.Key)},\n    \"value\": {JsonQuote(p.Value ?? "")}";
+                if (!string.IsNullOrEmpty(p.Notes)) item += $",\n    \"notes\": {JsonQuote(p.Notes)}";
+                return item + "\n  }";
+            }).ToList();
+            return items.Count == 0 ? "[]\n" : "[\n" + string.Join(",\n", items) + "\n]\n";
+        }
+
+        /// <summary>A JSON array holding one group, as accepted by <c>keyValuePairs=$JSON:</c>.</summary>
+        public static string ToJsonGroup(string name, IEnumerable<KeyValuePairEntry> pairs)
+        {
+            // Single line on purpose: the text goes through a "name=value" field parser whose "." does not match line breaks.
+            var items = pairs.Select(p =>
+            {
+                var item = "{\"key\": " + JsonQuote(p.Key) + ", \"value\": " + JsonQuote(p.Value ?? "");
+                if (!string.IsNullOrEmpty(p.Notes)) item += ", \"notes\": " + JsonQuote(p.Notes);
+                return item + "}";
+            });
+            return "[{\"name\": " + JsonQuote(name ?? "") + ", \"pairs\": [" + string.Join(", ", items) + "]}]";
+        }
+
+        /// <summary>The value to display: masked unless <paramref name="unmask"/> (an empty value stays empty).</summary>
+        public static string MaskValue(string value, bool unmask) => unmask || string.IsNullOrEmpty(value) ? value ?? "" : Mask;
+    }
+}

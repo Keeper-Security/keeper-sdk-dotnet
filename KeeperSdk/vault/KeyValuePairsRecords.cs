@@ -25,45 +25,107 @@ namespace KeeperSecurity.Vault
                 && (keepLabels == null || !keepLabels.Contains(field.FieldLabel)));
         }
 
+        private static bool IsPropertyFile(TypedRecord record) => KeyValuePairsUtils.IsPropertyFileType(record.TypeName);
+
+        /// <summary>
+        /// Gives a propertyFile record its standard "keyValuePairs" field holding at least one group, as the Keeper
+        /// Vault does on save. An unlabeled field that only sits in <see cref="TypedRecord.Custom"/> (after a record
+        /// type change) moves to <see cref="TypedRecord.Fields"/>. Other record types are not changed.
+        /// </summary>
+        /// <returns>The field, or <c>null</c> for a record that is not a propertyFile.</returns>
+        public static TypedField<FieldTypeKeyValuePairs> EnsureKeyValuePairsField(this TypedRecord record)
+        {
+            if (record == null || !IsPropertyFile(record)) return null;
+
+            var field = record.Fields.FirstOrDefault(x => IsKeyValuePairsField(x, false)) as TypedField<FieldTypeKeyValuePairs>;
+            if (field == null)
+            {
+                field = record.Custom.FirstOrDefault(x => IsKeyValuePairsField(x, true)) as TypedField<FieldTypeKeyValuePairs>;
+                if (field != null)
+                {
+                    record.Custom.Remove(field);
+                }
+                else
+                {
+                    field = (TypedField<FieldTypeKeyValuePairs>) new RecordTypeField("keyValuePairs", "").CreateTypedField();
+                }
+
+                record.Fields.Insert(0, field);
+            }
+
+            if (field.Values.Count == 0)
+            {
+                field.Values.Add(KeyValuePairsUtils.NewGroup(null));
+            }
+
+            return field;
+        }
+
+        /// <summary>A propertyFile always holds at least one group: an emptied field keeps one empty group (same id).</summary>
+        private static void KeepOneGroup(TypedRecord record, TypedField<FieldTypeKeyValuePairs> field, string previousFirstId)
+        {
+            if (field == null || field.Values.Count > 0 || !IsPropertyFile(record) || record.Custom.Contains(field)) return;
+            field.Values.Add(KeyValuePairsUtils.NewGroup(null, "", previousFirstId));
+        }
+
         /// <summary>
         /// Adds, replaces or removes "keyValuePairs" groups of a typed record.
         /// <list type="bullet">
-        /// <item>Standard field, empty <paramref name="label"/>: adds an unnamed group.</item>
-        /// <item>Standard field, <paramref name="label"/> = NAME: adds or replaces group NAME, other groups are preserved.</item>
+        /// <item>Standard field, empty <paramref name="label"/>: sets the first group (a propertyFile always has one).</item>
+        /// <item>Standard field, <paramref name="label"/> = group id or unique group name: replaces that group (its id never
+        /// changes); an unknown name adds a new group. An ambiguous name is an error that lists the ids.</item>
         /// <item><paramref name="isCustom"/>: uses the custom field labeled <paramref name="label"/>.</item>
         /// </list>
-        /// An empty <paramref name="value"/> clears the groups (or removes the named group / custom field).
+        /// A JSON group that carries an <c>id</c> replaces the group with that id. An empty <paramref name="value"/> clears
+        /// the groups (a propertyFile keeps one empty group) or removes the selected group / custom field.
         /// </summary>
         /// <param name="record">Typed record.</param>
-        /// <param name="label">Group name (standard field) or custom field label.</param>
+        /// <param name="label">Group id or name (standard field) or custom field label.</param>
         /// <param name="isCustom">Target a custom field.</param>
         /// <param name="value"><c>@file</c>, <c>$JSON:json</c> or inline <c>KEY=VALUE; KEY2=VALUE2</c>.</param>
-        /// <param name="autoMaskPairs">Move password-type pairs (DB_PASSWORD, apiKey ...) into separate password custom fields.</param>
+        /// <param name="autoMaskPairs">Opt-in: move password-type pairs (DB_PASSWORD, apiKey ...) into separate password custom fields. Off by default: a property file keeps every variable in its group, as the Keeper Vault does.</param>
         /// <returns><c>false</c> when the value contains no key/value pairs.</returns>
-        /// <exception cref="ArgumentException">The value cannot be parsed.</exception>
+        /// <exception cref="ArgumentException">The value cannot be parsed, or a group name is ambiguous.</exception>
         public static bool AssignKeyValuePairs(this TypedRecord record, string label, bool isCustom, string value,
-            bool autoMaskPairs = true)
+            bool autoMaskPairs = false)
         {
             label ??= "";
-            var groupName = isCustom || label.Length == 0 ? null : label;
 
             TypedField<FieldTypeKeyValuePairs> target = null;
             if (!isCustom)
             {
-                target = record.Fields.FirstOrDefault(x => IsKeyValuePairsField(x, false)) as TypedField<FieldTypeKeyValuePairs>;
+                target = IsPropertyFile(record)
+                    ? record.EnsureKeyValuePairsField()
+                    : record.Fields.FirstOrDefault(x => IsKeyValuePairsField(x, false)) as TypedField<FieldTypeKeyValuePairs>;
             }
 
             target ??= record.Custom.FirstOrDefault(x => IsKeyValuePairsField(x, false)
                     && string.Equals(x.FieldLabel ?? "", isCustom ? label : "", StringComparison.InvariantCultureIgnoreCase))
                 as TypedField<FieldTypeKeyValuePairs>;
 
+            var previousFirstId = target?.Values.FirstOrDefault()?.Id;
+
+            // The label of a standard field selects a group by id or unique name.
+            FieldTypeKeyValuePairs selected = null;
+            if (!isCustom && label.Length > 0 && target != null)
+            {
+                var index = KeyValuePairsUtils.FindGroupIndex(target.Values, label);
+                if (index >= 0) selected = target.Values[index];
+            }
+
+            var groupName = isCustom || label.Length == 0 ? null : (selected?.Name ?? label);
+
             if (string.IsNullOrEmpty(value))
             {
                 if (target == null) return true;
-                if (groupName != null)
+                if (selected != null)
                 {
-                    target.Values.RemoveAll(x => string.Equals(x.Name, groupName, StringComparison.Ordinal));
-                    RemovePasswordFields(record, groupName, null);
+                    RemovePasswordFields(record, selected.Name, null);
+                    target.Values.Remove(selected);
+                }
+                else if (!isCustom && label.Length > 0)
+                {
+                    // no such group: nothing to remove
                 }
                 else if (isCustom)
                 {
@@ -80,6 +142,7 @@ namespace KeeperSecurity.Vault
                     record.Custom.RemoveAll(x => IsKeyValuePairsField(x, true));
                 }
 
+                KeepOneGroup(record, target, selected != null ? null : previousFirstId);
                 return true;
             }
 
@@ -128,25 +191,54 @@ namespace KeeperSecurity.Vault
                     group.Pairs = plain;
                 }
 
-                if (hadInputPairs && !string.IsNullOrEmpty(group.Name))
+                // Identity: an explicit id, then the selected group, then a unique name, then (single unnamed group) the first.
+                var matchedById = !string.IsNullOrEmpty(group.Id)
+                                  && target.Values.Any(x => string.Equals(x.Id, group.Id, StringComparison.Ordinal));
+                FieldTypeKeyValuePairs existing = null;
+                if (matchedById)
                 {
-                    RemovePasswordFields(record, group.Name, passwordLabels);
+                    existing = target.Values.First(x => string.Equals(x.Id, group.Id, StringComparison.Ordinal));
+                }
+                else if (selected != null && groups.Count == 1)
+                {
+                    existing = selected;
+                }
+                else if (!string.IsNullOrEmpty(group.Name))
+                {
+                    var index = KeyValuePairsUtils.FindGroupIndex(target.Values, group.Name);
+                    if (index >= 0) existing = target.Values[index];
+                }
+                else if (groups.Count == 1 && !isCustom && target.Values.Count > 0)
+                {
+                    existing = target.Values[0];
+                }
+
+                if (hadInputPairs && !string.IsNullOrEmpty(existing?.Name ?? group.Name))
+                {
+                    RemovePasswordFields(record, existing?.Name ?? group.Name, passwordLabels);
                 }
 
                 if (group.Pairs.Count == 0)
                 {
-                    if (hadInputPairs)
+                    if (hadInputPairs && existing != null)
                     {
-                        target.Values.RemoveAll(x => string.Equals(x.Name, group.Name, StringComparison.Ordinal));
+                        target.Values.Remove(existing);
                     }
 
                     continue;
                 }
 
-                var existing = target.Values.FirstOrDefault(x => string.Equals(x.Name, group.Name, StringComparison.Ordinal));
                 if (existing != null)
                 {
                     existing.Pairs = group.Pairs;
+                    if (matchedById) existing.Name = group.Name;
+                }
+                else if (target.Values.Count == 1 && IsPropertyFile(record) && !isCustom
+                         && target.Values[0].Pairs.Count == 0 && string.IsNullOrEmpty(target.Values[0].Name))
+                {
+                    // the empty default group of a new property file takes the first group that is added
+                    target.Values[0].Name = group.Name;
+                    target.Values[0].Pairs = group.Pairs;
                 }
                 else
                 {
@@ -154,6 +246,7 @@ namespace KeeperSecurity.Vault
                 }
             }
 
+            KeepOneGroup(record, target, previousFirstId);
             return hasPairs;
         }
     }

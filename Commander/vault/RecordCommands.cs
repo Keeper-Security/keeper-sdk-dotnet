@@ -137,7 +137,7 @@ namespace Commander
             return specs;
         }
 
-        public void AssignRecordFields(KeeperRecord record, CmdLineRecordField[] fields, bool autoMaskPairs = true)
+        public void AssignRecordFields(KeeperRecord record, CmdLineRecordField[] fields, bool autoMaskPairs = false)
         {
             if (record is PasswordRecord password)
             {
@@ -173,6 +173,9 @@ namespace Commander
                 {
                     VerifyTypedFields(fields, recordType);
                 }
+
+                // a property file always holds its keyValuePairs field with at least one group
+                typed.EnsureKeyValuePairsField();
 
                 var indexes = new Dictionary<string, int>(StringComparer.InvariantCultureIgnoreCase);
                 foreach (var f in typed.Fields.Concat(typed.Custom))
@@ -1091,7 +1094,7 @@ namespace Commander
             var fieldPolicyUrl = VaultContext.GetPolicyUrl(record, fields);
             foreach (var field in fields.Where(f => VaultContext.IsPasswordFieldName(f.FieldName)))
                 field.Value = context.GenerateFieldPassword(field.Value, fieldPolicyUrl) ?? field.Value;
-            context.AssignRecordFields(record, fields, !options.NoAutoMask);
+            context.AssignRecordFields(record, fields, options.AutoMask);
             var createdRecord = await context.Vault.CreateRecord(record, node.FolderUid);
 
             if (!string.IsNullOrEmpty(options.SelfDestruct))
@@ -1171,20 +1174,26 @@ namespace Commander
       Load a .env, .properties, .json, .yaml, .yml, or .toml file. The file name
       is used as the group name unless NAME is provided. Repeatable.
 
-  --no-auto-mask
-      Keep password-like keys as ordinary pairs. By default, keys such as password,
-      secret, and token are stored as masked password fields. To set one explicitly,
-      use c.password.LABEL=VALUE.");
+  --auto-mask
+      Move password-like keys (password, secret, token ...) out of the group into masked
+      password fields. Off by default: every variable stays in its group. To set a
+      password field explicitly, use c.password.LABEL=VALUE.");
         }
 
 
-        public static async Task UpdateRecordCommand(this VaultContext context, UpdateRecordOptions options)
+        /// <summary>
+        /// Resolves a classic or Keeper Drive (NSF) record by UID, path or title for editing. A Keeper Drive record is
+        /// converted to a typed record. Prints why a record cannot be used.
+        /// </summary>
+        /// <param name="revision">The revision the record was loaded at.</param>
+        internal static bool TryResolveRecordForEdit(this VaultContext context, string recordId, out KeeperRecord record, out long revision)
         {
+            revision = 0;
             KeeperNSFRecord nsfRecord = null;
-            if (context.Vault.TryGetKeeperRecord(options.RecordId, out var record))
+            if (context.Vault.TryGetKeeperRecord(recordId, out record))
             {
             }
-            else if (context.ResolvePath(options.RecordId, out var node, out var title))
+            else if (context.ResolvePath(recordId, out var node, out var title))
             {
                 foreach (var uid in node.Records)
                 {
@@ -1206,17 +1215,17 @@ namespace Commander
 
             if (record == null && nsfRecord == null)
             {
-                context.Vault.TryGetKeeperNSFRecord(options.RecordId, out nsfRecord);
+                context.Vault.TryGetKeeperNSFRecord(recordId, out nsfRecord);
             }
 
             if (record == null && nsfRecord == null)
             {
-                var separator = options.RecordId.LastIndexOfAny(new[] { '/', '\\' });
+                var separator = recordId.LastIndexOfAny(new[] { '/', '\\' });
                 if (separator > 0
                     && context.Vault.TryResolveKeeperNSFFolderReference(
-                        options.RecordId.Substring(0, separator), out var nsfFolder))
+                        recordId.Substring(0, separator), out var nsfFolder))
                 {
-                    var title = options.RecordId.Substring(separator + 1);
+                    var title = recordId.Substring(separator + 1);
                     var matches = nsfFolder.Records
                         .Select(uid => context.Vault.TryGetKeeperNSFRecord(uid, out var candidate) ? candidate : null)
                         .Where(candidate => candidate != null && string.Equals(candidate.Title, title, StringComparison.OrdinalIgnoreCase))
@@ -1233,7 +1242,7 @@ namespace Commander
                 if (!VaultExtensions.TryConvertKeeperNSFRecordToTypedRecord(nsfRecord, out var typed))
                 {
                     Console.WriteLine($"Record {nsfRecord.RecordUid} could not be loaded for edit.");
-                    return;
+                    return false;
                 }
 
                 record = typed;
@@ -1241,7 +1250,18 @@ namespace Commander
 
             if (record == null)
             {
-                Console.WriteLine($"Cannot resolve record {options.RecordId}");
+                Console.WriteLine($"Cannot resolve record {recordId}");
+                return false;
+            }
+
+            revision = nsfRecord != null ? nsfRecord.Revision : record.Revision;
+            return true;
+        }
+
+        public static async Task UpdateRecordCommand(this VaultContext context, UpdateRecordOptions options)
+        {
+            if (!context.TryResolveRecordForEdit(options.RecordId, out var record, out _))
+            {
                 return;
             }
             if (options.Generate && options.GeneratePassphrase)
@@ -1299,7 +1319,7 @@ namespace Commander
             var fieldPolicyUrl = VaultContext.GetPolicyUrl(record, fields);
             foreach (var field in fields.Where(f => VaultContext.IsPasswordFieldName(f.FieldName)))
                 field.Value = context.GenerateFieldPassword(field.Value, fieldPolicyUrl) ?? field.Value;
-            context.AssignRecordFields(record, fields, !options.NoAutoMask);
+            context.AssignRecordFields(record, fields, options.AutoMask);
             await context.Vault.UpdateRecord(record);
         }
 
@@ -2599,7 +2619,10 @@ namespace Commander
         [Option("key-value-file", Required = false, HelpText = "load a .env, .properties, .json, .yaml, .yml or .toml file as a group named NAME (default: file name): [NAME=]FILE. Repeatable.")]
         public IEnumerable<string> KeyValueFiles { get; set; }
 
-        [Option("no-auto-mask", Required = false, Default = false, HelpText = "keep password-like keys as plain key/value pairs instead of masked password fields.")]
+        [Option("auto-mask", Required = false, Default = false, HelpText = "move password-like keys (PASSWORD, TOKEN, API_KEY ...) out of the group into masked password fields. Off by default: every variable stays in its group.")]
+        public bool AutoMask { get; set; }
+
+        [Option("no-auto-mask", Required = false, Default = false, HelpText = "deprecated, has no effect: keeping password-like keys in the group is the default.")]
         public bool NoAutoMask { get; set; }
     }
 

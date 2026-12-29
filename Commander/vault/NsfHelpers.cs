@@ -270,7 +270,7 @@ namespace Commander
         }
 
         internal static Dictionary<string, object> ParseFieldSpecs(IEnumerable<string> fieldSpecs, bool generatePassword,
-            out int parsedCount, bool autoMaskPairs = true)
+            out int parsedCount, bool autoMaskPairs = false)
         {
             var fieldDict = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
             parsedCount = 0;
@@ -387,6 +387,35 @@ namespace Commander
             return fieldDict.Count > 0 ? fieldDict : null;
         }
 
+        /// <summary>
+        /// Index of the group an update replaces: the same id, otherwise a unique name (or an id given as the name),
+        /// otherwise the first group for a single unnamed update. -1 means the update is a new group.
+        /// </summary>
+        private static int FindExistingGroup(IList<FieldTypeKeyValuePairs> groups, FieldTypeKeyValuePairs update,
+            bool singleUpdate)
+        {
+            if (!string.IsNullOrEmpty(update.Id))
+            {
+                for (var i = 0; i < groups.Count; i++)
+                {
+                    if (string.Equals(groups[i].Id, update.Id, StringComparison.Ordinal)) return i;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(update.Name)) return KeyValuePairsUtils.FindGroupIndex(groups, update.Name);
+            return singleUpdate && groups.Count > 0 ? 0 : -1;
+        }
+
+        /// <summary>The update keeps the replaced group's id (and its name unless the update was matched by its own id).</summary>
+        private static void AdoptExistingGroup(FieldTypeKeyValuePairs existing, FieldTypeKeyValuePairs update)
+        {
+            if (!string.Equals(existing.Id, update.Id, StringComparison.Ordinal))
+            {
+                update.Name = existing.Name;
+                update.Id = existing.Id;
+            }
+        }
+
         internal static void MergeNsfKeyValuePairs(KeeperNSFRecord record, IDictionary<string, object> fields)
         {
             if (record?.Fields == null || fields == null) return;
@@ -419,16 +448,17 @@ namespace Commander
                     .ToList() ?? new List<FieldTypeKeyValuePairs>();
 
                 var affectedGroupNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string firstGroupId = currentGroups.FirstOrDefault()?.Id;
                 foreach (var entry in standardFields.Where(x => fields[x.Key] is object[]))
                 {
-                    foreach (var update in ((object[])fields[entry.Key]).OfType<FieldTypeKeyValuePairs>())
+                    var updates = ((object[])fields[entry.Key]).OfType<FieldTypeKeyValuePairs>().ToArray();
+                    foreach (var update in updates)
                     {
-                        var existingIndex = currentGroups.FindIndex(x =>
-                            string.Equals(x.Name, update.Name, StringComparison.Ordinal));
-                        affectedGroupNames.Add(update.Name ?? "");
+                        var existingIndex = FindExistingGroup(currentGroups, update, updates.Length == 1);
+                        affectedGroupNames.Add(existingIndex >= 0 ? currentGroups[existingIndex].Name ?? "" : update.Name ?? "");
                         if (existingIndex >= 0)
                         {
-                            update.Id = currentGroups[existingIndex].Id;
+                            AdoptExistingGroup(currentGroups[existingIndex], update);
                             if (update.Pairs?.Count > 0)
                             {
                                 currentGroups[existingIndex] = update;
@@ -449,6 +479,7 @@ namespace Commander
                     string.IsNullOrEmpty(x.Label) && fields[x.Key] is string value && value.Length == 0);
                 if (clearAll)
                 {
+                    firstGroupId = currentGroups.FirstOrDefault()?.Id;
                     foreach (var group in currentGroups)
                     {
                         affectedGroupNames.Add(group.Name ?? "");
@@ -463,8 +494,10 @@ namespace Commander
                                  && fields[x.Key] is string value
                                  && value.Length == 0))
                     {
-                        affectedGroupNames.Add(entry.Label);
-                        currentGroups.RemoveAll(x => string.Equals(x.Name, entry.Label, StringComparison.Ordinal));
+                        var removeIndex = KeyValuePairsUtils.FindGroupIndex(currentGroups, entry.Label);
+                        if (removeIndex < 0) continue;
+                        affectedGroupNames.Add(currentGroups[removeIndex].Name ?? "");
+                        currentGroups.RemoveAt(removeIndex);
                     }
                 }
 
@@ -491,6 +524,12 @@ namespace Commander
                     fields.Remove(entry.Key);
                 }
 
+                if (currentGroups.Count == 0 && KeyValuePairsUtils.IsPropertyFileType(record.Type))
+                {
+                    // a property file always holds at least one group
+                    currentGroups.Add(KeyValuePairsUtils.NewGroup(null, "", firstGroupId));
+                }
+
                 fields["f.keyValuePairs"] = currentGroups.Cast<object>().ToArray();
             }
 
@@ -508,13 +547,13 @@ namespace Commander
                     .Where(x => x != null)
                     .ToList() ?? new List<FieldTypeKeyValuePairs>();
 
-                foreach (var update in updates.OfType<FieldTypeKeyValuePairs>())
+                var customUpdates = updates.OfType<FieldTypeKeyValuePairs>().ToArray();
+                foreach (var update in customUpdates)
                 {
-                    var existingIndex = currentGroups.FindIndex(x =>
-                        string.Equals(x.Name, update.Name, StringComparison.Ordinal));
+                    var existingIndex = FindExistingGroup(currentGroups, update, false);
                     if (existingIndex >= 0)
                     {
-                        update.Id = currentGroups[existingIndex].Id;
+                        AdoptExistingGroup(currentGroups[existingIndex], update);
                         currentGroups[existingIndex] = update;
                     }
                     else
@@ -525,6 +564,19 @@ namespace Commander
 
                 fields[entry.Key] = currentGroups.Cast<object>().ToArray();
             }
+        }
+
+        /// <summary>A new property file record holds one (empty) group, as the Keeper Vault creates it.</summary>
+        internal static Dictionary<string, object> EnsurePropertyFileGroup(Dictionary<string, object> fields, string recordType)
+        {
+            if (!KeyValuePairsUtils.IsPropertyFileType(recordType)) return fields;
+            fields ??= new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            if (!fields.ContainsKey("f.keyValuePairs"))
+            {
+                fields["f.keyValuePairs"] = new object[] { KeyValuePairsUtils.NewGroup(null) };
+            }
+
+            return fields;
         }
 
         internal static void RemoveEmptyNsfKeyValuePairGroups(IDictionary<string, object> fields)

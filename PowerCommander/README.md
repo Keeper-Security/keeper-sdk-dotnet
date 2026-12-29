@@ -1,4 +1,4 @@
-### Reference Keeper Commander Powershell module
+﻿### Reference Keeper Commander Powershell module
 To install PowerCommander from PowerShell Gallery
 ```
 Install-Module -Name PowerCommander
@@ -96,12 +96,38 @@ Add-KeeperRecord -Uid <record-uid> "f.keyValuePairs.Overrides=PORT=8443"
 `-KeyValuePair` fills the unnamed group; `f.keyValuePairs.NAME=...` adds or replaces group `NAME` and keeps other groups
 (an empty value removes it); `keyValuePairs.LABEL=...` addresses a custom field labeled `LABEL`. Files may be `.env`,
 `.properties`, `.json`, `.yaml`, `.yml` or `.toml` (YAML/TOML need `YamlDotNet.dll` / `Tomlyn.dll` in the module folder).
-Password-like keys (`API_KEY`, `password`, `token`...) are stored as masked password fields unless `-NoAutoMask` is used.
+Every variable stays in its group; password-like keys (`API_KEY`, `password`, `token`...) are moved into masked password fields only with `-AutoMask` (`-NoAutoMask` is deprecated and has no effect).
 
 An empty value clears: `-KeyValuePair ""` clears the unnamed group, `f.keyValuePairs.NAME=` removes group `NAME`. An empty `-KeyValueFile` value is ignored.
 
-`Add-KeeperNSFRecord` / `Edit-KeeperNSFRecord` accept the same `-KeyValuePair`, `-KeyValueFile`, `-NoAutoMask` options and `f.keyValuePairs.NAME=...` specs;
-when editing, groups that are not mentioned are preserved. `Get-KeeperRecord` / `Get-KeeperNSFRecord` mask password-like pair values unless `-Unmask` is used.
+### Property file variables
+
+`PropertyFile.ps1` adds cmdlets that edit the variable groups and variables of `propertyFile` records (classic and Keeper Drive) the way the Keeper Vault does.
+A group has a stable `id` (never changed), a name (not unique) and ordered variables (key, value, notes). A property file always keeps at least one group.
+Groups are selected with `-Group` by id or by a name that is unique in the record; without `-Group` the first group is used.
+Values are never masked or moved because of their name; `Get-KeeperPropertyFile` masks every value in the table unless `-Unmask` is given.
+
+| Cmdlet | What it does |
+|---|---|
+| `Get-KeeperPropertyFile RECORD [-Group G] [-Format Table\|Json\|Env\|Properties] [-Unmask] [-OutputFile F]` (`kpf`) | Show or export variables (Json/Env/Properties hold real values) |
+| `Get-KeeperPropertyFileGroup RECORD` | Groups with id, name and variable count |
+| `New-KeeperPropertyFile TITLE [KEY=VALUE ...] [-Folder F] [-GroupName N] [-File PATH] [-Note KEY=NOTE]` | New record with one group |
+| `Set-KeeperPropertyFileVariable RECORD KEY=VALUE ... [-Group G] [-Note KEY=NOTE]` | Add variables or change values and notes (`-Note` alone only changes a note) |
+| `Remove-KeeperPropertyFileVariable RECORD KEY ... [-Group G]` | Delete variables |
+| `Rename-KeeperPropertyFileVariable RECORD OLD NEW [-Group G]` | Rename a variable keeping value, note and position |
+| `Add-KeeperPropertyFileGroup RECORD [KEY=VALUE ...] [-Name N] [-File PATH]` | Add a group |
+| `Rename-KeeperPropertyFileGroup RECORD -Group G -Name N` | Rename a group (id unchanged) |
+| `Remove-KeeperPropertyFileGroup RECORD (-Group G \| -All)` | Delete groups (one empty group remains) |
+| `Import-KeeperPropertyFile RECORD -File PATH [-Group G \| -NewGroup N] [-Mode Replace\|Merge\|Append] [-RemoveKey K] [-OnConflict Fail\|KeepExisting\|KeepImported]` | Import local files |
+| `Resolve-KeeperPropertyFileDuplicate RECORD -Keep First\|Last [-Group G]` | Keep one value per name that repeats with different values |
+
+Edits take `-ExpectedRevision N` to fail without changes when the record revision differs, and `$BASE64:<base64>` values for awkward characters.
+Variables are saved with the Vault's rules: names are trimmed (JavaScript `trim()` rules), identical repeats collapse and a name that repeats with different values is refused.
+`Replace`/`Merge` imports are all or nothing (512 KiB, 10,000 variables, errors by line, never with values); `Append` follows the Vault's import dialog.
+`PropertyFile.tests.ps1 -SdkDirectory <build output>` runs offline checks of these cmdlets against a stubbed vault.
+
+`Add-KeeperNSFRecord` / `Edit-KeeperNSFRecord` accept the same `-KeyValuePair`, `-KeyValueFile`, `-AutoMask` options and `f.keyValuePairs.NAME=...` specs;
+when editing, groups that are not mentioned are preserved. `Get-KeeperRecord` / `Get-KeeperNSFRecord` mask every pair value unless `-Unmask` is used.
 
 ### Trash Management Cmdlets
 
