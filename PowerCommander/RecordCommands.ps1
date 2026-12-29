@@ -16,75 +16,107 @@ function script:Get-KeeperRecordPolicyValue {
 
     $enforcements = $Vault.Auth.AuthContext.Enforcements
     if ($enforcements -and $enforcements.ContainsKey($Name)) {
-        return $enforcements[$Name] -as [string]
+        if ($enforcements[$Name] -isnot [string]) {
+            throw "Cannot read $Name enterprise policy; the value is not text."
+        }
+        return [string]$enforcements[$Name]
     }
     return $null
 }
 
 function script:Get-KeeperGeneratedPasswordPolicy {
-    param([KeeperSecurity.Vault.VaultOnline] $Vault)
+    param([KeeperSecurity.Vault.VaultOnline] $Vault, [string] $Url)
 
     $raw = Get-KeeperRecordPolicyValue -Vault $Vault -Name 'generated_password_complexity'
-    return ConvertFrom-KeeperGeneratedPasswordPolicy -Json $raw -AccountEmail $Vault.Auth.Username
+    return ConvertFrom-KeeperGeneratedPasswordPolicy -Json $raw -AccountEmail $Vault.Auth.Username -Url $Url
 }
 
 function script:ConvertFrom-KeeperGeneratedPasswordPolicy {
-    param([AllowNull()][string] $Json, [string] $AccountEmail)
+    param([AllowNull()][string] $Json, [string] $AccountEmail, [string] $Url)
 
     if ([string]::IsNullOrWhiteSpace($Json)) { return $null }
     try {
         $decoded = ConvertFrom-Json -InputObject $Json -ErrorAction Stop
     } catch {
-        Write-Warning "Unable to parse generated_password_complexity enterprise policy."
-        return $null
+        throw 'Cannot read generated_password_complexity enterprise policy; password generation is blocked.'
     }
 
     $policies = @($decoded) | Where-Object { $_ -is [pscustomobject] }
     foreach ($policy in $policies) {
-        $known = @('length', 'lower-use', 'upper-use', 'digit-use', 'special-use', 'passphrase-allow') |
+        $known = @('length', 'lower-use', 'upper-use', 'digit-use', 'special-use',
+            'passphrase-allow', 'passphrase-length', 'passphrase-separator', 'passphrase-capitalize', 'passphrase-number') |
             Where-Object { $null -ne (Get-KeeperPolicyProperty -Policy $policy -Name $_) }
         if ($known.Count -eq 0) {
-            Write-Warning 'Invalid generated_password_complexity policy shape; using generator defaults.'
-            return $null
+            throw 'Invalid generated_password_complexity policy shape; password generation is blocked.'
         }
         foreach ($name in @('length', 'lower-min', 'upper-min', 'digit-min', 'special-min')) {
             $value = Get-KeeperPolicyProperty -Policy $policy -Name $name
             if ($null -ne $value) {
                 $parsed = 0
                 if (-not [int]::TryParse([string]$value, [ref]$parsed) -or $parsed -lt 0) {
-                    Write-Warning "Invalid $name in generated_password_complexity policy; using generator defaults."
-                    return $null
+                    throw "Invalid $name in generated_password_complexity policy; password generation is blocked."
                 }
             }
         }
-        foreach ($name in @('lower-use', 'upper-use', 'digit-use', 'special-use')) {
+        foreach ($name in @('lower-use', 'upper-use', 'digit-use', 'special-use',
+            'passphrase-allow', 'passphrase-capitalize', 'passphrase-number')) {
             $value = Get-KeeperPolicyProperty -Policy $policy -Name $name
             if ($null -ne $value -and $value -isnot [bool]) {
-                Write-Warning "Invalid $name in generated_password_complexity policy; using generator defaults."
-                return $null
+                throw "Invalid $name in generated_password_complexity policy; password generation is blocked."
             }
         }
         $special = Get-KeeperPolicyProperty -Policy $policy -Name 'special'
         if ($null -ne $special -and $special -isnot [string]) {
-            Write-Warning 'Invalid special characters in generated_password_complexity policy; using generator defaults.'
-            return $null
+            throw 'Invalid special characters in generated_password_complexity policy; password generation is blocked.'
+        }
+        $domains = Get-KeeperPolicyProperty -Policy $policy -Name 'domains'
+        if ($null -ne $domains -and ($domains -isnot [array] -or
+            @($domains | Where-Object { $_ -isnot [string] }).Count -gt 0)) {
+            throw 'Invalid domains in generated_password_complexity policy; password generation is blocked.'
         }
     }
     if ($policies.Count -eq 0) {
-        Write-Warning 'Invalid generated_password_complexity policy shape; using generator defaults.'
-        return $null
+        throw 'Invalid generated_password_complexity policy shape; password generation is blocked.'
+    }
+    $defaults = @($policies | Where-Object {
+        -not $_.PSObject.Properties['domains'] -or $null -eq $_.domains -or
+        @($_.domains) -contains '_default_'
+    })
+    $default = if ($defaults.Count -gt 0) { $defaults[0] } else { $null }
+    for ($index = 1; $index -lt $defaults.Count; $index++) {
+        $default = Merge-KeeperRolePasswordPolicy -First $default -Second $defaults[$index]
+    }
+    $policyHost = Get-KeeperPolicyHost -Value $Url
+    $selected = $null
+    $longest = -1
+    if ($policyHost) {
+        foreach ($entry in $policies) {
+            foreach ($domain in @(Get-KeeperPolicyProperty -Policy $entry -Name 'domains')) {
+                $candidate = Get-KeeperPolicyHost -Value ([string]$domain)
+                if ($candidate -and $candidate.Length -gt $longest -and
+                    ($policyHost -eq $candidate -or $policyHost.EndsWith(".$candidate", [StringComparison]::Ordinal))) {
+                    $selected = $entry
+                    $longest = $candidate.Length
+                }
+            }
+        }
     }
     $accountDomain = if ($AccountEmail -and $AccountEmail.Contains('@')) {
         $AccountEmail.Substring($AccountEmail.LastIndexOf('@') + 1).Trim().ToLowerInvariant()
     } else { $null }
-    if ($accountDomain) {
-        $matching = $policies | Where-Object {
+    if (-not $selected -and $accountDomain) {
+        $selected = $policies | Where-Object {
             @((Get-KeeperPolicyProperty -Policy $_ -Name 'domains')) |
                 Where-Object { $_ -and $_.ToString().Trim().ToLowerInvariant() -eq $accountDomain }
         } | Select-Object -First 1
-        if ($matching) { return $matching }
     }
-    $default = $policies | Where-Object { @(Get-KeeperPolicyProperty -Policy $_ -Name 'domains') -contains '_default_' } | Select-Object -First 1
+    if ($selected) {
+        if (-not $default -or $selected -eq $default) { return $selected }
+        $merged = @{}
+        foreach ($property in $default.PSObject.Properties) { $merged[$property.Name] = $property.Value }
+        foreach ($property in $selected.PSObject.Properties) { $merged[$property.Name] = $property.Value }
+        return [pscustomobject]$merged
+    }
     if ($default) { return $default }
     if ($policies.Count -eq 1 -and -not (Get-KeeperPolicyProperty -Policy $policies[0] -Name 'domains')) {
         return $policies[0]
@@ -92,12 +124,111 @@ function script:ConvertFrom-KeeperGeneratedPasswordPolicy {
     throw "No generated password policy matches account domain '$accountDomain' and no _default_ policy is defined."
 }
 
+function script:Get-KeeperPolicyHost {
+    param([string] $Value)
+    if ([string]::IsNullOrWhiteSpace($Value) -or $Value.Trim() -ieq '_default_') { return $null }
+    $value = $Value.Trim().TrimEnd('.')
+    if ($value.StartsWith('*.')) { $value = $value.Substring(2) }
+    try {
+        $candidate = if ($value.Contains('://')) { $value } else { "https://$value" }
+        $uri = [uri]$candidate
+        if ($uri.Host) { return $uri.IdnHost.TrimEnd('.').ToLowerInvariant() }
+    } catch { }
+    return $null
+}
+
+function script:Get-KeeperPolicyUrl {
+    param($Fields, $Record)
+    if ($Fields) {
+        foreach ($key in @($Fields.Keys)) {
+            $name = ([string]$key).TrimStart('$').Split('.')[0]
+            if ($name -in @('url', 'link', 'login_url') -and $Fields[$key] -is [string] -and $Fields[$key]) {
+                return [string]$Fields[$key]
+            }
+        }
+    }
+    if ($Record) {
+        if ($Record -is [KeeperSecurity.Vault.PasswordRecord]) { return $Record.Link }
+        if ($Record.Fields) {
+            foreach ($field in $Record.Fields) {
+                if (($field.FieldName -ieq 'url' -or $field.Type -ieq 'url') -and $field.ObjectValue) {
+                    return [string]$field.ObjectValue
+                }
+                if ($field.Type -ieq 'url' -and $field.Value) { return [string]$field.Value[0] }
+            }
+        }
+    }
+    return $null
+}
+
 function script:Get-KeeperPolicyProperty {
     param($Policy, [string] $Name)
 
     $property = $Policy.PSObject.Properties[$Name]
-    if ($property) { return $property.Value }
+    if ($property) { return ,$property.Value }
     return $null
+}
+
+function script:Merge-KeeperRolePasswordPolicy {
+    param($First, $Second)
+
+    $merged = @{}
+    foreach ($property in $First.PSObject.Properties) { $merged[$property.Name] = $property.Value }
+    foreach ($property in $Second.PSObject.Properties) {
+        if (-not $merged.ContainsKey($property.Name)) { $merged[$property.Name] = $property.Value }
+    }
+    foreach ($entry in @(@('lower-use', 'lowercase'), @('upper-use', 'uppercase'),
+            @('digit-use', 'digit'), @('special-use', 'special'))) {
+        $firstUse = Get-KeeperPolicyProperty -Policy $First -Name $entry[0]
+        $secondUse = Get-KeeperPolicyProperty -Policy $Second -Name $entry[0]
+        if ($firstUse -eq $true -or $secondUse -eq $true) { $merged[$entry[0]] = $true }
+        elseif ($null -ne $secondUse) { $merged[$entry[0]] = $secondUse }
+    }
+    foreach ($name in @('length', 'lower-min', 'upper-min', 'digit-min', 'special-min', 'passphrase-length')) {
+        $firstValue = Get-KeeperPolicyProperty -Policy $First -Name $name
+        $secondValue = Get-KeeperPolicyProperty -Policy $Second -Name $name
+        if ($null -ne $secondValue) {
+            $merged[$name] = if ($null -ne $firstValue) { [Math]::Max([int]$firstValue, [int]$secondValue) }
+                else { $secondValue }
+        }
+    }
+    $firstSpecial = Get-KeeperPolicyProperty -Policy $First -Name 'special'
+    $secondSpecial = Get-KeeperPolicyProperty -Policy $Second -Name 'special'
+    if ($null -ne $firstSpecial -and $null -ne $secondSpecial) {
+        $shared = -join @($firstSpecial.ToCharArray() |
+            Where-Object { $secondSpecial.Contains([string]$_) } | Select-Object -Unique)
+        if (-not $shared) {
+            if ($merged['special-use'] -eq $true) {
+                throw 'Enterprise roles have no common allowed special characters.'
+            }
+            $merged['special-use'] = $false
+            $merged['special'] = ''
+        } else { $merged['special'] = $shared }
+    } elseif ($null -ne $secondSpecial) { $merged['special'] = $secondSpecial }
+    if (-not $merged['passphrase-separator']) {
+        $merged['passphrase-separator'] = Get-KeeperPolicyProperty -Policy $Second -Name 'passphrase-separator'
+    }
+    foreach ($name in @('passphrase-capitalize', 'passphrase-number')) {
+        $firstValue = Get-KeeperPolicyProperty -Policy $First -Name $name
+        $secondValue = Get-KeeperPolicyProperty -Policy $Second -Name $name
+        if ($firstValue -eq $true -or $secondValue -eq $true) { $merged[$name] = $true }
+        elseif ($null -ne $secondValue) { $merged[$name] = $secondValue }
+    }
+    $firstAllow = Get-KeeperPolicyProperty -Policy $First -Name 'passphrase-allow'
+    $secondAllow = Get-KeeperPolicyProperty -Policy $Second -Name 'passphrase-allow'
+    if ($firstAllow -eq $false -or $secondAllow -eq $false) { $merged['passphrase-allow'] = $false }
+    elseif ($null -ne $secondAllow) { $merged['passphrase-allow'] = $secondAllow }
+    return [pscustomobject]$merged
+}
+
+function script:Remove-KeeperPasswordFields {
+    param($Fields)
+
+    if (-not $Fields) { return }
+    foreach ($key in @($Fields.Keys)) {
+        $fieldType = ([string]$key).Trim().TrimStart('$').Split('.')[0].Split(':')[0]
+        if ($fieldType -ieq 'password') { [void]$Fields.Remove($key) }
+    }
 }
 
 function script:New-KeeperPolicyPasswordOptions {
@@ -105,10 +236,13 @@ function script:New-KeeperPolicyPasswordOptions {
 
     if (-not $Policy) { return $null }
     $options = New-Object KeeperSecurity.Utils.PasswordGenerationOptions
-    $options.Lower = if (Get-KeeperPolicyProperty $Policy 'lower-use') { [Math]::Max([int](Get-KeeperPolicyProperty $Policy 'lower-min'), 1) } else { -1 }
-    $options.Upper = if (Get-KeeperPolicyProperty $Policy 'upper-use') { [Math]::Max([int](Get-KeeperPolicyProperty $Policy 'upper-min'), 1) } else { -1 }
-    $options.Digit = if (Get-KeeperPolicyProperty $Policy 'digit-use') { [Math]::Max([int](Get-KeeperPolicyProperty $Policy 'digit-min'), 1) } else { -1 }
-    $options.Special = if (Get-KeeperPolicyProperty $Policy 'special-use') { [Math]::Max([int](Get-KeeperPolicyProperty $Policy 'special-min'), 1) } else { -1 }
+    foreach ($class in @('Lower', 'Upper', 'Digit', 'Special')) {
+        $use = Get-KeeperPolicyProperty $Policy ($class.ToLowerInvariant() + '-use')
+        $minimum = Get-KeeperPolicyProperty $Policy ($class.ToLowerInvariant() + '-min')
+        $options.$class = if ($use -eq $true) {
+            [Math]::Max([int]$minimum, 1)
+        } else { 0 }
+    }
     $minimumLength = 0
     foreach ($required in @($options.Lower, $options.Upper, $options.Digit, $options.Special)) {
         if ($required -gt 0) { $minimumLength += $required }
@@ -119,14 +253,30 @@ function script:New-KeeperPolicyPasswordOptions {
     return $options
 }
 
-function script:New-KeeperGeneratedPassword {
-    param($Policy, [int[]]$PasswordRules, [string]$SpecialChars)
+function script:Test-KeeperPasswordRulesLength {
+    param([int]$Length)
 
-    $options = New-KeeperPolicyPasswordOptions -Policy $Policy
+    if ($Length -lt 8) {
+        Write-Error "Password minimum length should be 8 characters or more (requested $Length)."
+        return $false
+    }
+    if ($Length -gt 99) {
+        Write-Error "Password maximum length should be 99 characters or less (requested $Length)."
+        return $false
+    }
+    return $true
+}
+
+function script:New-KeeperGeneratedPassword {
+    param($Policy, [int[]]$PasswordRules, [string]$SpecialChars,
+        [Alias('Options')][AllowNull()][KeeperSecurity.Utils.PasswordGenerationOptions]$GenerationOptions)
+
+    $options = if ($GenerationOptions) { $GenerationOptions } else { New-KeeperPolicyPasswordOptions -Policy $Policy }
     if ($PasswordRules -and $PasswordRules.Length -ne 5) {
         Write-Error "PasswordRules requires exactly 5 values: Length,Upper,Lower,Digit,Special. Got $($PasswordRules.Length)."
         return $null
     }
+    if ($PasswordRules -and -not (Test-KeeperPasswordRulesLength -Length $PasswordRules[0])) { return $null }
     if ($PasswordRules -or $SpecialChars) {
         if (-not $options) { $options = New-Object KeeperSecurity.Utils.PasswordGenerationOptions }
         if ($PasswordRules) {
@@ -138,14 +288,11 @@ function script:New-KeeperGeneratedPassword {
                     if ($use -eq $true) {
                         $options.($entry[0]) = [Math]::Max($options.($entry[0]), [Math]::Max([int](Get-KeeperPolicyProperty $Policy ($entry[1] + '-min')), 1))
                     }
-                    elseif ($use -eq $false) { $options.($entry[0]) = -1 }
                 }
                 $required = 0
                 foreach ($count in @($options.Upper,$options.Lower,$options.Digit,$options.Special)) { if ($count -gt 0) { $required += $count } }
                 $options.Length = [Math]::Max($options.Length, $required)
             }
-            if ($options.Length -lt 12) { Write-Warning "Length $($options.Length) is below minimum (12). Adjusting to 12."; $options.Length = 12 }
-            elseif ($options.Length -gt 200 -and -not $Policy) { Write-Warning "Length $($options.Length) exceeds maximum (200). Adjusting to 200."; $options.Length = 200 }
         }
         if ($SpecialChars) {
             if ($Policy) { Write-Warning '-SpecialChars is ignored while enterprise password policy is active.' }
@@ -156,6 +303,25 @@ function script:New-KeeperGeneratedPassword {
         }
     }
     if ($Policy) {
+        $policyOptions = New-Object KeeperSecurity.Utils.PasswordGenerationOptions
+        foreach ($name in @('Length', 'Upper', 'Lower', 'Digit', 'Special', 'SpecialCharacters')) {
+            $policyOptions.$name = $options.$name
+        }
+        $options = $policyOptions
+        $allowed = Get-KeeperPolicyProperty -Policy $Policy -Name 'special'
+        if ($null -ne $allowed) {
+            $symbols = -join @($allowed.ToCharArray() |
+                Where-Object { -not [char]::IsLetterOrDigit($_) } | Select-Object -Unique)
+            if (-not $symbols -and (Get-KeeperPolicyProperty -Policy $Policy -Name 'special-use') -eq $true) {
+                throw 'Enterprise password policy requires special characters, but its allowed set contains none.'
+            }
+            if ($symbols) { $options.SpecialCharacters = $symbols }
+            else { $options.Special = -1 }
+        }
+        if ($options.Lower -lt 0 -and $options.Upper -lt 0 -and
+            $options.Digit -lt 0 -and $options.Special -lt 0) {
+            throw 'Password generation rules exclude every character type.'
+        }
         Assert-KeeperPasswordPolicyFeasible -Policy $Policy -Options $options
     }
     for ($attempt = 0; $attempt -lt 100; $attempt++) {
@@ -209,17 +375,119 @@ function script:Test-KeeperGeneratedPasswordPolicy {
         $use = Get-KeeperPolicyProperty $Policy ($entry[0] + '-use')
         $count = @($Password.ToCharArray() | Where-Object { $entry[1].Invoke($_) }).Count
         if ($use -eq $true -and $count -lt [Math]::Max([int](Get-KeeperPolicyProperty $Policy ($entry[0] + '-min')), 1)) { return $false }
-        if ($use -eq $false -and $count -gt 0) { return $false }
     }
     $allowed = Get-KeeperPolicyProperty $Policy 'special'
     $specials = @($Password.ToCharArray() | Where-Object { -not [char]::IsLetterOrDigit($_) })
     $specialUse = Get-KeeperPolicyProperty $Policy 'special-use'
     if ($specialUse -eq $true -and $specials.Count -lt [Math]::Max([int](Get-KeeperPolicyProperty $Policy 'special-min'), 1)) { return $false }
-    if ($specialUse -eq $false -and $specials.Count -gt 0) { return $false }
-    if ($allowed -and @($specials | Where-Object { $allowed.IndexOf($_) -lt 0 }).Count -gt 0) { return $false }
+    if ($null -ne $allowed -and @($specials | Where-Object { $allowed.IndexOf($_) -lt 0 }).Count -gt 0) { return $false }
     return $true
 }
 
+
+function script:Test-KeeperPassphrasePolicy {
+    param([string] $Passphrase, $Policy)
+
+    if (-not $Passphrase -or -not $Policy) { return @() }
+    if ((Get-KeeperPolicyProperty $Policy 'passphrase-allow') -eq $false) {
+        return @('Passphrase generation is disabled by enterprise policy.')
+    }
+    $configured = Get-KeeperPolicyProperty $Policy 'passphrase-separator'
+    if ($configured) { $configured = ([string]$configured).Replace([char]0x2423, ' ') }
+    $supported = '-._?! '
+    $separators = if ($configured) {
+        -join @($supported.ToCharArray() | Where-Object { $configured.IndexOf($_) -ge 0 })
+    } else { $supported }
+    if (-not $separators) { return @('Passphrase policy has no supported separator.') }
+    $separator = $separators.ToCharArray() | Where-Object { $Passphrase.IndexOf($_) -ge 0 } | Select-Object -First 1
+    if (-not $separator) { return @('Passphrase must contain an allowed separator character.') }
+    $words = $Passphrase.Split([char]$separator)
+    if (@($words | Where-Object { -not $_ }).Count -gt 0) { return @('Passphrase contains an empty word.') }
+    $minimumWords = Get-KeeperPolicyProperty $Policy 'passphrase-length'
+    if (-not $minimumWords) { $minimumWords = 5 }
+    if ($words.Count -lt [int]$minimumWords) {
+        return @("Passphrase must contain at least $minimumWords words (got $($words.Count)).")
+    }
+    if ($words.Count -gt 9) { return @('Passphrase must contain at most 9 words.') }
+    $capitalize = Get-KeeperPolicyProperty $Policy 'passphrase-capitalize'
+    if ($null -eq $capitalize) { $capitalize = $true }
+    $number = Get-KeeperPolicyProperty $Policy 'passphrase-number'
+    if ($null -eq $number) { $number = $true }
+    for ($i = 0; $i -lt $words.Count; $i++) {
+        $word = $words[$i].Normalize([Text.NormalizationForm]::FormC)
+        $hasNumber = $word -match '[0-9]$'
+        if ($i -eq 0 -and $number -and -not $hasNumber) {
+            return @('First passphrase word must end with a digit (0-9).')
+        }
+        if ($i -eq 0 -and $hasNumber) { $word = $word.Substring(0, $word.Length - 1) }
+        if ($word.Length -lt 3 -or @($word.ToCharArray() | Where-Object { -not [char]::IsLetter($_) }).Count -gt 0 -or
+            ($capitalize -and (-not [char]::IsUpper($word[0]) -or @($word.Substring(1).ToCharArray() | Where-Object { -not [char]::IsLower($_) }).Count -gt 0))) {
+            if ($capitalize) { return @('Each passphrase word must start with a capital letter and contain at least 3 letters.') }
+            return @('Each passphrase word must contain at least 3 letters.')
+        }
+    }
+    return @()
+}
+
+function script:Test-KeeperGeneratedFieldToken {
+    param($Fields)
+
+    if (-not $Fields) { return $false }
+    foreach ($key in $Fields.Keys) {
+        $name = ([string]$key).Trim().TrimStart('$').Split('.')[0].Split(':')[0]
+        if ($name -ieq 'password' -and $Fields[$key] -is [string] -and
+            $Fields[$key] -match '^\$GEN(?::(.*))?$') { return $true }
+    }
+    return $false
+}
+
+function script:Resolve-KeeperGeneratedFieldValues {
+    param($Fields, $Policy)
+
+    if (-not $Fields) { return $true }
+    foreach ($key in @($Fields.Keys)) {
+        $name = ([string]$key).Trim().TrimStart('$').Split('.')[0].Split(':')[0]
+        if ($name -ine 'password' -or $Fields[$key] -isnot [string]) { continue }
+        $value = [string]$Fields[$key]
+        if ($value -notmatch '^\$GEN(?::(.*))?$') { continue }
+        $parts = if ($Matches[1]) { @($Matches[1].Split(',')) } else { @() }
+        $algorithm = if ($parts.Count -eq 0 -or -not $parts[0]) { 'rand' } else { $parts[0].Trim().ToLowerInvariant() }
+        if ($algorithm -eq 'rand') {
+            if ($parts.Count -ne 0 -and $parts.Count -ne 1 -and $parts.Count -ne 2 -and $parts.Count -ne 6) {
+                throw '$GEN:rand accepts a length or five rules: Length,Upper,Lower,Digit,Special.'
+            }
+            $rules = $null
+            if ($parts.Count -gt 1) {
+                $length = 0
+                if (-not [int]::TryParse($parts[1], [ref]$length) -or $length -le 0) {
+                    throw '$GEN:rand length must be a positive integer.'
+                }
+                if ($parts.Count -eq 6) {
+                    $rules = @($length)
+                    foreach ($part in $parts[2..5]) {
+                        $count = 0
+                        if (-not [int]::TryParse($part, [ref]$count)) {
+                            throw '$GEN:rand rules must be integers: Length,Upper,Lower,Digit,Special.'
+                        }
+                        $rules += $count
+                    }
+                } else { $rules = @($length, 4, 4, 2, -1) }
+            }
+            $generatedPassword = New-KeeperGeneratedPassword -Policy $Policy -PasswordRules $rules
+            if (-not $generatedPassword) { return $false }
+            $Fields[$key] = $generatedPassword
+        }
+        elseif ($algorithm -eq 'passphrase') {
+            if ($parts.Count -gt 5) { throw '$GEN:passphrase accepts at most four options.' }
+            $rules = if ($parts.Count -gt 1) { @($parts[1..($parts.Count - 1)]) } else { @() }
+            $generated = @{}
+            if (-not (Set-KeeperPassphraseField -FieldDict $generated -PassphraseRuleValues $rules -Policy $Policy)) { return $false }
+            $Fields[$key] = $generated['password']
+        }
+        else { throw "Unknown `$GEN algorithm '$algorithm'. Use rand or passphrase." }
+    }
+    return $true
+}
 
 function script:Test-KeeperRestrictedRecordType {
     param([KeeperSecurity.Vault.VaultOnline] $Vault, [string] $RecordType)
@@ -227,10 +495,18 @@ function script:Test-KeeperRestrictedRecordType {
     if (-not $RecordType -or $RecordType -in @('legacy', 'general')) { return $false }
     [KeeperSecurity.Vault.RecordType] $type = $null
     if (-not $Vault.TryGetRecordTypeByName($RecordType, [ref]$type)) { return $false }
-    $raw = Get-KeeperRecordPolicyValue -Vault $Vault -Name 'restrict_record_types'
-    if (-not $raw) { return $false }
+    try { $raw = Get-KeeperRecordPolicyValue -Vault $Vault -Name 'restrict_record_types' }
+    catch {
+        Write-Warning 'Cannot read restrict_record_types enterprise policy; record type changes are blocked.'
+        return $true
+    }
+    if ($null -eq $raw) { return $false }
     try { $policy = $raw | ConvertFrom-Json -ErrorAction Stop } catch {
-        Write-Warning "Unable to parse restrict_record_types enterprise policy."
+        Write-Warning 'Cannot read restrict_record_types enterprise policy; record type changes are blocked.'
+        return $true
+    }
+    if ($policy -isnot [pscustomobject] -or (-not $policy.PSObject.Properties['std'] -and -not $policy.PSObject.Properties['ent'])) {
+        Write-Warning 'Invalid restrict_record_types enterprise policy; record type changes are blocked.'
         return $true
     }
     if ($type.Scope -eq [KeeperSecurity.Vault.RecordTypeScope]::Standard) {
@@ -242,7 +518,11 @@ function script:Test-KeeperRestrictedRecordType {
     else {
         $ids = $null
     }
-    return [bool]($ids | Where-Object { [int]$_ -eq $type.Id })
+    try { return [bool]($ids | Where-Object { [int]$_ -eq $type.Id }) }
+    catch {
+        Write-Warning 'Invalid restrict_record_types enterprise policy; record type changes are blocked.'
+        return $true
+    }
 }
 
 function Get-KeeperRecordListItems {
@@ -1477,7 +1757,7 @@ function Add-KeeperRecord {
 
 	.Parameter PasswordRules
 	Custom password generation rules. Requires exactly 5 values: Length,Upper,Lower,Digit,Special
-	Minimum length enforced: 12. Maximum length enforced: 200.
+	Length must be between 8 and 99 characters, inclusive.
 	Each category value controls how that character type is used:
 	  Positive N  : at least N guaranteed, more may appear as random filler
 	  Zero (0)    : no guarantee, but eligible for random filler
@@ -1701,6 +1981,10 @@ function Add-KeeperRecord {
                 return
             }
             $Title = $Title.Trim()
+            if (Test-KeeperRestrictedRecordType -Vault $vault -RecordType $RecordType) {
+                Write-Error -Message "Record type '$RecordType' is restricted by your enterprise role policy and cannot be created." -ErrorAction Stop
+                return
+            }
             if (-not $RecordType -or $RecordType -eq 'legacy') {
                 $record = New-Object KeeperSecurity.Vault.PasswordRecord
             }
@@ -1728,17 +2012,35 @@ function Add-KeeperRecord {
             $record.Notes = $Notes
         }
 
+        if ($GeneratePassword.IsPresent -and $PasswordRules -and
+            -not (Test-KeeperPasswordRulesLength -Length $PasswordRules[0])) { return }
+        if (-not $GeneratePassword.IsPresent -and -not $generatePassphrase) {
+            foreach ($key in $fields.Keys) {
+                $name = ([string]$key).Trim().TrimStart('$').Split('.')[0].Split(':')[0]
+                if ($name -ine 'password' -or $fields[$key] -isnot [string] -or
+                    $fields[$key] -notmatch '^\$GEN:rand,([+-]?\d+)(?:,|$)') { continue }
+                $requestedLength = 0
+                if ([int]::TryParse($Matches[1], [ref]$requestedLength) -and
+                    -not (Test-KeeperPasswordRulesLength -Length $requestedLength)) { return }
+            }
+        }
+
+        $passwordPolicy = if ($GeneratePassword.IsPresent -or $generatePassphrase -or (Test-KeeperGeneratedFieldToken -Fields $fields)) {
+            Get-KeeperGeneratedPasswordPolicy -Vault $vault -Url (Get-KeeperPolicyUrl -Fields $fields -Record $record)
+        } else { $null }
         if ($GeneratePassword.IsPresent) {
-            # Keep the legacy cmdlet's password generation rules; NSF passes its policy explicitly.
-            $generatedPassword = New-KeeperGeneratedPassword -Policy $null -PasswordRules $PasswordRules -SpecialChars $SpecialChars
+            Remove-KeeperPasswordFields -Fields $fields
+            $generatedPassword = New-KeeperGeneratedPassword -Policy $passwordPolicy -PasswordRules $PasswordRules -SpecialChars $SpecialChars
             if (-not $generatedPassword) { return }
             $fields['password'] = $generatedPassword
         }
         elseif ($generatePassphrase) {
-            if (-not (Set-KeeperPassphraseField -FieldDict $fields -PassphraseRuleValues $PassphraseRuleValues)) {
+            Remove-KeeperPasswordFields -Fields $fields
+            if (-not (Set-KeeperPassphraseField -FieldDict $fields -PassphraseRuleValues $PassphraseRuleValues -Policy $passwordPolicy)) {
                 return
             }
         }
+        elseif (-not (Resolve-KeeperGeneratedFieldValues -Fields $fields -Policy $passwordPolicy)) { return }
 
         foreach ($fieldName in $fields.Keys) {
             $fieldValue = $fields[$fieldName]
@@ -1857,6 +2159,7 @@ function Add-KeeperRecord {
                 }
             }
         }
+
         $saveRecord = $true
     }
     End {

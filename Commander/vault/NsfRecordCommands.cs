@@ -203,7 +203,12 @@ namespace Commander
                 }
             }
             Dictionary<string, object> fieldDict = null;
-            if ((options.Fields != null && options.Fields.Any()) || options.GeneratePassword)
+            if (options.GeneratePassword && options.GeneratePassphrase)
+            {
+                Console.WriteLine("Error: --generate and --generate-passphrase cannot be used together.");
+                return;
+            }
+            if ((options.Fields != null && options.Fields.Any()) || options.GeneratePassword || options.GeneratePassphrase)
             {
                 try
                 {
@@ -215,6 +220,15 @@ namespace Commander
                     return;
                 }
             }
+            if (context.IsRecordTypeRestricted(options.RecordType ?? "login"))
+            {
+                Console.WriteLine($"Error: Record type '{options.RecordType ?? "login"}' is restricted by your enterprise role policy and cannot be created.");
+                return;
+            }
+            if ((options.GeneratePassword || options.GeneratePassphrase) && fieldDict == null)
+                fieldDict = new Dictionary<string, object>();
+            if (fieldDict != null)
+                ResolveNsfPasswordFields(context, fieldDict, null, options.GeneratePassword, options.GeneratePassphrase);
 
             try
             {
@@ -234,12 +248,17 @@ namespace Commander
 
         public static async Task NsfRecordUpdateCommand(this VaultContext context, NsfRecordUpdateOptions options)
         {
+            if (options.GeneratePassword && options.GeneratePassphrase)
+            {
+                Console.WriteLine("Error: --generate and --generate-passphrase cannot be used together.");
+                return;
+            }
             var hasTitle = options.Title != null;
             var hasType = options.RecordType != null;
             var hasNotes = options.Notes != null;
             var hasFields = options.Fields != null && options.Fields.Any();
 
-            if (!hasTitle && !hasType && !hasNotes && !hasFields && !options.GeneratePassword)
+            if (!hasTitle && !hasType && !hasNotes && !hasFields && !options.GeneratePassword && !options.GeneratePassphrase)
             {
                 Console.WriteLine("Error: At least one of --title, --type, --notes, --generate, or field values must be specified.");
                 return;
@@ -253,9 +272,14 @@ namespace Commander
                 Console.WriteLine($"Record type '{options.RecordType}' cannot be found.");
                 return;
             }
+            if (hasType && context.IsRecordTypeRestricted(options.RecordType))
+            {
+                Console.WriteLine($"Error: Record type '{options.RecordType}' is restricted by your enterprise role policy and cannot be used.");
+                return;
+            }
 
             Dictionary<string, object> fieldDict = null;
-            if (hasFields || options.GeneratePassword)
+            if (hasFields || options.GeneratePassword || options.GeneratePassphrase)
             {
                 int parsedCount;
                 try
@@ -267,11 +291,19 @@ namespace Commander
                     Console.WriteLine($"Error: {ex.Message}");
                     return;
                 }
-                if (parsedCount == 0 && !options.GeneratePassword)
+                if (parsedCount == 0 && !options.GeneratePassword && !options.GeneratePassphrase)
                 {
                     Console.WriteLine("Error: No valid field values were parsed. Use key=value (e.g. login=a12).");
                     return;
                 }
+            }
+            if ((options.GeneratePassword || options.GeneratePassphrase) && fieldDict == null)
+                fieldDict = new Dictionary<string, object>();
+            if (fieldDict != null)
+            {
+                context.Vault.TryGetKeeperNSFRecord(options.RecordUid, out var existingRecord);
+                ResolveNsfPasswordFields(context, fieldDict, existingRecord,
+                    options.GeneratePassword, options.GeneratePassphrase);
             }
 
             try
@@ -288,6 +320,25 @@ namespace Commander
             {
                 Console.WriteLine($"Error updating record: {ex.Message}");
             }
+        }
+
+        private static void ResolveNsfPasswordFields(VaultContext context, Dictionary<string, object> fields,
+            KeeperNSFRecord record, bool generatePassword, bool generatePassphrase)
+        {
+            var url = VaultContext.GetPolicyUrl(record, fields);
+            var passwordKeys = fields.Keys.Where(VaultContext.IsPasswordFieldName).ToArray();
+            if (generatePassword || generatePassphrase)
+            {
+                var policy = context.GetGeneratedPasswordPolicyData(url);
+                foreach (var key in passwordKeys) fields.Remove(key);
+                fields["password"] = generatePassphrase
+                    ? context.GeneratePolicyPassphrase(policy, url)
+                    : context.GeneratePolicyPassword(null, policy);
+                return;
+            }
+            foreach (var key in passwordKeys)
+                if (fields[key] is string value)
+                    fields[key] = context.GenerateFieldPassword(value, url) ?? value;
         }
 
         public static async Task NsfShareRecordCommand(this VaultContext context, NsfShareRecordOptions options)
@@ -1197,6 +1248,9 @@ namespace Commander
         [Option('g', "generate", Required = false, HelpText = "generate random password")]
         public bool GeneratePassword { get; set; }
 
+        [Option("generate-passphrase", Required = false, HelpText = "Generate a passphrase")]
+        public bool GeneratePassphrase { get; set; }
+
         [Value(0, Required = false, HelpText = "Fields: c.<type>.<label>=value (or c.<type>:<label>) for custom; f.<type>=value for standard only; c.<label>=value creates custom text; empty value clears (password=$GEN generates a password)")]
         public IEnumerable<string> Fields { get; set; }
     }
@@ -1217,6 +1271,9 @@ namespace Commander
 
         [Option('g', "generate", Required = false, HelpText = "Generate random password")]
         public bool GeneratePassword { get; set; }
+
+        [Option("generate-passphrase", Required = false, HelpText = "Generate a passphrase")]
+        public bool GeneratePassphrase { get; set; }
 
         [Value(1, Required = false, HelpText = "Fields: c.<type>.<label>=value (or c.<type>:<label>) for custom; f.<type>=value for standard only; c.<label>=value creates custom text; empty value clears (password=$GEN generates a password)")]
         public IEnumerable<string> Fields { get; set; }
