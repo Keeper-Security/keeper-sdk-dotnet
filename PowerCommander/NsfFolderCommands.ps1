@@ -2,33 +2,6 @@
 
 . "$PSScriptRoot/NsfBatchSampleData.ps1"
 
-# A folder name cannot contain a single "/". It looks like a path. Use "//" for a normal "/".
-# Returns the folder name, or $null if the name is empty or contains a single "/".
-function ConvertTo-KeeperNSFFolderName {
-    param([string] $Name)
-
-    if ([string]::IsNullOrWhiteSpace($Name)) { return $null }
-
-    $sb = New-Object System.Text.StringBuilder
-    for ($i = 0; $i -lt $Name.Length; $i++) {
-        $ch = $Name[$i]
-        if ($ch -ne '/') {
-            [void]$sb.Append($ch)
-        }
-        elseif ($i + 1 -lt $Name.Length -and $Name[$i + 1] -eq '/') {
-            [void]$sb.Append('/')
-            $i++
-        }
-        else {
-            return $null
-        }
-    }
-
-    $result = $sb.ToString().Trim()
-    if ($result.Length -eq 0) { return $null }
-    return $result
-}
-
 function New-KeeperNSFFolder {
     <#
 	.Synopsis
@@ -38,16 +11,16 @@ function New-KeeperNSFFolder {
 	Creates a new folder in Keeper NSF using the v3 API.
 
 	.Parameter Name
-	Name of the folder to create. Use "//" for a literal "/"; a single "/" is rejected (set the parent with -ParentFolderUid).
+	Name or path of the folder to create ("Parent/Child"). Missing folders along the path are created and existing ones are reused, as in Python Commander. Use "//" for a literal "/" inside a name.
 
 	.Parameter ParentFolderUid
-	UID, name, or path of an existing parent folder. If omitted, the folder is created at root level.
+	UID, name, or path of an existing folder to create under. If omitted, the path starts at the root.
 
 	.Parameter Color
-	Optional color for the folder.
+	Optional color for the folder. Applied to the last folder of the path only.
 
 	.Parameter NoInheritPermissions
-	If specified, the folder will not inherit permissions from its parent.
+	If specified, the last folder of the path will not inherit permissions from its parent. Folders created along the way inherit.
 #>
     [CmdletBinding()]
     Param (
@@ -73,30 +46,21 @@ function New-KeeperNSFFolder {
 
     $inheritPermissions = -not $NoInheritPermissions.IsPresent
 
-    $folderName = ConvertTo-KeeperNSFFolderName -Name $Name
-    if (-not $folderName) {
-        Write-Host "Error: Character `"/`" is reserved in a folder name. Use `"//`" for a literal slash, or pass the parent with -ParentFolderUid." -ForegroundColor Red
+    if ([string]::IsNullOrWhiteSpace($Name)) {
+        Write-Host "Error: Folder name is required." -ForegroundColor Red
         return
     }
 
     try {
-        $parentUid = $null
-        if (-not [string]::IsNullOrWhiteSpace($ParentFolderUid)) {
-            # The parent can be a UID, a name or a path; it must already exist.
-            $parent = $vault.ResolveKeeperNSFFolderStrict($ParentFolderUid)
-            if (-not $parent) {
-                Write-Host "Error: Parent Nested Share Folder `"$ParentFolderUid`" was not found. Run sync-down first." -ForegroundColor Red
-                return
-            }
-            # "/" or "root" resolves to the vault root (not a real parent folder): create at root level.
-            if ($parent.FolderUid -ne 'AAAAAAAAAAAAAAAAAPmtNA') {
-                $parentUid = $parent.FolderUid
-            }
+        # "/" separates folders and "//" is a literal "/". Existing folders are reused, missing ones are created.
+        $result = $vault.CreateKeeperNSFFolderPath($Name, $ParentFolderUid, $Color, $inheritPermissions).GetAwaiter().GetResult()
+        foreach ($created in $result.CreatedFolders) {
+            Write-Host "Folder '$($created.Name)' created successfully (UID: $($created.FolderUid))." -ForegroundColor Green
         }
-
-        $folderUid = $vault.CreateKeeperNSFFolder($folderName, $parentUid, $Color, $inheritPermissions).GetAwaiter().GetResult()
-        Write-Host "Folder '$folderName' created successfully (UID: $folderUid)." -ForegroundColor Green
-        return $folderUid
+        if (-not $result.Created) {
+            Write-Host "Folder '$Name' already exists (UID: $($result.FolderUid))."
+        }
+        return $result.FolderUid
     }
     catch {
         $message = getKeeperInnerExceptionMessage -ErrorRecord $_

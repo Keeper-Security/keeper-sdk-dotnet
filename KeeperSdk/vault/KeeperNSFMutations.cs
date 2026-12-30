@@ -1514,6 +1514,96 @@ namespace KeeperSecurity.Vault
             return matches[0];
         }
 
+        /// <summary>
+        /// Creates a Keeper NSF folder from a path <c>nsf-mkdir</c>.
+        /// A single "/" separates folders and "//" is a literal "/" inside a name. Folders that already exist
+        /// are reused and missing ones are created, each under the previous one. Only the last folder gets
+        /// <paramref name="color"/> and <paramref name="inheritPermissions"/>; intermediate folders inherit
+        /// permissions and have no color.
+        /// </summary>
+        /// <param name="path">Folder path to create, for example <c>Clients/Acme</c>.</param>
+        /// <param name="baseFolderUidOrName">Existing folder (UID, name or path) to start from. Empty means the root.</param>
+        /// <param name="color">Color for the last folder.</param>
+        /// <param name="inheritPermissions">Inherit permissions for the last folder.</param>
+        /// <returns>The last folder's UID, whether it was created, and the folders created along the way.</returns>
+        /// <exception cref="AmbiguousFolderException">A name matches more than one existing folder.</exception>
+        public async Task<KeeperNSFFolderPathResult> CreateKeeperNSFFolderPath(
+            string path, string baseFolderUidOrName = null, string color = null, bool inheritPermissions = true)
+        {
+            var segments = SplitKeeperNSFFolderPath(path ?? string.Empty)
+                .Select(s => s.Trim())
+                .Where(s => s.Length > 0)
+                .ToList();
+            if (segments.Count == 0)
+            {
+                throw new KeeperInvalidParameter(nameof(CreateKeeperNSFFolderPath), "path", path ?? "", "folder name is required");
+            }
+
+            string parentUid = null;
+            if (!string.IsNullOrWhiteSpace(baseFolderUidOrName))
+            {
+                var baseFolder = ResolveKeeperNSFFolderStrict(baseFolderUidOrName);
+                if (baseFolder == null)
+                {
+                    throw new VaultException($"Parent Keeper NSF folder '{baseFolderUidOrName}' not found");
+                }
+
+                // "/" or "root" resolves to a node with no UID: the vault root.
+                parentUid = string.IsNullOrEmpty(baseFolder.FolderUid) ? null : baseFolder.FolderUid;
+            }
+
+            var result = new KeeperNSFFolderPathResult();
+            for (var i = 0; i < segments.Count; i++)
+            {
+                var name = segments[i];
+                var isLeaf = i == segments.Count - 1;
+
+                var nodes = KeeperNSFFolderNodes
+                    .Where(node => node != null && !string.IsNullOrEmpty(node.FolderUid))
+                    .ToList();
+                IEnumerable<FolderNode> children;
+                if (parentUid == null)
+                {
+                    var known = new HashSet<string>(nodes.Select(node => node.FolderUid), StringComparer.Ordinal);
+                    children = nodes.Where(node => string.IsNullOrEmpty(node.ParentUid) || !known.Contains(node.ParentUid));
+                }
+                else
+                {
+                    var currentParent = parentUid;
+                    children = nodes.Where(node => string.Equals(node.ParentUid, currentParent, StringComparison.Ordinal));
+                }
+
+                // Reuse an existing folder; several matches throw AmbiguousFolderException.
+                var existing = SelectKeeperNSFFolderByName(children, name, name);
+                if (existing != null)
+                {
+                    parentUid = existing.FolderUid;
+                    if (isLeaf)
+                    {
+                        result.FolderUid = existing.FolderUid;
+                        result.Created = false;
+                    }
+
+                    continue;
+                }
+
+                var uid = await CreateKeeperNSFFolder(
+                    name,
+                    parentUid,
+                    isLeaf ? color : null,
+                    isLeaf ? inheritPermissions : true).ConfigureAwait(false);
+                result.CreatedFolders.Add(new KeeperNSFCreatedFolder { FolderUid = uid, Name = name });
+                parentUid = uid;
+                if (isLeaf)
+                {
+                    result.FolderUid = uid;
+                    result.Created = true;
+                }
+            }
+
+            return result;
+        }
+
         /// <summary>Finds the actual drive-root UID for the current account to use in folder move requests.</summary>
         private string ResolveKeeperNSFDriveRootUid(string startFolderUid)
         {
@@ -3338,5 +3428,28 @@ namespace KeeperSecurity.Vault
 
         /// <summary>Maximum number of folder levels below the Nested Share Folder root.</summary>
         public const int MaxNestedShareFolderDepth = 5;
+    }
+
+    /// <summary>A folder created by <see cref="VaultOnline.CreateKeeperNSFFolderPath"/>.</summary>
+    public sealed class KeeperNSFCreatedFolder
+    {
+        /// <summary>Folder UID.</summary>
+        public string FolderUid { get; set; }
+
+        /// <summary>Folder name.</summary>
+        public string Name { get; set; }
+    }
+
+    /// <summary>Result of <see cref="VaultOnline.CreateKeeperNSFFolderPath"/>.</summary>
+    public sealed class KeeperNSFFolderPathResult
+    {
+        /// <summary>UID of the last folder in the path.</summary>
+        public string FolderUid { get; set; }
+
+        /// <summary><c>true</c> when the last folder was created; <c>false</c> when it already existed.</summary>
+        public bool Created { get; set; }
+
+        /// <summary>Folders created by the call, in order (intermediate folders first).</summary>
+        public List<KeeperNSFCreatedFolder> CreatedFolders { get; } = new List<KeeperNSFCreatedFolder>();
     }
 }
