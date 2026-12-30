@@ -179,6 +179,7 @@ namespace KeeperSecurity.Vault
         /// <returns>The number of groups removed.</returns>
         public static int RemoveGroups(TypedRecord record, string selector, bool all)
         {
+            if (all == !string.IsNullOrEmpty(selector)) throw Error("Give either a group or all groups.");
             var groups = RequireGroups(record);
             var firstId = groups.Count > 0 ? groups[0].Id : null;
             int removed;
@@ -576,6 +577,202 @@ namespace KeeperSecurity.Vault
                 return item + "}";
             });
             return "[{\"name\": " + JsonQuote(name ?? "") + ", \"pairs\": [" + string.Join(", ", items) + "]}]";
+        }
+
+        // -- command line input and output shared by Commander and PowerCommander ----------------------------
+
+        private const string Base64Prefix = "$BASE64:";
+
+        /// <summary>A value as typed on a command line: <c>$BASE64:&lt;text&gt;</c> carries values with awkward characters.</summary>
+        /// <exception cref="ArgumentException">The base64 text is not valid UTF-8 base64.</exception>
+        public static string DecodeValue(string value)
+        {
+            if (value == null || !value.StartsWith(Base64Prefix, StringComparison.Ordinal)) return value ?? "";
+            try
+            {
+                return new UTF8Encoding(false, true).GetString(Convert.FromBase64String(value.Substring(Base64Prefix.Length)));
+            }
+            catch (Exception)
+            {
+                throw Error("A $BASE64: value is not valid base64 text.");
+            }
+        }
+
+        private static (string Key, string Value) SplitAssignment(string text, string what)
+        {
+            var eq = text.IndexOf('=');
+            if (eq < 0) throw Error($"Expected {what}, got \"{text}\".");
+            return (text.Substring(0, eq), DecodeValue(text.Substring(eq + 1)));
+        }
+
+        /// <summary>
+        /// Reads <c>KEY=VALUE</c> arguments and <c>KEY=NOTE</c> note arguments (empty arguments are ignored).
+        /// </summary>
+        /// <param name="variables">The <c>KEY=VALUE</c> arguments.</param>
+        /// <param name="notes">The <c>KEY=NOTE</c> arguments.</param>
+        /// <param name="allowNoteOnly">A note for a variable that is not given only changes the note (value <c>null</c>); otherwise it is an error.</param>
+        /// <exception cref="ArgumentException">An argument is malformed, a name is empty or repeated, or a note names a variable that is not given.</exception>
+        public static List<(string Key, string Value, string Notes)> ParseAssignments(IEnumerable<string> variables,
+            IEnumerable<string> notes, bool allowNoteOnly)
+        {
+            var noteFor = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var note in (notes ?? Enumerable.Empty<string>()).Where(x => !string.IsNullOrEmpty(x)))
+            {
+                var (key, text) = SplitAssignment(note, "a note as KEY=NOTE");
+                noteFor[KeyValuePairsUtils.JsTrim(key)] = text;
+            }
+
+            var result = new List<(string, string, string)>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var variable in (variables ?? Enumerable.Empty<string>()).Where(x => !string.IsNullOrEmpty(x)))
+            {
+                var (key, value) = SplitAssignment(variable, "KEY=VALUE");
+                key = KeyValuePairsUtils.JsTrim(key);
+                if (key.Length == 0) throw Error("A variable name cannot be empty.");
+                if (!seen.Add(key)) throw Error($"Variable \"{key}\" is given more than once.");
+                result.Add((key, value, noteFor.TryGetValue(key, out var n) ? n : null));
+            }
+
+            if (allowNoteOnly)
+            {
+                foreach (var pair in noteFor.Where(x => !seen.Contains(x.Key))) result.Add((pair.Key, null, pair.Value));
+            }
+            else
+            {
+                var unknown = noteFor.Keys.Where(k => !seen.Contains(k)).ToList();
+                if (unknown.Count > 0) throw Error($"Notes name variables that are not given: {string.Join(", ", unknown)}");
+            }
+
+            return result;
+        }
+
+        /// <summary>Pairs for a new group: the variables of the files (strict read), then the <c>KEY=VALUE</c> arguments.</summary>
+        public static List<KeyValuePairEntry> NewVariables(IEnumerable<string> files, IEnumerable<string> variables, IEnumerable<string> notes)
+        {
+            var pairs = new List<KeyValuePairEntry>();
+            foreach (var file in (files ?? Enumerable.Empty<string>()).Where(x => !string.IsNullOrEmpty(x)))
+            {
+                pairs.AddRange(ReadFileStrict(file));
+            }
+
+            foreach (var (key, value, note) in ParseAssignments(variables, notes, false))
+            {
+                pairs.Add(KeyValuePairsUtils.NewPair(key, value, note ?? ""));
+            }
+
+            return pairs;
+        }
+
+        /// <summary>Refuses to go on when the record was changed since the caller looked at it.</summary>
+        /// <exception cref="ArgumentException">The revisions differ.</exception>
+        public static void CheckRevision(long actual, long? expected)
+        {
+            if (expected.HasValue && actual != expected.Value)
+            {
+                throw Error($"The record has changed: its revision is {actual}, not {expected}. Nothing was saved.");
+            }
+        }
+
+        /// <summary>The groups of a record as JSON: id, name and number of variables (no values).</summary>
+        public static string ToJsonGroupList(string recordUid, string title, long revision, IEnumerable<FieldTypeKeyValuePairs> groups)
+        {
+            var items = groups.Select(g => $"    {{\"id\": {JsonQuote(g.Id)}, \"name\": {JsonQuote(g.Name)}, \"variables\": {g.Pairs.Count}}}");
+            return JsonRecordEnvelope(recordUid, title, revision, items);
+        }
+
+        /// <summary>The groups of a record as JSON with every variable (real values).</summary>
+        public static string ToJsonGroups(string recordUid, string title, long revision, IEnumerable<FieldTypeKeyValuePairs> groups)
+        {
+            var items = groups.Select(g => "    {\"id\": " + JsonQuote(g.Id) + ", \"name\": " + JsonQuote(g.Name) + ", \"pairs\": " +
+                                           ToJsonPairs(g.Pairs).TrimEnd().Replace("\n", "\n    ") + "}");
+            return JsonRecordEnvelope(recordUid, title, revision, items) + "\n";
+        }
+
+        private static string JsonRecordEnvelope(string recordUid, string title, long revision, IEnumerable<string> groupItems) =>
+            "{\n" + $"  \"record_uid\": {JsonQuote(recordUid ?? "")},\n  \"title\": {JsonQuote(title ?? "")},\n  \"revision\": {revision},\n" +
+            "  \"groups\": [\n" + string.Join(",\n", groupItems) + "\n  ]\n}";
+
+        /// <summary>
+        /// The variables of the groups as <c>env</c> or <c>properties</c> text: the same projection as a Keeper Desktop mount
+        /// (every group in order, names trimmed, blank names skipped).
+        /// </summary>
+        /// <exception cref="ArgumentException"><paramref name="format"/> is neither <c>env</c> nor <c>properties</c>.</exception>
+        public static string ToMountedText(IEnumerable<FieldTypeKeyValuePairs> groups, string format)
+        {
+            var pairs = groups.SelectMany(g => g.Pairs)
+                .Select(p => KeyValuePairsUtils.NewPair(p.Key, p.Value, p.Notes))
+                .Where(p => p.Key.Length > 0).ToList();
+            switch ((format ?? "").ToLowerInvariant())
+            {
+                case "env": return ToEnv(pairs);
+                case "properties": return ToProperties(pairs);
+                default: throw Error("The format must be env or properties.");
+            }
+        }
+
+        /// <summary>
+        /// Reads files into a variable group of a record: validates the combination of options, reads the files (strict for
+        /// replace and merge, lenient for append), picks or creates the group and imports.
+        /// </summary>
+        /// <param name="record">The property file record.</param>
+        /// <param name="files">The files to read; several only with append.</param>
+        /// <param name="format">The file format, or <c>null</c> to take it from the file name.</param>
+        /// <param name="mode">How to combine the variables with the group.</param>
+        /// <param name="group">The group id or name (default: the first group); not with <paramref name="newGroup"/>.</param>
+        /// <param name="newGroup">The name of a new group to import into, or <c>null</c>.</param>
+        /// <param name="removeKeys">Names to delete (merge only).</param>
+        /// <param name="policy">Conflict policy (append only).</param>
+        /// <param name="onWarning">Receives a message for every line skipped by the lenient read.</param>
+        /// <returns>The group that was changed and the number of variables read.</returns>
+        /// <exception cref="ArgumentException">The options do not fit together, or a file or the result is not valid.</exception>
+        public static (FieldTypeKeyValuePairs Group, int Imported) ImportFiles(TypedRecord record, IEnumerable<string> files,
+            string format, PropertyFileImportMode mode, string group = null, string newGroup = null,
+            IEnumerable<string> removeKeys = null, PropertyFileConflictPolicy policy = PropertyFileConflictPolicy.Fail,
+            Action<string> onWarning = null)
+        {
+            var paths = (files ?? Enumerable.Empty<string>()).Where(f => !string.IsNullOrEmpty(f)).ToList();
+            if (paths.Count == 0) throw Error("A file is required.");
+            if (paths.Count > 1 && mode != PropertyFileImportMode.Append) throw Error("Several files can only be used with the append mode.");
+            var remove = (removeKeys ?? Enumerable.Empty<string>()).Select(KeyValuePairsUtils.JsTrim).ToList();
+            if (remove.Any(k => k.Length == 0)) throw Error("A name to remove cannot be empty.");
+            if (remove.Count > 0 && mode != PropertyFileImportMode.Merge) throw Error("Names can only be removed with the merge mode.");
+            if (policy != PropertyFileConflictPolicy.Fail && mode != PropertyFileImportMode.Append) throw Error("A conflict policy can only be used with the append mode.");
+            if (newGroup != null && !string.IsNullOrEmpty(group)) throw Error("Give either an existing group or a new group.");
+            if (newGroup != null && mode == PropertyFileImportMode.Merge) throw Error("A new group cannot be combined with the merge mode.");
+
+            var incoming = new List<KeyValuePairEntry>();
+            foreach (var path in paths)
+            {
+                if (mode == PropertyFileImportMode.Append)
+                {
+                    incoming.AddRange(ReadFileLenient(path, out var warnings, format));
+                    if (onWarning != null)
+                    {
+                        foreach (var warning in warnings) onWarning(warning);
+                    }
+                }
+                else
+                {
+                    incoming.AddRange(ReadFileStrict(path, format));
+                }
+            }
+
+            if (remove.Intersect(incoming.Select(p => p.Key)).Any()) throw Error("A name cannot be both imported and removed.");
+
+            var groups = RequireGroups(record);
+            FieldTypeKeyValuePairs target;
+            if (newGroup != null)
+            {
+                target = KeyValuePairsUtils.NewGroup(new List<KeyValuePairEntry>(), newGroup);
+                groups.Add(target);
+            }
+            else
+            {
+                target = FindGroup(groups, group);
+            }
+
+            ImportVariables(target, incoming, mode, remove, policy);
+            return (target, incoming.Count);
         }
 
         /// <summary>The value to display: masked unless <paramref name="unmask"/> (an empty value stays empty).</summary>

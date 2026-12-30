@@ -41,79 +41,6 @@ namespace Commander
 
         // -- helpers -------------------------------------------------------------------------------------
 
-        private static string DecodeValue(string value)
-        {
-            const string prefix = "$BASE64:";
-            if (value == null || !value.StartsWith(prefix, StringComparison.Ordinal)) return value ?? "";
-            try
-            {
-                return new UTF8Encoding(false, true).GetString(Convert.FromBase64String(value.Substring(prefix.Length)));
-            }
-            catch (Exception)
-            {
-                throw PropertyFileEditor.Error("A $BASE64: value is not valid base64 text.");
-            }
-        }
-
-        private static (string Key, string Value) SplitAssignment(string text, string what)
-        {
-            var eq = text.IndexOf('=');
-            if (eq < 0) throw PropertyFileEditor.Error($"Expected {what}, got \"{text}\".");
-            return (text.Substring(0, eq), DecodeValue(text.Substring(eq + 1)));
-        }
-
-        private static List<(string Key, string Value, string Notes)> ParseAssignments(IEnumerable<string> variables,
-            IEnumerable<string> notes, bool allowNoteOnly)
-        {
-            var noteFor = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var note in notes ?? Enumerable.Empty<string>())
-            {
-                var (key, text) = SplitAssignment(note, "--note KEY=NOTE");
-                noteFor[KeyValuePairsUtils.JsTrim(key)] = text;
-            }
-
-            var result = new List<(string, string, string)>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var variable in variables ?? Enumerable.Empty<string>())
-            {
-                var (key, value) = SplitAssignment(variable, "KEY=VALUE");
-                key = KeyValuePairsUtils.JsTrim(key);
-                if (key.Length == 0) throw PropertyFileEditor.Error("A variable name cannot be empty.");
-                if (!seen.Add(key)) throw PropertyFileEditor.Error($"Variable \"{key}\" is given more than once.");
-                result.Add((key, value, noteFor.TryGetValue(key, out var n) ? n : null));
-            }
-
-            if (allowNoteOnly)
-            {
-                // --note KEY=NOTE for a variable that is not given only changes the note
-                foreach (var pair in noteFor.Where(x => !seen.Contains(x.Key))) result.Add((pair.Key, null, pair.Value));
-            }
-            else
-            {
-                var unknown = noteFor.Keys.Where(k => !seen.Contains(k)).ToList();
-                if (unknown.Count > 0) throw PropertyFileEditor.Error($"--note names variables that are not given: {string.Join(", ", unknown)}");
-            }
-
-            return result;
-        }
-
-        // pairs for a new group: KEY=VALUE arguments after the file's variables
-        private static List<KeyValuePairEntry> NewVariables(IEnumerable<string> files, IEnumerable<string> variables, IEnumerable<string> notes)
-        {
-            var pairs = new List<KeyValuePairEntry>();
-            foreach (var file in files ?? Enumerable.Empty<string>())
-            {
-                pairs.AddRange(PropertyFileEditor.ReadFileStrict(file));
-            }
-
-            foreach (var (key, value, note) in ParseAssignments(variables, notes, false))
-            {
-                pairs.Add(KeyValuePairsUtils.NewPair(key, value, note ?? ""));
-            }
-
-            return pairs;
-        }
-
         private static async Task Edit(VaultContext context, string recordId, long? expectedRevision,
             Func<TypedRecord, string> mutate)
         {
@@ -132,11 +59,7 @@ namespace Commander
                     return;
                 }
 
-                if (expectedRevision.HasValue && revision != expectedRevision.Value)
-                {
-                    Console.WriteLine($"Error: The record has changed: its revision is {revision}, not {expectedRevision}. Nothing was saved.");
-                    return;
-                }
+                PropertyFileEditor.CheckRevision(revision, expectedRevision);
 
                 var message = mutate(typed);
                 await context.Vault.UpdateRecord(typed);
@@ -198,10 +121,7 @@ namespace Commander
             var groups = PropertyFileEditor.RequireGroups(record);
             if (string.Equals(options.Format, "json", StringComparison.OrdinalIgnoreCase))
             {
-                var items = groups.Select(g => $"    {{\"id\": {JsonString(g.Id)}, \"name\": {JsonString(g.Name)}, \"variables\": {g.Pairs.Count}}}");
-                Console.WriteLine("{\n" +
-                                  $"  \"record_uid\": {JsonString(record.Uid)},\n  \"title\": {JsonString(record.Title)},\n  \"revision\": {revision},\n" +
-                                  "  \"groups\": [\n" + string.Join(",\n", items) + "\n  ]\n}");
+                Console.WriteLine(PropertyFileEditor.ToJsonGroupList(record.Uid, record.Title, revision, groups));
                 return Task.CompletedTask;
             }
 
@@ -217,9 +137,7 @@ namespace Commander
             return Task.CompletedTask;
         }
 
-        private static string JsonString(string text) => PropertyFileEditor.JsonQuote(text ?? "");
-
-        public static Task PropertyFileGet(this VaultContext context, PropertyFileGetOptions options)
+                public static Task PropertyFileGet(this VaultContext context, PropertyFileGetOptions options)
         {
             if (!TryLoad(context, options.Record, out var record, out var revision)) return Task.CompletedTask;
             try
@@ -261,18 +179,11 @@ namespace Commander
                 string text;
                 if (format == "json")
                 {
-                    var items = groups.Select(g => "    {\"id\": " + JsonString(g.Id) + ", \"name\": " + JsonString(g.Name) + ", \"pairs\": " +
-                                                   PropertyFileEditor.ToJsonPairs(g.Pairs).TrimEnd().Replace("\n", "\n    ") + "}");
-                    text = "{\n" + $"  \"record_uid\": {JsonString(record.Uid)},\n  \"title\": {JsonString(record.Title)},\n  \"revision\": {revision},\n" +
-                           "  \"groups\": [\n" + string.Join(",\n", items) + "\n  ]\n}\n";
+                    text = PropertyFileEditor.ToJsonGroups(record.Uid, record.Title, revision, groups);
                 }
                 else if (format == "env" || format == "properties")
                 {
-                    // the same projection as a Keeper Desktop mount: every group in order, names trimmed, blank names skipped
-                    var pairs = groups.SelectMany(g => g.Pairs)
-                        .Select(p => KeyValuePairsUtils.NewPair(p.Key, p.Value, p.Notes))
-                        .Where(p => p.Key.Length > 0).ToList();
-                    text = format == "env" ? PropertyFileEditor.ToEnv(pairs) : PropertyFileEditor.ToProperties(pairs);
+                    text = PropertyFileEditor.ToMountedText(groups, format);
                 }
                 else
                 {
@@ -309,7 +220,7 @@ namespace Commander
                     return;
                 }
 
-                var pairs = KeyValuePairsUtils.PersistPairs(NewVariables(options.Files, options.Variables, options.Notes), "the group");
+                var pairs = KeyValuePairsUtils.PersistPairs(PropertyFileEditor.NewVariables(options.Files, options.Variables, options.Notes), "the group");
                 var spec = "keyValuePairs=$JSON:" + PropertyFileEditor.ToJsonGroup(KeyValuePairsUtils.JsTrim(options.GroupName), pairs);
                 var folder = options.Folder;
                 if (!string.IsNullOrEmpty(folder) && !context.ResolvePath(folder, out _)
@@ -343,7 +254,7 @@ namespace Commander
         public static Task PropertyFileSet(this VaultContext context, PropertyFileSetOptions options) =>
             Edit(context, options.Record, options.ExpectedRevision, record =>
             {
-                var updates = ParseAssignments(options.Variables, options.Notes, true);
+                var updates = PropertyFileEditor.ParseAssignments(options.Variables, options.Notes, true);
                 if (updates.Count == 0) throw PropertyFileEditor.Error("Give at least one KEY=VALUE.");
                 var group = PropertyFileEditor.FindGroup(PropertyFileEditor.RequireGroups(record), options.Group);
                 var (updated, added) = PropertyFileEditor.SetVariables(group, updates);
@@ -373,7 +284,7 @@ namespace Commander
         public static Task PropertyFileGroupAdd(this VaultContext context, PropertyFileGroupAddOptions options) =>
             Edit(context, options.Record, options.ExpectedRevision, record =>
             {
-                var pairs = NewVariables(options.Files, options.Variables, options.Notes);
+                var pairs = PropertyFileEditor.NewVariables(options.Files, options.Variables, options.Notes);
                 var group = PropertyFileEditor.AddGroup(record, options.Name, pairs);
                 return $"Added variable group {PropertyFileEditor.GroupLabel(group)} with {group.Pairs.Count} variable(s).";
             });
@@ -389,11 +300,6 @@ namespace Commander
         public static Task PropertyFileGroupRemove(this VaultContext context, PropertyFileGroupRemoveOptions options) =>
             Edit(context, options.Record, options.ExpectedRevision, record =>
             {
-                if (options.All == !string.IsNullOrEmpty(options.Group))
-                {
-                    throw PropertyFileEditor.Error("Give either --group or --all.");
-                }
-
                 var removed = PropertyFileEditor.RemoveGroups(record, options.Group, options.All);
                 return $"Removed {removed} variable group(s); a property file always keeps at least one group.";
             });
@@ -403,46 +309,9 @@ namespace Commander
             {
                 var mode = ParseEnum<PropertyFileImportMode>(options.Mode ?? "replace", "--mode");
                 var policy = ParseConflictPolicy(options.OnConflict);
-                var files = (options.Files ?? Enumerable.Empty<string>()).Where(f => !string.IsNullOrEmpty(f)).ToList();
-                if (files.Count == 0) throw PropertyFileEditor.Error("--file is required.");
-                if (files.Count > 1 && mode != PropertyFileImportMode.Append) throw PropertyFileEditor.Error("Several files can only be used with --mode append.");
-                var removeKeys = (options.RemoveKeys ?? Enumerable.Empty<string>()).Select(KeyValuePairsUtils.JsTrim).ToList();
-                if (removeKeys.Any(k => k.Length == 0)) throw PropertyFileEditor.Error("--remove-key needs a non-empty name.");
-                if (removeKeys.Count > 0 && mode != PropertyFileImportMode.Merge) throw PropertyFileEditor.Error("--remove-key can only be used with --mode merge.");
-                if (policy != PropertyFileConflictPolicy.Fail && mode != PropertyFileImportMode.Append) throw PropertyFileEditor.Error("--on-conflict can only be used with --mode append.");
-                if (options.NewGroup != null && !string.IsNullOrEmpty(options.Group)) throw PropertyFileEditor.Error("Give either --group or --new-group.");
-                if (options.NewGroup != null && mode == PropertyFileImportMode.Merge) throw PropertyFileEditor.Error("--new-group cannot be combined with --mode merge.");
-
-                var incoming = new List<KeyValuePairEntry>();
-                if (mode == PropertyFileImportMode.Append)
-                {
-                    foreach (var file in files)
-                    {
-                        incoming.AddRange(PropertyFileEditor.ReadFileLenient(file, out var warnings, options.Format));
-                        foreach (var warning in warnings) Console.WriteLine($"Skipped: {warning}");
-                    }
-                }
-                else
-                {
-                    incoming.AddRange(PropertyFileEditor.ReadFileStrict(files[0], options.Format));
-                }
-
-                if (removeKeys.Intersect(incoming.Select(p => p.Key)).Any()) throw PropertyFileEditor.Error("A name cannot be both imported and removed.");
-
-                var groups = PropertyFileEditor.RequireGroups(record);
-                FieldTypeKeyValuePairs group;
-                if (options.NewGroup != null)
-                {
-                    group = KeyValuePairsUtils.NewGroup(new List<KeyValuePairEntry>(), options.NewGroup);
-                    groups.Add(group);
-                }
-                else
-                {
-                    group = PropertyFileEditor.FindGroup(groups, options.Group);
-                }
-
-                PropertyFileEditor.ImportVariables(group, incoming, mode, removeKeys, policy);
-                return $"Imported {incoming.Count} variable(s) ({(options.NewGroup != null ? "new group" : mode.ToString().ToLowerInvariant())}) into variable group {PropertyFileEditor.GroupLabel(group)}; it now holds {group.Pairs.Count} variable(s).";
+                var (group, imported) = PropertyFileEditor.ImportFiles(record, options.Files, options.Format, mode, options.Group,
+                    options.NewGroup, options.RemoveKeys, policy, warning => Console.WriteLine($"Skipped: {warning}"));
+                return $"Imported {imported} variable(s) ({(options.NewGroup != null ? "new group" : mode.ToString().ToLowerInvariant())}) into variable group {PropertyFileEditor.GroupLabel(group)}; it now holds {group.Pairs.Count} variable(s).";
             });
 
         public static Task PropertyFileResolveDuplicates(this VaultContext context, PropertyFileResolveDuplicatesOptions options) =>

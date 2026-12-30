@@ -470,17 +470,27 @@ namespace KeeperSecurity
                 {
                     return new List<FieldTypeKeyValuePairs>
                     {
-                        KeyValuePairsUtils.NewGroup(items.Cast<IDictionary>().Select(ParseImportedPair).ToList())
+                        PersistImportedGroup(
+                            KeyValuePairsUtils.NewGroup(items.Cast<IDictionary>().Select(ParseImportedPair).ToList()), 0, 1)
                     };
                 }
 
                 if (items.All(x => x is IDictionary group && IsImportedGroup(group)))
                 {
-                    return items.Cast<IDictionary>().Select(ParseImportedGroup).ToList();
+                    var groups = items.Cast<IDictionary>().Select(ParseImportedGroup).ToList();
+                    for (var i = 0; i < groups.Count; i++) PersistImportedGroup(groups[i], i, groups.Count);
+                    return groups;
                 }
 
                 throw new ArgumentException(
                     "Invalid key/value pairs import: expected an array of {key,value,notes} pairs or named groups with a pairs array.");
+            }
+
+            // saved the way the Vault does: names trimmed, identical repeats collapsed, conflicting repeats refused
+            private static FieldTypeKeyValuePairs PersistImportedGroup(FieldTypeKeyValuePairs group, int index, int count)
+            {
+                group.Pairs = KeyValuePairsUtils.PersistPairs(group.Pairs, count > 1 ? $"variable group {index + 1}" : "the group");
+                return group;
             }
 
             private static FieldTypeKeyValuePairs ParseImportedGroup(IDictionary value)

@@ -12,66 +12,6 @@ function script:Get-KeeperPropertyFileErrorMessage {
     return $e.Message
 }
 
-function script:ConvertTo-KeeperPropertyFileValue {
-    # $BASE64:<text> carries values with awkward characters
-    param([string] $Value)
-    if ($null -ne $Value -and $Value.StartsWith('$BASE64:', [System.StringComparison]::Ordinal)) {
-        try { return (New-Object System.Text.UTF8Encoding($false, $true)).GetString([Convert]::FromBase64String($Value.Substring(8))) }
-        catch { throw [System.ArgumentException]::new('A $BASE64: value is not valid base64 text.') }
-    }
-    return [string]$Value
-}
-
-function script:Split-KeeperPropertyFileAssignment {
-    param([string] $Text, [string] $What)
-    $eq = $Text.IndexOf('=')
-    if ($eq -lt 0) { throw [System.ArgumentException]::new("Expected $What, got `"$Text`".") }
-    @{ Key = $Text.Substring(0, $eq); Value = (ConvertTo-KeeperPropertyFileValue $Text.Substring($eq + 1)) }
-}
-
-# KEY=VALUE arguments and -Note KEY=NOTE arguments as a list of @{Key; Value; Notes} (Value $null = note only)
-function script:ConvertTo-KeeperPropertyFileAssignments {
-    param([string[]] $Variable, [string[]] $Note, [bool] $AllowNoteOnly)
-    $noteFor = @{}
-    foreach ($text in @($Note)) {
-        if ([string]::IsNullOrEmpty($text)) { continue }
-        $parts = Split-KeeperPropertyFileAssignment $text '-Note KEY=NOTE'
-        $noteFor[[KeeperSecurity.Vault.KeyValuePairsUtils]::JsTrim($parts.Key)] = $parts.Value
-    }
-    $result = [System.Collections.Generic.List[object]]::new()
-    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    foreach ($text in @($Variable)) {
-        if ([string]::IsNullOrEmpty($text)) { continue }
-        $parts = Split-KeeperPropertyFileAssignment $text 'KEY=VALUE'
-        $key = [KeeperSecurity.Vault.KeyValuePairsUtils]::JsTrim($parts.Key)
-        if (-not $key) { throw [System.ArgumentException]::new('A variable name cannot be empty.') }
-        if (-not $seen.Add($key)) { throw [System.ArgumentException]::new("Variable `"$key`" is given more than once.") }
-        $result.Add(@{ Key = $key; Value = $parts.Value; Notes = $(if ($noteFor.ContainsKey($key)) { $noteFor[$key] } else { $null }) })
-    }
-    $unknown = @($noteFor.Keys | Where-Object { -not $seen.Contains($_) })
-    if ($AllowNoteOnly) {
-        foreach ($key in $unknown) { $result.Add(@{ Key = $key; Value = $null; Notes = $noteFor[$key] }) }
-    }
-    elseif ($unknown.Count -gt 0) {
-        throw [System.ArgumentException]::new("-Note names variables that are not given: $($unknown -join ', ')")
-    }
-    return , $result
-}
-
-# Pairs for a new group: the files' variables, then the KEY=VALUE arguments
-function script:Get-KeeperPropertyFileNewPairs {
-    param([string[]] $File, [string[]] $Variable, [string[]] $Note)
-    $pairs = [System.Collections.Generic.List[KeeperSecurity.Vault.KeyValuePairEntry]]::new()
-    foreach ($path in @($File)) {
-        if ([string]::IsNullOrEmpty($path)) { continue }
-        $pairs.AddRange([KeeperSecurity.Vault.PropertyFileEditor]::ReadFileStrict($path, $null))
-    }
-    foreach ($item in (ConvertTo-KeeperPropertyFileAssignments -Variable $Variable -Note $Note -AllowNoteOnly $false)) {
-        $pairs.Add([KeeperSecurity.Vault.KeyValuePairsUtils]::NewPair($item.Key, $item.Value, $(if ($item.Notes) { $item.Notes } else { '' })))
-    }
-    return , $pairs
-}
-
 # Finds the property file record by UID, path or title (classic or Keeper Drive); returns @{ Record; Revision }
 function script:Resolve-KeeperPropertyFileRecord {
     param([KeeperSecurity.Vault.VaultOnline] $Vault, [string] $Identifier)
@@ -121,9 +61,7 @@ function script:Update-KeeperPropertyFileRecord {
     [KeeperSecurity.Vault.VaultOnline]$vault = getVault
     try {
         $target = Resolve-KeeperPropertyFileRecord -Vault $vault -Identifier $Identifier
-        if ($null -ne $ExpectedRevision -and $target.Revision -ne [long]$ExpectedRevision) {
-            throw [System.ArgumentException]::new("The record has changed: its revision is $($target.Revision), not $ExpectedRevision. Nothing was saved.")
-        }
+        [KeeperSecurity.Vault.PropertyFileEditor]::CheckRevision($target.Revision, $ExpectedRevision)
         $message = & $Mutate $target.Record
         Save-KeeperPropertyFileRecord -Vault $vault -Record $target.Record
         if ($message) { Write-Host $message }
@@ -206,24 +144,12 @@ function Get-KeeperPropertyFile {
             }
             return
         }
-        if ($Format -eq 'Json') {
-            $items = foreach ($g in $groups) {
-                '    {"id": ' + [KeeperSecurity.Vault.PropertyFileEditor]::JsonQuote($g.Id) + ', "name": ' + [KeeperSecurity.Vault.PropertyFileEditor]::JsonQuote($g.Name) +
-                ', "pairs": ' + ([KeeperSecurity.Vault.PropertyFileEditor]::ToJsonPairs($g.Pairs).TrimEnd() -replace "`n", "`n    ") + '}'
-            }
-            $text = "{`n  `"record_uid`": " + [KeeperSecurity.Vault.PropertyFileEditor]::JsonQuote($typed.Uid) +
-            ",`n  `"title`": " + [KeeperSecurity.Vault.PropertyFileEditor]::JsonQuote($typed.Title) +
-            ",`n  `"revision`": $($target.Revision),`n  `"groups`": [`n" + ($items -join ",`n") + "`n  ]`n}`n"
+        $typedGroups = [KeeperSecurity.Vault.FieldTypeKeyValuePairs[]]$groups
+        $text = if ($Format -eq 'Json') {
+            [KeeperSecurity.Vault.PropertyFileEditor]::ToJsonGroups($typed.Uid, $typed.Title, [long]$target.Revision, $typedGroups)
         }
         else {
-            $pairs = [System.Collections.Generic.List[KeeperSecurity.Vault.KeyValuePairEntry]]::new()
-            foreach ($g in $groups) {
-                foreach ($p in $g.Pairs) {
-                    $key = [KeeperSecurity.Vault.KeyValuePairsUtils]::JsTrim($p.Key)
-                    if ($key) { $pairs.Add([KeeperSecurity.Vault.KeyValuePairsUtils]::NewPair($key, $p.Value, $p.Notes)) }
-                }
-            }
-            $text = if ($Format -eq 'Env') { [KeeperSecurity.Vault.PropertyFileEditor]::ToEnv($pairs) } else { [KeeperSecurity.Vault.PropertyFileEditor]::ToProperties($pairs) }
+            [KeeperSecurity.Vault.PropertyFileEditor]::ToMountedText($typedGroups, $Format.ToLowerInvariant())
         }
         if ($OutputFile) { Write-KeeperPropertyFileOutput -Text $text -OutputFile $OutputFile } else { $text.TrimEnd("`n") }
     }
@@ -296,7 +222,7 @@ function New-KeeperPropertyFile {
     try {
         $Title = [KeeperSecurity.Vault.KeyValuePairsUtils]::JsTrim($Title)
         if (-not $Title) { throw [System.ArgumentException]::new('A title is required.') }
-        $pairs = Get-KeeperPropertyFileNewPairs -File $File -Variable $Variable -Note $Note
+        $pairs = [KeeperSecurity.Vault.PropertyFileEditor]::NewVariables([string[]]$File, [string[]]$Variable, [string[]]$Note)
         $pairs = [KeeperSecurity.Vault.KeyValuePairsUtils]::PersistPairs($pairs, 'the group')
         $name = [KeeperSecurity.Vault.KeyValuePairsUtils]::JsTrim($GroupName)
 
@@ -362,24 +288,15 @@ function Set-KeeperPropertyFileVariable {
     )
 
     $assignments = $null
-    try { $assignments = ConvertTo-KeeperPropertyFileAssignments -Variable $Variable -Note $Note -AllowNoteOnly $true }
+    try { $assignments = [KeeperSecurity.Vault.PropertyFileEditor]::ParseAssignments([string[]]$Variable, [string[]]$Note, $true) }
     catch { Write-Error -Message (Get-KeeperPropertyFileErrorMessage $_) -ErrorAction Stop }
     if ($assignments.Count -eq 0) { Write-Error -Message 'Give at least one KEY=VALUE.' -ErrorAction Stop }
 
     Update-KeeperPropertyFileRecord -Identifier $Record -ExpectedRevision $ExpectedRevision -Mutate {
         param($typed)
         $g = [KeeperSecurity.Vault.PropertyFileEditor]::FindGroup([KeeperSecurity.Vault.PropertyFileEditor]::RequireGroups($typed), $Group)
-        $updated = 0
-        $added = 0
-        foreach ($a in $assignments) {
-            # PowerShell turns $null into '' for string arguments; [NullString] keeps null (= leave the value or note as it is)
-            $value = [System.Management.Automation.Language.NullString]::Value
-            if ($null -ne $a.Value) { $value = [string]$a.Value }
-            $notes = [System.Management.Automation.Language.NullString]::Value
-            if ($null -ne $a.Notes) { $notes = [string]$a.Notes }
-            if ([KeeperSecurity.Vault.PropertyFileEditor]::SetVariable($g, $a.Key, $value, $notes)) { $added++ } else { $updated++ }
-        }
-        "Variable group $([KeeperSecurity.Vault.PropertyFileEditor]::GroupLabel($g)): $updated updated, $added added."
+        $result = [KeeperSecurity.Vault.PropertyFileEditor]::SetVariables($g, $assignments)
+        "Variable group $([KeeperSecurity.Vault.PropertyFileEditor]::GroupLabel($g)): $($result.Item1) updated, $($result.Item2) added."
     }
 }
 
@@ -489,7 +406,7 @@ function Add-KeeperPropertyFileGroup {
 
     Update-KeeperPropertyFileRecord -Identifier $Record -ExpectedRevision $ExpectedRevision -Mutate {
         param($typed)
-        $pairs = Get-KeeperPropertyFileNewPairs -File $File -Variable $Variable -Note $Note
+        $pairs = [KeeperSecurity.Vault.PropertyFileEditor]::NewVariables([string[]]$File, [string[]]$Variable, [string[]]$Note)
         $g = [KeeperSecurity.Vault.PropertyFileEditor]::AddGroup($typed, $Name, $pairs)
         "Added variable group $([KeeperSecurity.Vault.PropertyFileEditor]::GroupLabel($g)) with $($g.Pairs.Count) variable(s)."
     }
@@ -553,7 +470,6 @@ function Remove-KeeperPropertyFileGroup {
         [Parameter()] [Nullable[long]] $ExpectedRevision
     )
 
-    if ($All.IsPresent -eq [bool]$Group) { Write-Error -Message 'Give either -Group or -All.' -ErrorAction Stop }
     Update-KeeperPropertyFileRecord -Identifier $Record -ExpectedRevision $ExpectedRevision -Mutate {
         param($typed)
         $removed = [KeeperSecurity.Vault.PropertyFileEditor]::RemoveGroups($typed, $Group, $All.IsPresent)
@@ -615,40 +531,14 @@ function Import-KeeperPropertyFile {
         param($typed)
         $importMode = [KeeperSecurity.Vault.PropertyFileImportMode]$Mode
         $policy = [KeeperSecurity.Vault.PropertyFileConflictPolicy]$OnConflict
-        $files = @($File | Where-Object { $_ })
-        if ($files.Count -gt 1 -and $importMode -ne 'Append') { throw [System.ArgumentException]::new('Several files can only be used with -Mode Append.') }
-        $removeKeys = @()
-        if ($null -ne $RemoveKey) { $removeKeys = @($RemoveKey | ForEach-Object { [KeeperSecurity.Vault.KeyValuePairsUtils]::JsTrim($_) }) }
-        if ($removeKeys | Where-Object { -not $_ }) { throw [System.ArgumentException]::new('-RemoveKey needs a non-empty name.') }
-        if ($removeKeys.Count -gt 0 -and $importMode -ne 'Merge') { throw [System.ArgumentException]::new('-RemoveKey can only be used with -Mode Merge.') }
-        if ($policy -ne 'Fail' -and $importMode -ne 'Append') { throw [System.ArgumentException]::new('-OnConflict can only be used with -Mode Append.') }
-        if ($hasNewGroup -and $Group) { throw [System.ArgumentException]::new('Give either -Group or -NewGroup.') }
-        if ($hasNewGroup -and $importMode -eq 'Merge') { throw [System.ArgumentException]::new('-NewGroup cannot be combined with -Mode Merge.') }
-
-        $incoming = [System.Collections.Generic.List[KeeperSecurity.Vault.KeyValuePairEntry]]::new()
-        foreach ($path in $files) {
-            if ($importMode -eq 'Append') {
-                [System.Collections.Generic.List[string]]$warnings = $null
-                $incoming.AddRange([KeeperSecurity.Vault.PropertyFileEditor]::ReadFileLenient($path, [ref]$warnings, $Format))
-                foreach ($w in $warnings) { Write-Host "Skipped: $w" }
-            }
-            else {
-                $incoming.AddRange([KeeperSecurity.Vault.PropertyFileEditor]::ReadFileStrict($path, $Format))
-            }
-        }
-        $imported = @($incoming | ForEach-Object { $_.Key })
-        if ($removeKeys | Where-Object { $imported -ccontains $_ }) { throw [System.ArgumentException]::new('A name cannot be both imported and removed.') }
-
-        $groups = [KeeperSecurity.Vault.PropertyFileEditor]::RequireGroups($typed)
-        if ($hasNewGroup) {
-            $g = [KeeperSecurity.Vault.KeyValuePairsUtils]::NewGroup([System.Collections.Generic.List[KeeperSecurity.Vault.KeyValuePairEntry]]::new(), $NewGroup)
-            $groups.Add($g)
-        }
-        else {
-            $g = [KeeperSecurity.Vault.PropertyFileEditor]::FindGroup($groups, $Group)
-        }
-        [KeeperSecurity.Vault.PropertyFileEditor]::ImportVariables($g, $incoming, $importMode, [string[]]$removeKeys, $policy)
-        "Imported $($incoming.Count) variable(s) into variable group $([KeeperSecurity.Vault.PropertyFileEditor]::GroupLabel($g)); it now holds $($g.Pairs.Count) variable(s)."
+        # PowerShell turns $null into '' for string arguments; [NullString] keeps null (= no new group)
+        $newGroupName = [System.Management.Automation.Language.NullString]::Value
+        if ($hasNewGroup) { $newGroupName = $NewGroup }
+        $onWarning = [System.Action[string]] { param($w) Write-Host "Skipped: $w" }
+        $result = [KeeperSecurity.Vault.PropertyFileEditor]::ImportFiles($typed, [string[]]@($File), $Format, $importMode, $Group,
+            $newGroupName, [string[]]@($RemoveKey), $policy, $onWarning)
+        $g = $result.Item1
+        "Imported $($result.Item2) variable(s) into variable group $([KeeperSecurity.Vault.PropertyFileEditor]::GroupLabel($g)); it now holds $($g.Pairs.Count) variable(s)."
     }
 }
 

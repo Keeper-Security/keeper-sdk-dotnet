@@ -506,7 +506,14 @@ namespace KeeperSecurity.Vault
 
         /// <summary>Gets or sets the key/value pairs.</summary>
         [DataMember(Name = "pairs", EmitDefaultValue = true)]
-        public List<KeyValuePairEntry> Pairs { get; set; } = new List<KeyValuePairEntry>();
+        public List<KeyValuePairEntry> Pairs
+        {
+            get => _pairs;
+            // "pairs": null in stored or imported data must not leave a null list behind
+            set => _pairs = value ?? new List<KeyValuePairEntry>();
+        }
+
+        private List<KeyValuePairEntry> _pairs = new List<KeyValuePairEntry>();
 
         private static readonly string[] GroupElements = { "id", "name" };
 
@@ -535,11 +542,13 @@ namespace KeeperSecurity.Vault
         }
 
         /// <summary>
-        /// Sets pairs from inline text: <c>KEY=VALUE</c> entries separated by ';' or new lines.
+        /// Sets pairs from inline text: <c>KEY=VALUE</c> entries separated by ';' or new lines. The pairs are saved with the
+        /// Vault's rules (<see cref="KeyValuePairsUtils.PersistPairs"/>).
         /// </summary>
+        /// <exception cref="ArgumentException">A name repeats with different values, or there are too many variables.</exception>
         public void SetValueAsString(string value)
         {
-            Pairs = KeyValuePairsUtils.ParseText(value);
+            Pairs = KeyValuePairsUtils.PersistPairs(KeyValuePairsUtils.ParseText(value));
             if (string.IsNullOrEmpty(Id))
             {
                 Id = CryptoUtils.GenerateUid();
