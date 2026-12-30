@@ -50,8 +50,16 @@ function script:Resolve-KeeperPropertyFileRecord {
 }
 
 function script:Save-KeeperPropertyFileRecord {
-    param($Vault, $Record)
-    $Vault.UpdateRecord($Record).GetAwaiter().GetResult() | Out-Null
+    # with a pinned revision the record is never refreshed and saved over: if it changed meanwhile, nothing is saved
+    param($Vault, $Record, [bool] $Pinned)
+    try { $Vault.UpdateRecord($Record, $true, -not $Pinned).GetAwaiter().GetResult() | Out-Null }
+    catch {
+        $inner = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+        if ($Pinned -and [KeeperSecurity.Vault.VaultOnline]::IsOutOfSyncError($inner)) {
+            throw [System.ArgumentException]::new('The record was changed by someone else. Nothing was saved; run the command again.')
+        }
+        throw
+    }
 }
 
 # Loads the record, applies $Mutate (returns a message) and saves it. Nothing is saved when anything fails.
@@ -62,8 +70,16 @@ function script:Update-KeeperPropertyFileRecord {
     try {
         $target = Resolve-KeeperPropertyFileRecord -Vault $vault -Identifier $Identifier
         [KeeperSecurity.Vault.PropertyFileEditor]::CheckRevision($target.Revision, $ExpectedRevision)
-        $message = & $Mutate $target.Record
-        Save-KeeperPropertyFileRecord -Vault $vault -Record $target.Record
+        # the record is the vault's cached instance: undo a failed edit so that it is not saved by the next one
+        $restore = [KeeperSecurity.Vault.PropertyFileEditor]::Snapshot($target.Record)
+        try {
+            $message = & $Mutate $target.Record
+            Save-KeeperPropertyFileRecord -Vault $vault -Record $target.Record -Pinned ($null -ne $ExpectedRevision)
+        }
+        catch {
+            $restore.Invoke()
+            throw
+        }
         if ($message) { Write-Host $message }
     }
     catch {
@@ -142,6 +158,8 @@ function Get-KeeperPropertyFile {
                     }
                 }
             }
+            # reading a property file is opening the record: queue the open_record audit event, as Get-KeeperRecord does
+            $vault.AuditLogRecordOpen($typed.Uid)
             return
         }
         $typedGroups = [KeeperSecurity.Vault.FieldTypeKeyValuePairs[]]$groups
@@ -152,6 +170,7 @@ function Get-KeeperPropertyFile {
             [KeeperSecurity.Vault.PropertyFileEditor]::ToMountedText($typedGroups, $Format.ToLowerInvariant())
         }
         if ($OutputFile) { Write-KeeperPropertyFileOutput -Text $text -OutputFile $OutputFile } else { $text.TrimEnd("`n") }
+        $vault.AuditLogRecordOpen($typed.Uid)
     }
     catch {
         Write-Error -Message (Get-KeeperPropertyFileErrorMessage $_) -ErrorAction Stop
@@ -176,6 +195,7 @@ function Get-KeeperPropertyFileGroup {
         foreach ($g in [KeeperSecurity.Vault.PropertyFileEditor]::RequireGroups($target.Record)) {
             [PSCustomObject]@{ GroupId = $g.Id; Name = $g.Name; Variables = $g.Pairs.Count; Revision = $target.Revision }
         }
+        $vault.AuditLogRecordOpen($target.Record.Uid)
     }
     catch {
         Write-Error -Message (Get-KeeperPropertyFileErrorMessage $_) -ErrorAction Stop
@@ -196,8 +216,11 @@ function New-KeeperPropertyFile {
     .Parameter File
     .env, .properties, .json, .yaml or .toml file to load (all or nothing: any unusable line fails with line numbers).
 
+    .Parameter Format
+    File format: env, properties, json, yaml or toml (default: from the file name).
+
     .Parameter Note
-    KEY=NOTE for a variable given with -Variable.
+    KEY=NOTE for a variable given with -Variable or a variable of the file. A -Variable value is set over the file's value.
 
     .Parameter GroupName
     Name of the variable group.
@@ -213,6 +236,7 @@ function New-KeeperPropertyFile {
         [Parameter(Position = 0, Mandatory = $true)] [string] $Title,
         [Parameter(Position = 1, ValueFromRemainingArguments = $true)] [string[]] $Variable,
         [Parameter()] [string[]] $File,
+        [Parameter()] [ValidateSet('env', 'properties', 'json', 'yaml', 'toml')] [string] $Format,
         [Parameter()] [string[]] $Note,
         [Parameter()] [string] $GroupName,
         [Parameter()] [string] $Folder
@@ -222,7 +246,7 @@ function New-KeeperPropertyFile {
     try {
         $Title = [KeeperSecurity.Vault.KeyValuePairsUtils]::JsTrim($Title)
         if (-not $Title) { throw [System.ArgumentException]::new('A title is required.') }
-        $pairs = [KeeperSecurity.Vault.PropertyFileEditor]::NewVariables([string[]]$File, [string[]]$Variable, [string[]]$Note)
+        $pairs = [KeeperSecurity.Vault.PropertyFileEditor]::NewVariables([string[]]$File, [string[]]$Variable, [string[]]$Note, $Format)
         $pairs = [KeeperSecurity.Vault.KeyValuePairsUtils]::PersistPairs($pairs, 'the group')
         $name = [KeeperSecurity.Vault.KeyValuePairsUtils]::JsTrim($GroupName)
 
@@ -243,10 +267,7 @@ function New-KeeperPropertyFile {
             return
         }
 
-        $record = New-Object KeeperSecurity.Vault.TypedRecord 'propertyFile'
-        [KeeperSecurity.Utils.RecordTypesUtils]::AdjustTypedRecord($vault, $record)
-        $record.Title = $Title
-        [void][KeeperSecurity.Vault.PropertyFileEditor]::AddGroup($record, $name, $pairs)
+        $record = [KeeperSecurity.Vault.PropertyFileEditor]::NewRecord($vault, $Title, $name, $pairs)
         $created = $vault.CreateRecord($record, $folderUid).GetAwaiter().GetResult()
         Write-Host "Record created: $($created.Uid)"
     }
@@ -278,7 +299,7 @@ function Set-KeeperPropertyFileVariable {
     .Example
     PS> Set-KeeperPropertyFileVariable "Payments API" -Group staging LOG_LEVEL=debug -Note LOG_LEVEL=temporary
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
     Param (
         [Parameter(Position = 0, Mandatory = $true)] [string] $Record,
         [Parameter(Position = 1, ValueFromRemainingArguments = $true)] [string[]] $Variable,
@@ -291,6 +312,8 @@ function Set-KeeperPropertyFileVariable {
     try { $assignments = [KeeperSecurity.Vault.PropertyFileEditor]::ParseAssignments([string[]]$Variable, [string[]]$Note, $true) }
     catch { Write-Error -Message (Get-KeeperPropertyFileErrorMessage $_) -ErrorAction Stop }
     if ($assignments.Count -eq 0) { Write-Error -Message 'Give at least one KEY=VALUE.' -ErrorAction Stop }
+
+    if (-not $PSCmdlet.ShouldProcess($Record, 'Set variables')) { return }
 
     Update-KeeperPropertyFileRecord -Identifier $Record -ExpectedRevision $ExpectedRevision -Mutate {
         param($typed)
@@ -317,13 +340,15 @@ function Remove-KeeperPropertyFileVariable {
     .Parameter ExpectedRevision
     Fail without changes when the record revision differs.
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
     Param (
         [Parameter(Position = 0, Mandatory = $true)] [string] $Record,
         [Parameter(Position = 1, Mandatory = $true, ValueFromRemainingArguments = $true)] [string[]] $Key,
         [Parameter()] [string] $Group,
         [Parameter()] [Nullable[long]] $ExpectedRevision
     )
+
+    if (-not $PSCmdlet.ShouldProcess($Record, 'Remove variables')) { return }
 
     Update-KeeperPropertyFileRecord -Identifier $Record -ExpectedRevision $ExpectedRevision -Mutate {
         param($typed)
@@ -354,7 +379,7 @@ function Rename-KeeperPropertyFileVariable {
     .Parameter ExpectedRevision
     Fail without changes when the record revision differs.
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
     Param (
         [Parameter(Position = 0, Mandatory = $true)] [string] $Record,
         [Parameter(Position = 1, Mandatory = $true)] [string] $OldKey,
@@ -362,6 +387,8 @@ function Rename-KeeperPropertyFileVariable {
         [Parameter()] [string] $Group,
         [Parameter()] [Nullable[long]] $ExpectedRevision
     )
+
+    if (-not $PSCmdlet.ShouldProcess($Record, 'Rename variable')) { return }
 
     Update-KeeperPropertyFileRecord -Identifier $Record -ExpectedRevision $ExpectedRevision -Mutate {
         param($typed)
@@ -388,8 +415,11 @@ function Add-KeeperPropertyFileGroup {
     .Parameter File
     File to load. Repeatable.
 
+    .Parameter Format
+    File format: env, properties, json, yaml or toml (default: from the file name).
+
     .Parameter Note
-    KEY=NOTE for a variable given with -Variable.
+    KEY=NOTE for a variable given with -Variable or a variable of the file. A -Variable value is set over the file's value.
 
     .Parameter ExpectedRevision
     Fail without changes when the record revision differs.
@@ -400,13 +430,14 @@ function Add-KeeperPropertyFileGroup {
         [Parameter(Position = 1, ValueFromRemainingArguments = $true)] [string[]] $Variable,
         [Parameter()] [string] $Name,
         [Parameter()] [string[]] $File,
+        [Parameter()] [ValidateSet('env', 'properties', 'json', 'yaml', 'toml')] [string] $Format,
         [Parameter()] [string[]] $Note,
         [Parameter()] [Nullable[long]] $ExpectedRevision
     )
 
     Update-KeeperPropertyFileRecord -Identifier $Record -ExpectedRevision $ExpectedRevision -Mutate {
         param($typed)
-        $pairs = [KeeperSecurity.Vault.PropertyFileEditor]::NewVariables([string[]]$File, [string[]]$Variable, [string[]]$Note)
+        $pairs = [KeeperSecurity.Vault.PropertyFileEditor]::NewVariables([string[]]$File, [string[]]$Variable, [string[]]$Note, $Format)
         $g = [KeeperSecurity.Vault.PropertyFileEditor]::AddGroup($typed, $Name, $pairs)
         "Added variable group $([KeeperSecurity.Vault.PropertyFileEditor]::GroupLabel($g)) with $($g.Pairs.Count) variable(s)."
     }
@@ -429,13 +460,15 @@ function Rename-KeeperPropertyFileGroup {
     .Parameter ExpectedRevision
     Fail without changes when the record revision differs.
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
     Param (
         [Parameter(Position = 0, Mandatory = $true)] [string] $Record,
         [Parameter(Mandatory = $true)] [string] $Group,
         [Parameter(Mandatory = $true)] [string] $Name,
         [Parameter()] [Nullable[long]] $ExpectedRevision
     )
+
+    if (-not $PSCmdlet.ShouldProcess($Record, 'Rename group')) { return }
 
     Update-KeeperPropertyFileRecord -Identifier $Record -ExpectedRevision $ExpectedRevision -Mutate {
         param($typed)
@@ -462,13 +495,15 @@ function Remove-KeeperPropertyFileGroup {
     .Parameter ExpectedRevision
     Fail without changes when the record revision differs.
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
     Param (
         [Parameter(Position = 0, Mandatory = $true)] [string] $Record,
         [Parameter()] [string] $Group,
         [Parameter()] [switch] $All,
         [Parameter()] [Nullable[long]] $ExpectedRevision
     )
+
+    if (-not $PSCmdlet.ShouldProcess($Record, 'Remove groups')) { return }
 
     Update-KeeperPropertyFileRecord -Identifier $Record -ExpectedRevision $ExpectedRevision -Mutate {
         param($typed)
@@ -513,7 +548,7 @@ function Import-KeeperPropertyFile {
     .Parameter ExpectedRevision
     Fail without changes when the record revision differs.
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
     Param (
         [Parameter(Position = 0, Mandatory = $true)] [string] $Record,
         [Parameter(Mandatory = $true)] [string[]] $File,
@@ -527,6 +562,8 @@ function Import-KeeperPropertyFile {
     )
 
     $hasNewGroup = $PSBoundParameters.ContainsKey('NewGroup')
+    if (-not $PSCmdlet.ShouldProcess($Record, 'Import variables')) { return }
+
     Update-KeeperPropertyFileRecord -Identifier $Record -ExpectedRevision $ExpectedRevision -Mutate {
         param($typed)
         $importMode = [KeeperSecurity.Vault.PropertyFileImportMode]$Mode
@@ -569,9 +606,8 @@ function Resolve-KeeperPropertyFileDuplicate {
 
     Update-KeeperPropertyFileRecord -Identifier $Record -ExpectedRevision $ExpectedRevision -Mutate {
         param($typed)
-        $groups = [KeeperSecurity.Vault.PropertyFileEditor]::RequireGroups($typed)
-        $selected = if ($Group) { @([KeeperSecurity.Vault.PropertyFileEditor]::FindGroup($groups, $Group)) } else { @($groups) }
-        $resolved = @(foreach ($g in $selected) { [KeeperSecurity.Vault.PropertyFileEditor]::ResolveDuplicates($g, $Keep -eq 'First') })
-        if ($resolved.Count -eq 0) { 'No variable name repeats with different values.' } else { "Resolved: $($resolved -join ', ')." }
+        # throws (so nothing is saved) when no name repeats with different values
+        $resolved = [KeeperSecurity.Vault.PropertyFileEditor]::ResolveDuplicates($typed, $Group, $Keep -eq 'First')
+        "Resolved: $($resolved -join ', ')."
     }
 }

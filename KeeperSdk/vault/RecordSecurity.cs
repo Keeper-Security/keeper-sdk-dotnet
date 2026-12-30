@@ -33,6 +33,13 @@ namespace KeeperSecurity.Vault
         public static bool IsPassword(ITypedField field) =>
             field != null && (IsPassword(field.FieldName, field.FieldLabel) || ContainsPasswordPair(field));
 
+        /// <summary>
+        /// Identifies a key-value field. All values are sensitive regardless of key names so history and diff views mask the entire field.
+        /// </summary>
+        public static bool IsKeyValuePairs(ITypedField field) =>
+            field is TypedField<FieldTypeKeyValuePairs>
+            || string.Equals(field?.FieldName, "keyValuePairs", StringComparison.OrdinalIgnoreCase);
+
         /// <summary>True when a key/value-pairs field contains a non-empty password-like pair.</summary>
         public static bool ContainsPasswordPair(ITypedField field) =>
             field is TypedField<FieldTypeKeyValuePairs> pairs
@@ -90,7 +97,7 @@ namespace KeeperSecurity.Vault
                         return true;
                     }
                 }
-                catch
+                catch (System.Runtime.Serialization.SerializationException)
                 {
                     // Ignore malformed cached values; the record rendering path handles those as raw data.
                 }

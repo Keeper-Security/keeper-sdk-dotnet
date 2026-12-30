@@ -307,7 +307,7 @@ namespace Commander
 
                 if (fieldDict != null && context.Vault.TryGetKeeperNSFRecord(options.RecordUid, out var existingRecord))
                 {
-                    NsfHelpers.MergeNsfKeyValuePairs(existingRecord, fieldDict);
+                    NsfHelpers.MergeNsfKeyValuePairs(existingRecord, fieldDict, options.AutoMask);
                 }
             }
             if ((options.GeneratePassword || options.GeneratePassphrase) && fieldDict == null)

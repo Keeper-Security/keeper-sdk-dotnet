@@ -30,6 +30,37 @@ namespace KeeperSecurity.Vault
             string.Equals(recordType, PropertyFileRecordType, StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
+        /// Finds the existing group to replace: first by ID, then by name or the first group if the update is a single unnamed group.
+        /// Returns -1 if no existing group matches.
+        /// </summary>
+        /// <exception cref="ArgumentException">Multiple groups have the same name.</exception>
+        public static int FindExistingGroup(IList<FieldTypeKeyValuePairs> groups, FieldTypeKeyValuePairs update, bool singleUpdate)
+        {
+            if (!string.IsNullOrEmpty(update.Id))
+            {
+                for (var i = 0; i < groups.Count; i++)
+                {
+                    if (string.Equals(groups[i].Id, update.Id, StringComparison.Ordinal)) return i;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(update.Name)) return FindGroupIndex(groups, update.Name);
+            return singleUpdate && groups.Count > 0 ? 0 : -1;
+        }
+
+        /// <summary>
+        /// Keeps the replaced group's ID and name unless matched by ID.
+        /// </summary>
+        public static void AdoptExistingGroup(FieldTypeKeyValuePairs existing, FieldTypeKeyValuePairs update)
+        {
+            if (!string.Equals(existing.Id, update.Id, StringComparison.Ordinal))
+            {
+                update.Name = existing.Name;
+                update.Id = existing.Id;
+            }
+        }
+
+        /// <summary>
         /// Index of the group named by <paramref name="selector"/>: its id, otherwise its name when exactly one group
         /// has it (an exact match first, then a case-insensitive one). An empty selector selects the first group.
         /// Returns -1 when nothing matches.
@@ -190,7 +221,7 @@ namespace KeeperSecurity.Vault
                     var key = eq >= 0 ? entry.Substring(0, eq) : entry;
                     if (JsTrim(key).Length == 0)
                     {
-                        throw new ArgumentException($"Invalid key/value pair \"{entry}\": key cannot be empty");
+                        throw new ArgumentException("Invalid key/value pair: the key cannot be empty.");
                     }
 
                     pairs.Add(NewPair(key, eq >= 0 ? JsTrim(entry.Substring(eq + 1)) : ""));

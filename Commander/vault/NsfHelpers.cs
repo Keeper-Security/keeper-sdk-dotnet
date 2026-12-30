@@ -387,36 +387,7 @@ namespace Commander
             return fieldDict.Count > 0 ? fieldDict : null;
         }
 
-        /// <summary>
-        /// Index of the group an update replaces: the same id, otherwise a unique name (or an id given as the name),
-        /// otherwise the first group for a single unnamed update. -1 means the update is a new group.
-        /// </summary>
-        private static int FindExistingGroup(IList<FieldTypeKeyValuePairs> groups, FieldTypeKeyValuePairs update,
-            bool singleUpdate)
-        {
-            if (!string.IsNullOrEmpty(update.Id))
-            {
-                for (var i = 0; i < groups.Count; i++)
-                {
-                    if (string.Equals(groups[i].Id, update.Id, StringComparison.Ordinal)) return i;
-                }
-            }
-
-            if (!string.IsNullOrEmpty(update.Name)) return KeyValuePairsUtils.FindGroupIndex(groups, update.Name);
-            return singleUpdate && groups.Count > 0 ? 0 : -1;
-        }
-
-        /// <summary>The update keeps the replaced group's id (and its name unless the update was matched by its own id).</summary>
-        private static void AdoptExistingGroup(FieldTypeKeyValuePairs existing, FieldTypeKeyValuePairs update)
-        {
-            if (!string.Equals(existing.Id, update.Id, StringComparison.Ordinal))
-            {
-                update.Name = existing.Name;
-                update.Id = existing.Id;
-            }
-        }
-
-        internal static void MergeNsfKeyValuePairs(KeeperNSFRecord record, IDictionary<string, object> fields)
+        internal static void MergeNsfKeyValuePairs(KeeperNSFRecord record, IDictionary<string, object> fields, bool autoMask = false)
         {
             if (record?.Fields == null || fields == null) return;
 
@@ -454,11 +425,11 @@ namespace Commander
                     var updates = ((object[])fields[entry.Key]).OfType<FieldTypeKeyValuePairs>().ToArray();
                     foreach (var update in updates)
                     {
-                        var existingIndex = FindExistingGroup(currentGroups, update, updates.Length == 1);
+                        var existingIndex = KeyValuePairsUtils.FindExistingGroup(currentGroups, update, updates.Length == 1);
                         affectedGroupNames.Add(existingIndex >= 0 ? currentGroups[existingIndex].Name ?? "" : update.Name ?? "");
                         if (existingIndex >= 0)
                         {
-                            AdoptExistingGroup(currentGroups[existingIndex], update);
+                            KeyValuePairsUtils.AdoptExistingGroup(currentGroups[existingIndex], update);
                             if (update.Pairs?.Count > 0)
                             {
                                 currentGroups[existingIndex] = update;
@@ -501,7 +472,8 @@ namespace Commander
                     }
                 }
 
-                foreach (var groupName in affectedGroupNames.Where(x => !string.IsNullOrEmpty(x)))
+                // Only replace password fields that were created and managed by auto-mask.
+                foreach (var groupName in affectedGroupNames.Where(x => autoMask && !string.IsNullOrEmpty(x)))
                 {
                     var prefix = groupName + ".";
                     var replacementPasswordLabels = new HashSet<string>(fields.Keys
@@ -550,10 +522,10 @@ namespace Commander
                 var customUpdates = updates.OfType<FieldTypeKeyValuePairs>().ToArray();
                 foreach (var update in customUpdates)
                 {
-                    var existingIndex = FindExistingGroup(currentGroups, update, false);
+                    var existingIndex = KeyValuePairsUtils.FindExistingGroup(currentGroups, update, false);
                     if (existingIndex >= 0)
                     {
-                        AdoptExistingGroup(currentGroups[existingIndex], update);
+                        KeyValuePairsUtils.AdoptExistingGroup(currentGroups[existingIndex], update);
                         currentGroups[existingIndex] = update;
                     }
                     else

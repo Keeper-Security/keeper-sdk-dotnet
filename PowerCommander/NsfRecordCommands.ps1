@@ -291,7 +291,7 @@ function Script:Add-KeeperNSFKeyValuePairsSpec {
     try { $groups = ConvertTo-KeeperKeyValuePairInput $Value $groupName }
     catch { throw [System.ArgumentException]::new("Field `"keyValuePairs`": $($_.Exception.Message)") }
     if (-not @($groups | Where-Object { $_.Pairs.Count -gt 0 })) {
-        Write-Host "Warning: Field `"keyValuePairs`": no key/value pairs found in `"$Value`"" -ForegroundColor Yellow
+        Write-Host "Warning: Field `"keyValuePairs`": no key/value pairs found" -ForegroundColor Yellow
     }
 
     $output = [System.Collections.Generic.List[object]]::new()
@@ -575,16 +575,13 @@ function Add-KeeperNSFRecord {
 	NOTE: single-quote the spec so PowerShell does not parse $JSON: as a drive-qualified variable.
 
 	.Parameter KeyValuePair
-	propertyFile (keyValuePairs) pairs for the unnamed group: "KEY=VALUE; KEY2=VALUE2" or $JSON:<json>. Repeatable.
+	propertyFile (keyValuePairs) pairs for the unnamed group as $JSON:<json> (an object of names to values, or an array of {key, value, notes}). Repeatable.
 
 	.Parameter KeyValueFile
 	Loads a .env, .properties, .json, .yaml, .yml or .toml file as a keyValuePairs group: [NAME=]FILE. Repeatable.
 
 	.Parameter AutoMask
 	Move password-like keys (password, secret, token, API_KEY...) into masked password fields. Off by default.
-
-	.Parameter NoAutoMask
-	Deprecated, has no effect: keeping password-like keys in the group is the default.
 
 	.Parameter GeneratePassword
 	When present, generates a random password via CryptoUtils.GeneratePassword and stores it on the
@@ -609,7 +606,7 @@ function Add-KeeperNSFRecord {
 	  -PassphraseRuleValues 5,' ',true,false
 
 	.EXAMPLE
-	PS> Add-KeeperNSFRecord "App config" -RecordType propertyFile -KeyValuePair "PORT=443; APP_ENV=prod"
+	PS> Add-KeeperNSFRecord "App config" -RecordType propertyFile -KeyValuePair '$JSON:{"PORT":"443","APP_ENV":"prod"}'
 	PS> Add-KeeperNSFRecord "App config" -RecordType propertyFile -KeyValueFile Overrides=./overrides.env 'f.keyValuePairs.Extra=A=1'
 
 	.EXAMPLE
@@ -671,7 +668,6 @@ function Add-KeeperNSFRecord {
 
         [Parameter()]
         [switch] $AutoMask,
-        [switch] $NoAutoMask,
 
         [Parameter(ValueFromRemainingArguments = $true)]
         [string[]] $Fields
@@ -1059,7 +1055,7 @@ function Edit-KeeperNSFRecord {
 	NOTE: single-quote the spec so PowerShell does not parse $JSON: as a drive-qualified variable.
 
 	.Parameter KeyValuePair
-	propertyFile (keyValuePairs) pairs for the unnamed group: "KEY=VALUE; KEY2=VALUE2" or $JSON:<json>. Repeatable.
+	propertyFile (keyValuePairs) pairs for the unnamed group as $JSON:<json> (an object of names to values, or an array of {key, value, notes}). Repeatable.
 	f.keyValuePairs.NAME=... replaces group NAME and preserves the other groups; an empty value removes it.
 
 	.Parameter KeyValueFile
@@ -1067,9 +1063,6 @@ function Edit-KeeperNSFRecord {
 
 	.Parameter AutoMask
 	Move password-like keys into masked password fields. Off by default.
-
-	.Parameter NoAutoMask
-	Deprecated, has no effect: keeping password-like keys in the group is the default.
 
 	.Parameter GeneratePassword
 	When present, generates a random password via CryptoUtils.GeneratePassword and stores it on the
@@ -1094,7 +1087,7 @@ function Edit-KeeperNSFRecord {
 	  -PassphraseRuleValues 5,' ',true,false
 
 	.EXAMPLE
-	PS> Edit-KeeperNSFRecord <recordUid> 'f.keyValuePairs.Overrides=PORT=8443; APP_ENV=staging'
+	PS> Edit-KeeperNSFRecord <recordUid> 'f.keyValuePairs.Overrides=$JSON:{"PORT":"8443","APP_ENV":"staging"}'
 
 	.EXAMPLE
 	PS> Edit-KeeperNSFRecord <recordUid> -GeneratePassphrase
@@ -1141,7 +1134,6 @@ function Edit-KeeperNSFRecord {
 
         [Parameter()]
         [switch] $AutoMask,
-        [switch] $NoAutoMask,
 
         [Parameter(ValueFromRemainingArguments = $true)]
         [string[]] $Fields

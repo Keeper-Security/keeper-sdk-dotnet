@@ -61,9 +61,28 @@ namespace Commander
 
                 PropertyFileEditor.CheckRevision(revision, expectedRevision);
 
-                var message = mutate(typed);
-                await context.Vault.UpdateRecord(typed);
-                if (!string.IsNullOrEmpty(message)) Console.WriteLine(message);
+                // The record is cached in the vault. If an edit fails, undo the changes so they aren't accidentally saved during the next edit.
+                var restore = PropertyFileEditor.Snapshot(typed);
+                try
+                {
+                    var message = mutate(typed);
+                    try
+                    {
+                        // Never overwrite a pinned revision. If the record has changed, don't save the changes.
+                        await context.Vault.UpdateRecord(typed, true, !expectedRevision.HasValue);
+                    }
+                    catch (Exception e) when (expectedRevision.HasValue && VaultOnline.IsOutOfSyncError(e))
+                    {
+                        throw PropertyFileEditor.Error("The record was changed by someone else. Nothing was saved; run the command again.");
+                    }
+
+                    if (!string.IsNullOrEmpty(message)) Console.WriteLine(message);
+                }
+                catch
+                {
+                    restore();
+                    throw;
+                }
             }
             catch (ArgumentException e)
             {
@@ -94,9 +113,7 @@ namespace Commander
                 return;
             }
 
-            var path = Path.GetFullPath(output.StartsWith("~", StringComparison.Ordinal)
-                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), output.Substring(1).TrimStart('/', '\\'))
-                : output);
+            var path = Path.GetFullPath(PropertyFileEditor.ExpandPath(output));
             using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
             {
 #if NET7_0_OR_GREATER
@@ -113,11 +130,14 @@ namespace Commander
             Console.WriteLine($"Wrote {path}");
         }
 
-        // -- commands ------------------------------------------------------------------------------------
+
+        // Reading a property file counts as opening a record, so log an open_record audit event, just like the get command does.
+        private static void AuditOpen(VaultContext context, TypedRecord record) => context.Vault.AuditLogRecordOpen(record.Uid);
 
         public static Task PropertyFileList(this VaultContext context, PropertyFileListOptions options)
         {
             if (!TryLoad(context, options.Record, out var record, out var revision)) return Task.CompletedTask;
+            AuditOpen(context, record);
             var groups = PropertyFileEditor.RequireGroups(record);
             if (string.Equals(options.Format, "json", StringComparison.OrdinalIgnoreCase))
             {
@@ -137,7 +157,7 @@ namespace Commander
             return Task.CompletedTask;
         }
 
-                public static Task PropertyFileGet(this VaultContext context, PropertyFileGetOptions options)
+        public static Task PropertyFileGet(this VaultContext context, PropertyFileGetOptions options)
         {
             if (!TryLoad(context, options.Record, out var record, out var revision)) return Task.CompletedTask;
             try
@@ -173,6 +193,7 @@ namespace Commander
                         }
                     }
 
+                    AuditOpen(context, record);
                     return Task.CompletedTask;
                 }
 
@@ -192,6 +213,7 @@ namespace Commander
                 }
 
                 WriteOutput(string.IsNullOrEmpty(options.Output) ? text.TrimEnd('\n') + "\n" : text, options.Output);
+                AuditOpen(context, record);
             }
             catch (ArgumentException e)
             {
@@ -220,8 +242,7 @@ namespace Commander
                     return;
                 }
 
-                var pairs = KeyValuePairsUtils.PersistPairs(PropertyFileEditor.NewVariables(options.Files, options.Variables, options.Notes), "the group");
-                var spec = "keyValuePairs=$JSON:" + PropertyFileEditor.ToJsonGroup(KeyValuePairsUtils.JsTrim(options.GroupName), pairs);
+                var pairs = KeyValuePairsUtils.PersistPairs(PropertyFileEditor.NewVariables(options.Files, options.Variables, options.Notes, options.Format), "the group");
                 var folder = options.Folder;
                 if (!string.IsNullOrEmpty(folder) && !context.ResolvePath(folder, out _)
                                                   && context.Vault.TryResolveKeeperNSFFolderReference(folder, out var nsfFolder))
@@ -232,18 +253,25 @@ namespace Commander
                         RecordType = KeyValuePairsUtils.PropertyFileRecordType,
                         Title = title,
                         Notes = options.RecordNotes,
-                        Fields = new[] { spec },
+                        Fields = new[] { "keyValuePairs=$JSON:" + PropertyFileEditor.ToJsonGroup(KeyValuePairsUtils.JsTrim(options.GroupName), pairs) },
                     });
                     return;
                 }
 
-                await context.AddRecordCommand(new AddRecordOptions
+                if (!context.ResolvePath(folder, out var node))
                 {
-                    Folder = folder,
-                    RecordType = KeyValuePairsUtils.PropertyFileRecordType,
-                    Title = title,
-                    Fields = new[] { spec },
-                });
+                    Console.WriteLine($"Cannot resolve folder {folder}");
+                    return;
+                }
+                if (context.IsRecordTypeRestricted(KeyValuePairsUtils.PropertyFileRecordType))
+                {
+                    Console.WriteLine($"Error: Record type '{KeyValuePairsUtils.PropertyFileRecordType}' is restricted by your enterprise role policy and cannot be created.");
+                    return;
+                }
+
+                var record = PropertyFileEditor.NewRecord(context.Vault, title, options.GroupName, pairs);
+                var created = await context.Vault.CreateRecord(record, node.FolderUid);
+                Console.WriteLine($"Record created: {created.Uid}");
             }
             catch (ArgumentException e)
             {
@@ -284,7 +312,7 @@ namespace Commander
         public static Task PropertyFileGroupAdd(this VaultContext context, PropertyFileGroupAddOptions options) =>
             Edit(context, options.Record, options.ExpectedRevision, record =>
             {
-                var pairs = PropertyFileEditor.NewVariables(options.Files, options.Variables, options.Notes);
+                var pairs = PropertyFileEditor.NewVariables(options.Files, options.Variables, options.Notes, options.Format);
                 var group = PropertyFileEditor.AddGroup(record, options.Name, pairs);
                 return $"Added variable group {PropertyFileEditor.GroupLabel(group)} with {group.Pairs.Count} variable(s).";
             });
@@ -309,9 +337,11 @@ namespace Commander
             {
                 var mode = ParseEnum<PropertyFileImportMode>(options.Mode ?? "replace", "--mode");
                 var policy = ParseConflictPolicy(options.OnConflict);
+                if (options.UnnamedGroup && options.NewGroup != null) throw PropertyFileEditor.Error("Give either --new-group or --unnamed-group.");
+                var newGroup = options.UnnamedGroup ? "" : options.NewGroup;
                 var (group, imported) = PropertyFileEditor.ImportFiles(record, options.Files, options.Format, mode, options.Group,
-                    options.NewGroup, options.RemoveKeys, policy, warning => Console.WriteLine($"Skipped: {warning}"));
-                return $"Imported {imported} variable(s) ({(options.NewGroup != null ? "new group" : mode.ToString().ToLowerInvariant())}) into variable group {PropertyFileEditor.GroupLabel(group)}; it now holds {group.Pairs.Count} variable(s).";
+                    newGroup, options.RemoveKeys, policy, warning => Console.WriteLine($"Skipped: {warning}"));
+                return $"Imported {imported} variable(s) ({(newGroup != null ? "new group" : mode.ToString().ToLowerInvariant())}) into variable group {PropertyFileEditor.GroupLabel(group)}; it now holds {group.Pairs.Count} variable(s).";
             });
 
         public static Task PropertyFileResolveDuplicates(this VaultContext context, PropertyFileResolveDuplicatesOptions options) =>
@@ -319,15 +349,16 @@ namespace Commander
             {
                 var keepFirst = string.Equals(options.Keep, "first", StringComparison.OrdinalIgnoreCase);
                 if (!keepFirst && !string.Equals(options.Keep, "last", StringComparison.OrdinalIgnoreCase)) throw PropertyFileEditor.Error("--keep must be first or last.");
-                var groups = PropertyFileEditor.RequireGroups(record);
-                var selected = string.IsNullOrEmpty(options.Group) ? groups.ToList() : new List<FieldTypeKeyValuePairs> { PropertyFileEditor.FindGroup(groups, options.Group) };
-                var resolved = selected.SelectMany(g => PropertyFileEditor.ResolveDuplicates(g, keepFirst)).ToList();
-                return resolved.Count == 0 ? "No variable name repeats with different values." : $"Resolved: {string.Join(", ", resolved)}.";
+                // If no name has conflicting values, return an error and don't save anything.
+                var resolved = PropertyFileEditor.ResolveDuplicates(record, options.Group, keepFirst);
+                return $"Resolved: {string.Join(", ", resolved)}.";
             });
 
         private static T ParseEnum<T>(string text, string option) where T : struct
         {
-            if (Enum.TryParse<T>(text.Replace("-", ""), true, out var value)) return value;
+            // Only accept valid mode names. Do not allow numeric values like 7, as they could trigger an undefined mode.
+            var name = Enum.GetNames(typeof(T)).FirstOrDefault(n => string.Equals(n, text.Replace("-", ""), StringComparison.OrdinalIgnoreCase));
+            if (name != null) return (T) Enum.Parse(typeof(T), name);
             throw PropertyFileEditor.Error($"{option} must be one of: {string.Join(", ", Enum.GetNames(typeof(T)).Select(n => n.ToLowerInvariant()))}.");
         }
 
@@ -397,6 +428,9 @@ namespace Commander
         [Option("note", Required = false, HelpText = "KEY=NOTE. One or more values.")]
         public IEnumerable<string> Notes { get; set; }
 
+        [Option("format", Required = false, HelpText = "file format: env, properties, json, yaml or toml (default: from the file name)")]
+        public string Format { get; set; }
+
         [Option("record-notes", Required = false, HelpText = "notes of the record (Keeper Drive folders)")]
         public string RecordNotes { get; set; }
     }
@@ -454,6 +488,9 @@ namespace Commander
 
         [Option("note", Required = false, HelpText = "KEY=NOTE. One or more values.")]
         public IEnumerable<string> Notes { get; set; }
+
+        [Option("format", Required = false, HelpText = "file format: env, properties, json, yaml or toml (default: from the file name)")]
+        public string Format { get; set; }
     }
 
     [Verb("group-rename", HelpText = "Rename a variable group (its id does not change)")]
@@ -496,6 +533,9 @@ namespace Commander
 
         [Option("new-group", Required = false, HelpText = "import into a new group with this name")]
         public string NewGroup { get; set; }
+
+        [Option("unnamed-group", Required = false, HelpText = "import into a new group without a name (--new-group needs a value)")]
+        public bool UnnamedGroup { get; set; }
 
         [Option("remove-key", Required = false, HelpText = "delete this name (merge only). One or more values.")]
         public IEnumerable<string> RemoveKeys { get; set; }

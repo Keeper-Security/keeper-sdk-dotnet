@@ -10,10 +10,50 @@ using YamlDotNet.RepresentationModel;
 
 namespace KeeperSecurity.Vault
 {
+    /// <summary>The values of <see cref="PropertyFileIssue.Code"/>.</summary>
+    public static class PropertyFileIssueCodes
+    {
+        /// <summary>A line that is not a <c>KEY=VALUE</c> line.</summary>
+        public const string MissingSeparator = "missing_separator";
+
+        /// <summary>A variable with an empty name.</summary>
+        public const string EmptyKey = "empty_key";
+
+        /// <summary>Syntax the format does not support here.</summary>
+        public const string UnsupportedSyntax = "unsupported_syntax";
+
+        /// <summary>A value that is not a single value (a list, empty or nested).</summary>
+        public const string UnsupportedValue = "unsupported_value";
+
+        /// <summary>A value that cannot be used.</summary>
+        public const string InvalidValue = "invalid_value";
+
+        /// <summary>Content that cannot be parsed.</summary>
+        public const string InvalidSyntax = "invalid_syntax";
+
+        /// <summary>A variable name that repeats.</summary>
+        public const string DuplicateKey = "duplicate_key";
+
+        /// <summary>No variables found.</summary>
+        public const string EmptyContent = "empty_content";
+
+        /// <summary>Content over the size limit.</summary>
+        public const string TooLarge = "too_large";
+
+        /// <summary>More variables than a group can hold.</summary>
+        public const string TooManyVariables = "too_many_variables";
+
+        /// <summary>Content that is not UTF-8 text.</summary>
+        public const string BinaryContent = "binary_content";
+
+        /// <summary>Content that looks like HTML or XML.</summary>
+        public const string MarkupContent = "markup_content";
+    }
+
     /// <summary>A line or item the parser could not use. Never carries a key, a value or source text.</summary>
     public sealed class PropertyFileIssue
     {
-        /// <summary>missing_separator, empty_key, unsupported_syntax, unsupported_value, invalid_value, invalid_syntax, duplicate_key, empty_content, too_large, too_many_variables, binary_content or markup_content.</summary>
+        /// <summary>One of the <see cref="PropertyFileIssueCodes"/> values.</summary>
         public string Code { get; set; }
         /// <summary>1-based source line.</summary>
         public int? Line { get; set; }
@@ -88,6 +128,43 @@ namespace KeeperSecurity.Vault
         public const int MaxImportErrors = 50;
         private const int MaxFlattenedNodes = 100_000;
 
+        /// <summary>
+        /// Checks whether [ or { nesting exceeds the maximum JSON depth.
+        /// Ignores quoted text and comments. Prevents stack overflow in YAML and TOML parsing.
+        /// </summary>
+        private static bool IsNestedTooDeeply(string content)
+        {
+            var depth = 0;
+            var quote = '\0';
+            foreach (var ch in content)
+            {
+                if (ch == '\n')
+                {
+                    quote = '\0';
+                    continue;
+                }
+
+                if (quote != '\0')
+                {
+                    if (ch == quote) quote = '\0';
+                }
+                else if (ch == '"' || ch == '\'')
+                {
+                    quote = ch;
+                }
+                else if (ch == '[' || ch == '{')
+                {
+                    if (++depth > KeyValuePairsLoader.JsonTextReader.MaxDepth) return true;
+                }
+                else if ((ch == ']' || ch == '}') && depth > 0)
+                {
+                    depth--;
+                }
+            }
+
+            return false;
+        }
+
         public static readonly string[] Formats = { "env", "properties", "json", "yaml", "toml" };
 
         private static readonly string Ws = "[" + string.Concat(KeyValuePairsUtils.JsWhitespaceChars.Select(c => "\\u" + ((int) c).ToString("x4"))) + "]";
@@ -159,22 +236,22 @@ namespace KeeperSecurity.Vault
             string text;
             switch (error.Code)
             {
-                case "missing_separator": text = "not a key/value line"; break;
-                case "empty_key": text = "empty variable name"; break;
-                case "unsupported_syntax": text = "unsupported syntax"; break;
-                case "unsupported_value": text = "value is not a single value (list, empty or nested)"; break;
-                case "invalid_value": text = "invalid value"; break;
-                case "invalid_syntax": text = "the content could not be parsed"; break;
-                case "duplicate_key": text = "variable name repeated"; break;
-                case "empty_content": text = "no variables found"; break;
-                case "too_large": text = "content is too large"; break;
-                case "too_many_variables": text = "too many variables"; break;
-                case "binary_content": text = "content is not UTF-8 text"; break;
-                case "markup_content": text = "content looks like HTML or XML"; break;
+                case PropertyFileIssueCodes.MissingSeparator: text = "not a key/value line"; break;
+                case PropertyFileIssueCodes.EmptyKey: text = "empty variable name"; break;
+                case PropertyFileIssueCodes.UnsupportedSyntax: text = "unsupported syntax"; break;
+                case PropertyFileIssueCodes.UnsupportedValue: text = "value is not a single value (list, empty or nested)"; break;
+                case PropertyFileIssueCodes.InvalidValue: text = "invalid value"; break;
+                case PropertyFileIssueCodes.InvalidSyntax: text = "the content could not be parsed"; break;
+                case PropertyFileIssueCodes.DuplicateKey: text = "variable name repeated"; break;
+                case PropertyFileIssueCodes.EmptyContent: text = "no variables found"; break;
+                case PropertyFileIssueCodes.TooLarge: text = "content is too large"; break;
+                case PropertyFileIssueCodes.TooManyVariables: text = "too many variables"; break;
+                case PropertyFileIssueCodes.BinaryContent: text = "content is not UTF-8 text"; break;
+                case PropertyFileIssueCodes.MarkupContent: text = "content looks like HTML or XML"; break;
                 default: text = error.Code ?? "error"; break;
             }
 
-            if (error.Code == "duplicate_key" && (error.FirstLine ?? error.FirstIndex) is int first)
+            if (error.Code == PropertyFileIssueCodes.DuplicateKey && (error.FirstLine ?? error.FirstIndex) is int first)
             {
                 text += $" (first seen at {(error.FirstLine.HasValue ? "line" : "item")} {first})";
             }
@@ -206,23 +283,23 @@ namespace KeeperSecurity.Vault
             content ??= "";
             if (Encoding.UTF8.GetByteCount(content) > MaxImportContentBytes)
             {
-                throw ContentFailure(new List<PropertyFileIssue> { Issue("too_large", MaxImportContentBytes) });
+                throw ContentFailure(new List<PropertyFileIssue> { Issue(PropertyFileIssueCodes.TooLarge, MaxImportContentBytes) });
             }
 
             if (content.IndexOf('\0') >= 0 || content.IndexOf('\ufffd') >= 0)
             {
-                throw ContentFailure(new List<PropertyFileIssue> { Issue("binary_content") });
+                throw ContentFailure(new List<PropertyFileIssue> { Issue(PropertyFileIssueCodes.BinaryContent) });
             }
 
             if (LooksLikeMarkup(content))
             {
-                throw ContentFailure(new List<PropertyFileIssue> { Issue("markup_content") });
+                throw ContentFailure(new List<PropertyFileIssue> { Issue(PropertyFileIssueCodes.MarkupContent) });
             }
 
             var result = Parse(format, content);
             if (!result.Ok)
             {
-                throw ContentFailure(result.Issues.Count > 0 ? result.Issues.ToList() : new List<PropertyFileIssue> { Issue("empty_content") });
+                throw ContentFailure(result.Issues.Count > 0 ? result.Issues.ToList() : new List<PropertyFileIssue> { Issue(PropertyFileIssueCodes.EmptyContent) });
             }
 
             var errors = result.Issues.ToList();
@@ -238,17 +315,17 @@ namespace KeeperSecurity.Vault
 
                 errors.Add(new PropertyFileIssue
                 {
-                    Code = "duplicate_key", Line = position.Line, Index = position.Index,
+                    Code = PropertyFileIssueCodes.DuplicateKey, Line = position.Line, Index = position.Index,
                     FirstLine = first.Line, FirstIndex = first.Index
                 });
             }
 
             if (result.Pairs.Count > KeyValuePairsUtils.MaxVariables)
             {
-                errors.Add(Issue("too_many_variables", KeyValuePairsUtils.MaxVariables));
+                errors.Add(Issue(PropertyFileIssueCodes.TooManyVariables, KeyValuePairsUtils.MaxVariables));
             }
 
-            if (result.Pairs.Count == 0) errors.Add(Issue("empty_content"));
+            if (result.Pairs.Count == 0) errors.Add(Issue(PropertyFileIssueCodes.EmptyContent));
             if (errors.Count > 0)
             {
                 throw ContentFailure(errors.OrderBy(e => e.Line ?? e.Index ?? int.MaxValue).ToList());
@@ -321,7 +398,7 @@ namespace KeeperSecurity.Vault
                 var eq = stripped.IndexOf('=');
                 if (eq == -1)
                 {
-                    Skip(i + 1, "missing_separator", "not a KEY=value line - skipped.");
+                    Skip(i + 1, PropertyFileIssueCodes.MissingSeparator, "not a KEY=value line - skipped.");
                     i++;
                     continue;
                 }
@@ -329,7 +406,7 @@ namespace KeeperSecurity.Vault
                 var key = Trim(stripped.Substring(0, eq));
                 if (key.Length == 0)
                 {
-                    Skip(i + 1, "empty_key", "empty key - skipped.");
+                    Skip(i + 1, PropertyFileIssueCodes.EmptyKey, "empty key - skipped.");
                     i++;
                     continue;
                 }
@@ -337,7 +414,7 @@ namespace KeeperSecurity.Vault
                 var rest = TrimStart(stripped.Substring(eq + 1));
                 if (OnlyEquals.IsMatch(rest))
                 {
-                    Skip(i + 1, "missing_separator", "not a KEY=value line - skipped.");
+                    Skip(i + 1, PropertyFileIssueCodes.MissingSeparator, "not a KEY=value line - skipped.");
                     i++;
                     continue;
                 }
@@ -347,7 +424,7 @@ namespace KeeperSecurity.Vault
                     var quoted = EnvReadQuoted(lines, i, rest.Substring(1), rest[0]);
                     if (quoted == null)
                     {
-                        Skip(i + 1, "invalid_value", "a quoted value is never closed - skipped.");
+                        Skip(i + 1, PropertyFileIssueCodes.InvalidValue, "a quoted value is never closed - skipped.");
                         i++;
                         continue;
                     }
@@ -483,7 +560,7 @@ namespace KeeperSecurity.Vault
                 var (rawKey, rawValue, separator) = PropertiesSplit(text);
                 if (separator == '=' && OnlyEquals.IsMatch(rawValue))
                 {
-                    result.Skip(line, "missing_separator", "not a key=value line - skipped.");
+                    result.Skip(line, PropertyFileIssueCodes.MissingSeparator, "not a key=value line - skipped.");
                     pending.Clear();
                     continue;
                 }
@@ -491,7 +568,7 @@ namespace KeeperSecurity.Vault
                 var key = PropertiesDecode(rawKey);
                 if (key.Length == 0)
                 {
-                    result.Skip(line, "empty_key", "empty key - skipped.");
+                    result.Skip(line, PropertyFileIssueCodes.EmptyKey, "empty key - skipped.");
                     pending.Clear();
                     continue;
                 }
@@ -586,7 +663,7 @@ namespace KeeperSecurity.Vault
                 if (Trim(key).Length == 0)
                 {
                     output.Warnings.Add("A key is empty - skipped.");
-                    output.Issues.Add(new PropertyFileIssue { Code = "empty_key" });
+                    output.Issues.Add(new PropertyFileIssue { Code = PropertyFileIssueCodes.EmptyKey });
                     continue;
                 }
 
@@ -595,7 +672,7 @@ namespace KeeperSecurity.Vault
                     if (d.Count == 0)
                     {
                         output.Warnings.Add($"Key \"{fullKey}\" is an empty object - skipped.");
-                        output.Issues.Add(new PropertyFileIssue { Code = "unsupported_value" });
+                        output.Issues.Add(new PropertyFileIssue { Code = PropertyFileIssueCodes.UnsupportedValue });
                     }
                     else
                     {
@@ -608,7 +685,7 @@ namespace KeeperSecurity.Vault
                 if (val is IList)
                 {
                     output.Warnings.Add($"Key \"{fullKey}\" is an array - skipped (only scalar values are imported).");
-                    output.Issues.Add(new PropertyFileIssue { Code = "unsupported_value" });
+                    output.Issues.Add(new PropertyFileIssue { Code = PropertyFileIssueCodes.UnsupportedValue });
                     continue;
                 }
 
@@ -616,7 +693,7 @@ namespace KeeperSecurity.Vault
                 if (value == null)
                 {
                     output.Warnings.Add($"Key \"{fullKey}\" has a null value - skipped.");
-                    output.Issues.Add(new PropertyFileIssue { Code = "unsupported_value" });
+                    output.Issues.Add(new PropertyFileIssue { Code = PropertyFileIssueCodes.UnsupportedValue });
                     continue;
                 }
 
@@ -632,7 +709,7 @@ namespace KeeperSecurity.Vault
                 if (!(items[i] is IDictionary item))
                 {
                     output.Warnings.Add($"Item at index {i} is not an object - skipped.");
-                    output.Issues.Add(new PropertyFileIssue { Code = "unsupported_syntax", Index = i });
+                    output.Issues.Add(new PropertyFileIssue { Code = PropertyFileIssueCodes.UnsupportedSyntax, Index = i });
                     continue;
                 }
 
@@ -647,7 +724,7 @@ namespace KeeperSecurity.Vault
                 if (key.Length == 0)
                 {
                     output.Warnings.Add($"Item at index {i} has no \"key\", \"label\", or \"name\" field - skipped.");
-                    output.Issues.Add(new PropertyFileIssue { Code = "empty_key", Index = i });
+                    output.Issues.Add(new PropertyFileIssue { Code = PropertyFileIssueCodes.EmptyKey, Index = i });
                     continue;
                 }
 
@@ -656,7 +733,7 @@ namespace KeeperSecurity.Vault
                 if (value == null)
                 {
                     output.Warnings.Add($"Item at index {i} has an object or array value - skipped.");
-                    output.Issues.Add(new PropertyFileIssue { Code = "unsupported_value", Index = i });
+                    output.Issues.Add(new PropertyFileIssue { Code = PropertyFileIssueCodes.UnsupportedValue, Index = i });
                     continue;
                 }
 
@@ -697,7 +774,7 @@ namespace KeeperSecurity.Vault
             }
 
             return PropertyFileParseResult.Failure("JSON root must be an object or array, not a primitive value.",
-                new[] { new PropertyFileIssue { Code = "invalid_syntax" } });
+                new[] { new PropertyFileIssue { Code = PropertyFileIssueCodes.InvalidSyntax } });
         }
 
         /// <summary>JSON text (JSONC comments allowed) as variables; see <see cref="ParseJsonValue"/>.</summary>
@@ -711,7 +788,7 @@ namespace KeeperSecurity.Vault
             catch (Exception)
             {
                 return PropertyFileParseResult.Failure("Invalid JSON - the file could not be parsed.",
-                    new[] { new PropertyFileIssue { Code = "invalid_syntax" } });
+                    new[] { new PropertyFileIssue { Code = PropertyFileIssueCodes.InvalidSyntax } });
             }
 
             return ParseJsonValue(parsed);
@@ -799,6 +876,12 @@ namespace KeeperSecurity.Vault
         public static PropertyFileParseResult ParseYaml(string content)
         {
             content ??= "";
+            if (IsNestedTooDeeply(content))
+            {
+                return PropertyFileParseResult.Failure("Invalid YAML - the file is nested too deeply.",
+                    new[] { new PropertyFileIssue { Code = PropertyFileIssueCodes.InvalidSyntax } });
+            }
+
             YamlNode root = null;
             try
             {
@@ -808,14 +891,14 @@ namespace KeeperSecurity.Vault
             }
             catch (YamlDotNet.Core.YamlException e)
             {
-                var issue = new PropertyFileIssue { Code = "invalid_syntax" };
+                var issue = new PropertyFileIssue { Code = PropertyFileIssueCodes.InvalidSyntax };
                 if (e.Start.Line > 0) issue.Line = (int) e.Start.Line;
                 return PropertyFileParseResult.Failure("Invalid YAML - the file could not be parsed.", new[] { issue });
             }
             catch (Exception)
             {
                 return PropertyFileParseResult.Failure("Invalid YAML - the file could not be parsed.",
-                    new[] { new PropertyFileIssue { Code = "invalid_syntax" } });
+                    new[] { new PropertyFileIssue { Code = PropertyFileIssueCodes.InvalidSyntax } });
             }
 
             var output = new PropertyFileParseResult { Ok = true };
@@ -834,23 +917,23 @@ namespace KeeperSecurity.Vault
                         case YamlScalarNode scalar:
                             if ((scalar.Value ?? "") == "" && scalar.Style == YamlDotNet.Core.ScalarStyle.Plain)
                             {
-                                output.Skip(line, "unsupported_value", $"Key \"{fullKey}\" has no value - skipped.");
+                                output.Skip(line, PropertyFileIssueCodes.UnsupportedValue, $"Key \"{fullKey}\" has no value - skipped.");
                                 break;
                             }
 
                             output.Add(fullKey, scalar.Value ?? "", YamlNotesAbove(lines, line), new PropertyFileIssue { Line = line });
                             break;
                         case YamlSequenceNode _:
-                            output.Skip(line, "unsupported_value", $"Key \"{fullKey}\" is a list - skipped (only single values are imported).");
+                            output.Skip(line, PropertyFileIssueCodes.UnsupportedValue, $"Key \"{fullKey}\" is a list - skipped (only single values are imported).");
                             break;
                         case YamlMappingNode mapping:
                             if (mapping.Children.Count == 0)
                             {
-                                output.Skip(line, "unsupported_value", $"Key \"{fullKey}\" has no value - skipped.");
+                                output.Skip(line, PropertyFileIssueCodes.UnsupportedValue, $"Key \"{fullKey}\" has no value - skipped.");
                             }
                             else if (ancestors.Any(a => ReferenceEquals(a, mapping)))
                             {
-                                output.Skip(line, "unsupported_value", $"Key \"{fullKey}\" refers to itself - skipped.");
+                                output.Skip(line, PropertyFileIssueCodes.UnsupportedValue, $"Key \"{fullKey}\" refers to itself - skipped.");
                             }
                             else
                             {
@@ -871,13 +954,13 @@ namespace KeeperSecurity.Vault
                 }
                 else if (root is YamlSequenceNode || (root is YamlScalarNode rs && (rs.Value ?? "") != ""))
                 {
-                    output.Skip(1, "unsupported_value", "The YAML file is not a mapping of keys to values.");
+                    output.Skip(1, PropertyFileIssueCodes.UnsupportedValue, "The YAML file is not a mapping of keys to values.");
                 }
             }
             catch (YamlLimitException)
             {
                 return PropertyFileParseResult.Failure("The YAML file expands to too many values.",
-                    new[] { new PropertyFileIssue { Code = "invalid_value" } });
+                    new[] { new PropertyFileIssue { Code = PropertyFileIssueCodes.InvalidValue } });
             }
 
             output.Issues.Sort((a, b) => (a.Line ?? 0).CompareTo(b.Line ?? 0));
@@ -1117,6 +1200,12 @@ namespace KeeperSecurity.Vault
         public static PropertyFileParseResult ParseToml(string content)
         {
             content ??= "";
+            if (IsNestedTooDeeply(content))
+            {
+                return PropertyFileParseResult.Failure("Invalid TOML - the file is nested too deeply.",
+                    new[] { new PropertyFileIssue { Code = PropertyFileIssueCodes.InvalidSyntax } });
+            }
+
             IDictionary data;
             try
             {
@@ -1124,7 +1213,7 @@ namespace KeeperSecurity.Vault
             }
             catch (Exception e)
             {
-                var issue = new PropertyFileIssue { Code = "invalid_syntax" };
+                var issue = new PropertyFileIssue { Code = PropertyFileIssueCodes.InvalidSyntax };
                 var m = Regex.Match(e.Message ?? "", "line (\\d+)", RegexOptions.IgnoreCase);
                 if (m.Success) issue.Line = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
                 return PropertyFileParseResult.Failure("Invalid TOML - the file could not be parsed.", new[] { issue });
@@ -1146,12 +1235,12 @@ namespace KeeperSecurity.Vault
                     var value = entry.Value;
                     if (value is IDictionary child)
                     {
-                        if (child.Count == 0) output.Skip(line, "unsupported_value", $"Table \"{fullKey}\" has no values - skipped.");
+                        if (child.Count == 0) output.Skip(line, PropertyFileIssueCodes.UnsupportedValue, $"Table \"{fullKey}\" has no values - skipped.");
                         else Walk(child, path);
                     }
                     else if (value is IEnumerable && !(value is string))
                     {
-                        output.Skip(line, "unsupported_value", $"Key \"{fullKey}\" is an array - skipped (only single values are imported).");
+                        output.Skip(line, PropertyFileIssueCodes.UnsupportedValue, $"Key \"{fullKey}\" is an array - skipped (only single values are imported).");
                     }
                     else
                     {

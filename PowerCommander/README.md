@@ -1,4 +1,4 @@
-﻿### Reference Keeper Commander Powershell module
+### Reference Keeper Commander Powershell module
 To install PowerCommander from PowerShell Gallery
 ```
 Install-Module -Name PowerCommander
@@ -87,16 +87,18 @@ Implementation: SQLite assemblies are loaded from `StorageUtils` with `AssemblyR
 `Add-KeeperRecord` supports `keyValuePairs` fields for the `propertyFile` record type:
 
 ```powershell
-Add-KeeperRecord -RecordType propertyFile -Title "App config" -KeyValuePair "PORT=443; APP_ENV=prod"
-Add-KeeperRecord -RecordType propertyFile -Title "App config" "f.keyValuePairs.Overrides=PORT=8443; APP_ENV=staging"
+Add-KeeperRecord -RecordType propertyFile -Title "App config" -KeyValuePair '$JSON:{"PORT":"443","APP_ENV":"prod"}'
+Add-KeeperRecord -RecordType propertyFile -Title "App config" 'f.keyValuePairs.Overrides=$JSON:{"PORT":"8443","APP_ENV":"staging"}'
 Add-KeeperRecord -RecordType propertyFile -Title "App config" -KeyValueFile Overrides=./overrides.env
-Add-KeeperRecord -Uid <record-uid> "f.keyValuePairs.Overrides=PORT=8443"
+Add-KeeperRecord -Uid <record-uid> 'f.keyValuePairs.Overrides=$JSON:{"PORT":"8443"}'
 ```
+
+Inline `KEY=VALUE; ...` text is not accepted (a value may contain `;`): give `$JSON:<json>`, a file, or use the `*-KeeperPropertyFile*` cmdlets to edit single variables.
 
 `-KeyValuePair` fills the unnamed group; `f.keyValuePairs.NAME=...` adds or replaces group `NAME` and keeps other groups
 (an empty value removes it); `keyValuePairs.LABEL=...` addresses a custom field labeled `LABEL`. Files may be `.env`,
 `.properties`, `.json`, `.yaml`, `.yml` or `.toml` (YAML/TOML need `YamlDotNet.dll` / `Tomlyn.dll` in the module folder).
-Every variable stays in its group; password-like keys (`API_KEY`, `password`, `token`...) are moved into masked password fields only with `-AutoMask` (`-NoAutoMask` is deprecated and has no effect).
+Every variable stays in its group; password-like keys (`API_KEY`, `password`, `token`...) are moved into masked password fields only with `-AutoMask`.
 
 An empty value clears: `-KeyValuePair ""` clears the unnamed group, `f.keyValuePairs.NAME=` removes group `NAME`. An empty `-KeyValueFile` value is ignored.
 

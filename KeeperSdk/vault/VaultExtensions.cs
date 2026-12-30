@@ -588,7 +588,7 @@ namespace KeeperSecurity.Vault
                     using var ms = new MemoryStream(xb);
                     var f = (RecordTypeDataFieldBase) serializer.ReadObject(ms);
                     var typedField = f?.CreateTypedField();
-                    NormalizeLegacyKeyValuePairs(typedField);
+                    DropMalformedKeyValuePairGroups(typedField);
                     return typedField;
                 }
 
@@ -603,69 +603,19 @@ namespace KeeperSecurity.Vault
         }
 
         /// <summary>
-        /// Converts legacy propertyFile values (flat {key,value,notes} objects) into the
-        /// unnamed group format used by current records. Unknown legacy object properties
-        /// are preserved by DataContractJsonSerializer as extension data.
+        /// Keeps only valid variable groups in a keyValuePairs field.
+        /// Groups without an ID or with a duplicate ID are removed.
+        /// The old flat {key, value, notes} format is not converted because it has no stable ID.
         /// </summary>
-        private static void NormalizeLegacyKeyValuePairs(ITypedField field)
+        private static void DropMalformedKeyValuePairGroups(ITypedField field)
         {
-            if (field is not TypedField<FieldTypeKeyValuePairs> keyValuePairs
-                || keyValuePairs.Values == null
-                || keyValuePairs.Values.Count == 0)
+            if (field is not TypedField<FieldTypeKeyValuePairs> keyValuePairs || keyValuePairs.Values == null)
             {
                 return;
             }
 
-            var groups = new List<FieldTypeKeyValuePairs>();
-            var legacyPairs = new List<KeyValuePairEntry>();
-            var legacyGroupIndex = -1;
-            foreach (var group in keyValuePairs.Values)
-            {
-                if (group == null || group.Pairs?.Count > 0)
-                {
-                    groups.Add(group);
-                    continue;
-                }
-
-                // Legacy flat pair properties live in ExtensionData. Serialize the value
-                // so the JSON reader can inspect them without depending on serializer internals.
-                var raw = JsonUtils.ParseJson<Dictionary<string, object>>(JsonUtils.DumpJson(group));
-                if (raw == null || !raw.TryGetValue("key", out var keyValue))
-                {
-                    groups.Add(group);
-                    continue;
-                }
-
-                var key = Convert.ToString(keyValue, System.Globalization.CultureInfo.InvariantCulture)?.Trim();
-                if (string.IsNullOrEmpty(key))
-                {
-                    groups.Add(group);
-                    continue;
-                }
-
-                raw.TryGetValue("value", out var pairValue);
-                raw.TryGetValue("notes", out var pairNotes);
-                legacyPairs.Add(KeyValuePairsUtils.NewPair(
-                    key,
-                    Convert.ToString(pairValue, System.Globalization.CultureInfo.InvariantCulture),
-                    Convert.ToString(pairNotes, System.Globalization.CultureInfo.InvariantCulture)));
-
-                if (legacyGroupIndex < 0)
-                {
-                    legacyGroupIndex = groups.Count;
-                    groups.Add(null);
-                }
-            }
-
-            if (legacyGroupIndex < 0)
-            {
-                return;
-            }
-
-            var unnamedGroup = KeyValuePairsUtils.NewGroup(legacyPairs);
-            groups[legacyGroupIndex] = unnamedGroup;
-            keyValuePairs.Values.Clear();
-            keyValuePairs.Values.AddRange(groups);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            keyValuePairs.Values.RemoveAll(group => group == null || string.IsNullOrEmpty(group.Id) || !seen.Add(group.Id));
         }
 
         public static TypedRecord LoadV3(this IStorageRecord r, byte[] key)

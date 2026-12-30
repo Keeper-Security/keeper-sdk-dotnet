@@ -301,7 +301,16 @@ namespace KeeperSecurity
                 return Tuple.Create(fieldType, fieldLabel);
             }
 
+            /// <summary>An invalid field value prevents the record from being imported.</summary>
+            internal sealed class ImportFieldException : ArgumentException
+            {
+                public ImportFieldException(string message, Exception inner) : base(message, inner)
+                {
+                }
+            }
+
             /// <summary>Sets a typed field from a string, array, or dictionary value.</summary>
+            /// <exception cref="ImportFieldException">Inline key/value pairs that cannot be saved.</exception>
             internal static void AssignValueToField(this ITypedField field, object value)
             {
                 if (field is TypedField<FieldTypeKeyValuePairs> keyValuePairsField
@@ -318,11 +327,11 @@ namespace KeeperSecurity
                     {
                         sf.ImportTypedField(str);
                     }
-                    catch (ArgumentException e) when (field is TypedField<FieldTypeKeyValuePairs> inlineKeyValueField)
+                    catch (ArgumentException e) when (field is TypedField<FieldTypeKeyValuePairs>)
                     {
-                        inlineKeyValueField.Values.Clear();
-                        Trace.TraceWarning(
-                            $"Field \"${field.FieldName}.{field.FieldLabel}\": invalid inline key/value pairs were skipped: {e.Message}");
+                        // not cleared and not only traced: the caller reports the record as failed
+                        throw new ImportFieldException(
+                            $"Field \"{field.FieldName}.{field.FieldLabel}\": invalid inline key/value pairs: {e.Message}", e);
                     }
                 }
                 else
@@ -392,7 +401,7 @@ namespace KeeperSecurity
                                             if (!string.IsNullOrEmpty(elementValue) && !fts.SetElementValue(element, elementValue))
                                             {
                                                 Trace.TraceWarning(
-                                                    $"Field \"${field.FieldName}.{field.FieldLabel}\": Unsupported element \"{element}\"");
+                                                    $"Field \"{field.FieldName}.{field.FieldLabel}\": Unsupported element \"{element}\"");
                                             }
                                         }
                                     }
@@ -400,111 +409,36 @@ namespace KeeperSecurity
                                 else
                                 {
                                     Trace.TraceWarning(
-                                        $"Field \"${field.FieldName}.{field.FieldLabel}\": IFieldTypeSerialize interface is not supported");
+                                        $"Field \"{field.FieldName}.{field.FieldLabel}\": IFieldTypeSerialize interface is not supported");
                                 }
 
                                 break;
                             }
                         default:
                             Trace.TraceWarning(
-                                $"Field \"${field.FieldName}.{field.FieldLabel}\": Provided value is not supported");
+                                $"Field \"{field.FieldName}.{field.FieldLabel}\": Provided value is not supported");
                             break;
                         }
                     }
                 }
             }
 
-            private static string GetImportedString(IDictionary value, string key)
-            {
-                if (value == null || !value.Contains(key) || value[key] == null) return "";
-                var item = value[key];
-                if (item is bool b) return b ? "true" : "false";
-                return item is IFormattable formattable
-                    ? formattable.ToString(null, CultureInfo.InvariantCulture)
-                    : item.ToString();
-            }
-
-            private static KeyValuePairEntry ParseImportedPair(IDictionary value)
-            {
-                if (value == null || !value.Contains("key"))
-                {
-                    throw new ArgumentException("Invalid key/value pair in import: expected an object with a \"key\" property.");
-                }
-
-                var key = GetImportedString(value, "key").Trim();
-                if (key.Length == 0)
-                {
-                    throw new ArgumentException("Invalid key/value pair in import: key cannot be empty.");
-                }
-
-                return KeyValuePairsUtils.NewPair(
-                    key,
-                    GetImportedString(value, "value"),
-                    GetImportedString(value, "notes"));
-            }
-
-            private static bool IsImportedPair(IDictionary value)
-            {
-                return value != null && value.Contains("key") && !value.Contains("pairs");
-            }
-
-            private static bool IsImportedGroup(IDictionary value)
-            {
-                return value != null && value.Contains("pairs")
-                       && value["pairs"] is IList pairs
-                       && !(value["pairs"] is string)
-                       && pairs.Cast<object>().All(x => x is IDictionary pair && IsImportedPair(pair));
-            }
-
+            // Use the same formats and rules as the command line: groups with IDs, arrays of key-value pairs or name-value maps.
+            // Save them using Vault rules: trim names, remove identical duplicates and reject conflicting duplicates.
             private static List<FieldTypeKeyValuePairs> ParseImportedKeyValueGroups(object value)
             {
-                var items = value is IDictionary
-                    ? new[] { value }
-                    : ((IEnumerable)value).Cast<object>().ToArray();
-                if (items.Length == 0)
+                if (value is IList list && list.Count == 0)
                 {
                     return new List<FieldTypeKeyValuePairs>();
                 }
 
-                if (items.All(x => x is IDictionary pair && IsImportedPair(pair)))
+                var groups = KeyValuePairsLoader.ToGroups(value, "");
+                for (var i = 0; i < groups.Count; i++)
                 {
-                    return new List<FieldTypeKeyValuePairs>
-                    {
-                        PersistImportedGroup(
-                            KeyValuePairsUtils.NewGroup(items.Cast<IDictionary>().Select(ParseImportedPair).ToList()), 0, 1)
-                    };
+                    groups[i].Pairs = KeyValuePairsUtils.PersistPairs(groups[i].Pairs, groups.Count > 1 ? $"variable group {i + 1}" : "the group");
                 }
 
-                if (items.All(x => x is IDictionary group && IsImportedGroup(group)))
-                {
-                    var groups = items.Cast<IDictionary>().Select(ParseImportedGroup).ToList();
-                    for (var i = 0; i < groups.Count; i++) PersistImportedGroup(groups[i], i, groups.Count);
-                    return groups;
-                }
-
-                throw new ArgumentException(
-                    "Invalid key/value pairs import: expected an array of {key,value,notes} pairs or named groups with a pairs array.");
-            }
-
-            // saved the way the Vault does: names trimmed, identical repeats collapsed, conflicting repeats refused
-            private static FieldTypeKeyValuePairs PersistImportedGroup(FieldTypeKeyValuePairs group, int index, int count)
-            {
-                group.Pairs = KeyValuePairsUtils.PersistPairs(group.Pairs, count > 1 ? $"variable group {index + 1}" : "the group");
-                return group;
-            }
-
-            private static FieldTypeKeyValuePairs ParseImportedGroup(IDictionary value)
-            {
-                if (!IsImportedGroup(value))
-                {
-                    throw new ArgumentException("Invalid key/value group in import: expected a \"pairs\" array.");
-                }
-
-                var pairs = ((IEnumerable)value["pairs"]).Cast<IDictionary>().Select(ParseImportedPair).ToList();
-                return KeyValuePairsUtils.NewGroup(
-                    pairs,
-                    GetImportedString(value, "name"),
-                    GetImportedString(value, "id"));
+                return groups;
             }
 
             /// <summary>
@@ -649,7 +583,7 @@ namespace KeeperSecurity
                             field.AssignValueToField(ToAssignValue(customField));
                             typed.Custom.Add(field);
                         }
-                        catch (Exception e)
+                        catch (Exception e) when (!(e is ImportFieldException))
                         {
                             Trace.TraceError($"Create field \"{fk}\" error: {e.Message}");
                         }
@@ -1042,6 +976,7 @@ namespace KeeperSecurity
                     }
                 }
 
+                var invalidRecords = new Dictionary<string, string>();
                 if (import.Records?.Length > 0)
                 {
                     foreach (var record in import.Records)
@@ -1066,7 +1001,16 @@ namespace KeeperSecurity
                                 .ToArray();
 
                             var typedRecord = new TypedRecord(record.RecordType);
-                            record.PopulateTypedRecord(typedRecord, recordType.Fields);
+                            try
+                            {
+                                record.PopulateTypedRecord(typedRecord, recordType.Fields);
+                            }
+                            catch (ImportFieldException e)
+                            {
+                                // the record is not imported, and the failure is reported in the result.
+                                invalidRecords[string.IsNullOrEmpty(record.Uid) ? record.Title ?? "" : record.Uid] = e.Message;
+                                continue;
+                            }
 
                             ApplyImportCustomFieldDictionaries(typedRecord, customSnapshot);
 
@@ -1101,7 +1045,13 @@ namespace KeeperSecurity
                     }
                 }
 
-                return await bo.ApplyChanges();
+                var batchResult = await bo.ApplyChanges();
+                foreach (var failure in invalidRecords)
+                {
+                    batchResult.RecordFailure[failure.Key] = failure.Value;
+                }
+
+                return batchResult;
             }
 
             /// <summary>

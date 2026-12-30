@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -28,8 +28,15 @@ namespace KeeperSecurity.Vault
         /// </summary>
         internal sealed class JsonTextReader
         {
+            /// <summary>
+            /// Maximum allowed nesting depth for objects and arrays.
+            /// Prevents stack overflow during recursive parsing.
+            /// </summary>
+            internal const int MaxDepth = 100;
+
             private readonly string _text;
             private int _pos;
+            private int _depth;
 
             public JsonTextReader(string text)
             {
@@ -60,8 +67,18 @@ namespace KeeperSecurity.Vault
                 if (_pos >= _text.Length) throw Error("unexpected end of data");
                 switch (_text[_pos])
                 {
-                    case '{': return ReadObject();
-                    case '[': return ReadArray();
+                    case '{':
+                    case '[':
+                        if (++_depth > MaxDepth) throw Error($"nesting is deeper than {MaxDepth} levels");
+                        try
+                        {
+                            return _text[_pos] == '{' ? (object) ReadObject() : ReadArray();
+                        }
+                        finally
+                        {
+                            _depth--;
+                        }
+
                     case '"': return ReadString();
                     case 't': ReadLiteral("true"); return true;
                     case 'f': ReadLiteral("false"); return false;
@@ -76,12 +93,16 @@ namespace KeeperSecurity.Vault
                 _pos += literal.Length;
             }
 
+            // Accepts only valid JSON numbers. Invalid formats like "1.2.3", "01", and "+1" are rejected.
+            private static readonly System.Text.RegularExpressions.Regex NumberPattern = new System.Text.RegularExpressions.Regex(
+                @"\G-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", System.Text.RegularExpressions.RegexOptions.Compiled);
+
             private string ReadNumber()
             {
-                var start = _pos;
-                while (_pos < _text.Length && "+-0123456789.eE".IndexOf(_text[_pos]) >= 0) _pos++;
-                if (_pos == start) throw Error("unexpected character");
-                return _text.Substring(start, _pos - start);
+                var match = NumberPattern.Match(_text, _pos);
+                if (!match.Success) throw Error("unexpected character");
+                _pos += match.Length;
+                return match.Value;
             }
 
             private Dictionary<string, object> ReadObject()
@@ -317,18 +338,14 @@ namespace KeeperSecurity.Vault
         /// </summary>
         public static List<FieldTypeKeyValuePairs> ParseFile(string fileName, string name)
         {
-            var path = fileName;
-            if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal)
-                            || path.StartsWith("~\\", StringComparison.Ordinal))
-            {
-                path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                    path.Substring(1).TrimStart('/', '\\'));
-            }
-            else if (path.StartsWith("~", StringComparison.Ordinal))
+            if (fileName.StartsWith("~", StringComparison.Ordinal) && fileName != "~"
+                && !fileName.StartsWith("~/", StringComparison.Ordinal) && !fileName.StartsWith("~\\", StringComparison.Ordinal))
             {
                 throw new ArgumentException(
                     $"Property file \"{fileName}\": named-user home expansion (~username) is not supported.");
             }
+
+            var path = PropertyFileEditor.ExpandPath(fileName);
 
             if (!File.Exists(path))
             {
@@ -376,7 +393,7 @@ namespace KeeperSecurity.Vault
         }
 
         /// <summary>
-        /// Parses a command line value: "@file", "$JSON:json" or inline "KEY=VALUE; KEY2=VALUE2" text
+        /// Parses a command line value: "@file" or "$JSON:json" (any other text is an error)
         /// into groups named <paramref name="groupName"/> (files default to the file name). Every group is saved with the Vault's
         /// rules (<see cref="KeyValuePairsUtils.PersistPairs"/>): names are trimmed, identical repeats collapse and a name that
         /// repeats with different values is an error.
@@ -405,10 +422,10 @@ namespace KeeperSecurity.Vault
                 return ParseFile(value.Substring(1).Trim(), groupName);
             }
 
-            return new List<FieldTypeKeyValuePairs>
-            {
-                KeyValuePairsUtils.NewGroup(KeyValuePairsUtils.ParseText(value), groupName ?? "")
-            };
+            // Inline "KEY=VALUE; ..." text is not accepted: ';' is a legal character in a value (CONN=Server=a;Database=b),
+            // so the text cannot be split safely. The Python Commander accepts only $JSON: here too.
+            throw new ArgumentException(
+                "use keyValuePairs=$JSON:<groups or variables>, or the \"property-file\" command to edit groups and variables.");
         }
     }
 }

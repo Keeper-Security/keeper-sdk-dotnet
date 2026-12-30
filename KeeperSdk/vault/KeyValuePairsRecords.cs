@@ -82,21 +82,25 @@ namespace KeeperSecurity.Vault
         /// <param name="record">Typed record.</param>
         /// <param name="label">Group id or name (standard field) or custom field label.</param>
         /// <param name="isCustom">Target a custom field.</param>
-        /// <param name="value"><c>@file</c>, <c>$JSON:json</c> or inline <c>KEY=VALUE; KEY2=VALUE2</c>.</param>
+        /// <param name="value"><c>@file</c> or <c>$JSON:json</c>; any other text is an error.</param>
         /// <param name="autoMaskPairs">Opt-in: move password-type pairs (DB_PASSWORD, apiKey ...) into separate password custom fields. Off by default: a property file keeps every variable in its group, as the Keeper Vault does.</param>
         /// <returns><c>false</c> when the value contains no key/value pairs.</returns>
-        /// <exception cref="ArgumentException">The value cannot be parsed, or a group name is ambiguous.</exception>
+        /// <exception cref="ArgumentException">The record is not a property file, the value cannot be parsed, or a group name is ambiguous.</exception>
         public static bool AssignKeyValuePairs(this TypedRecord record, string label, bool isCustom, string value,
             bool autoMaskPairs = false)
         {
+            if (!IsPropertyFile(record))
+            {
+                throw new ArgumentException(
+                    $"Field \"keyValuePairs\" holds property file variables and is only supported on \"{KeyValuePairsUtils.PropertyFileRecordType}\" records.");
+            }
+
             label ??= "";
 
             TypedField<FieldTypeKeyValuePairs> target = null;
             if (!isCustom)
             {
-                target = IsPropertyFile(record)
-                    ? record.EnsureKeyValuePairsField()
-                    : record.Fields.FirstOrDefault(x => IsKeyValuePairsField(x, false)) as TypedField<FieldTypeKeyValuePairs>;
+                target = record.EnsureKeyValuePairsField();
             }
 
             target ??= record.Custom.FirstOrDefault(x => IsKeyValuePairsField(x, false)
@@ -120,7 +124,7 @@ namespace KeeperSecurity.Vault
                 if (target == null) return true;
                 if (selected != null)
                 {
-                    RemovePasswordFields(record, selected.Name, null);
+                    if (autoMaskPairs) RemovePasswordFields(record, selected.Name, null);
                     target.Values.Remove(selected);
                 }
                 else if (!isCustom && label.Length > 0)
@@ -135,7 +139,7 @@ namespace KeeperSecurity.Vault
                 {
                     foreach (var existingGroup in target.Values.Where(x => !string.IsNullOrEmpty(x.Name)).ToArray())
                     {
-                        RemovePasswordFields(record, existingGroup.Name, null);
+                        if (autoMaskPairs) RemovePasswordFields(record, existingGroup.Name, null);
                     }
 
                     target.Values.Clear();
@@ -203,17 +207,14 @@ namespace KeeperSecurity.Vault
                 {
                     existing = selected;
                 }
-                else if (!string.IsNullOrEmpty(group.Name))
+                else
                 {
-                    var index = KeyValuePairsUtils.FindGroupIndex(target.Values, group.Name);
+                    var index = KeyValuePairsUtils.FindExistingGroup(target.Values, group, groups.Count == 1 && !isCustom);
                     if (index >= 0) existing = target.Values[index];
                 }
-                else if (groups.Count == 1 && !isCustom && target.Values.Count > 0)
-                {
-                    existing = target.Values[0];
-                }
 
-                if (hadInputPairs && !string.IsNullOrEmpty(existing?.Name ?? group.Name))
+                // Only replace password fields created and managed by auto-mask.
+                if (autoMaskPairs && hadInputPairs && !string.IsNullOrEmpty(existing?.Name ?? group.Name))
                 {
                     RemovePasswordFields(record, existing?.Name ?? group.Name, passwordLabels);
                 }

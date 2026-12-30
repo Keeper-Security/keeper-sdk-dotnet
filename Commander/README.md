@@ -1,4 +1,4 @@
-﻿# Commander CLI
+# Commander CLI
 
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)](https://dotnet.microsoft.com/)
 [![License](https://img.shields.io/github/license/Keeper-Security/keeper-sdk-dotnet)](../LICENSE)
@@ -219,20 +219,20 @@ For JSON search results, use `search --format json database` or `list --format j
 Property-file (`keyValuePairs`) fields can be supplied manually or loaded from a file:
 
 ```text
-add-record -t propertyFile --title "App config" -k "PORT=443; APP_ENV=prod"
-add-record -t propertyFile --title "App config" "f.keyValuePairs.Overrides=KEY_EVENTS=off; PORT=443"
+add-record -t propertyFile --title "App config" -k '$JSON:{"PORT":"443","APP_ENV":"prod"}'
+add-record -t propertyFile --title "App config" 'f.keyValuePairs.Overrides=$JSON:{"KEY_EVENTS":"off","PORT":"443"}'
 add-record -t propertyFile --title "App config" --key-value-file Overrides=./overrides.env
-update-record <record-uid> "f.keyValuePairs.Overrides=PORT=8443; APP_ENV=staging"
+update-record <record-uid> 'f.keyValuePairs.Overrides=$JSON:{"PORT":"8443","APP_ENV":"staging"}'
 ```
 
-Put multiple assignments in one `-k` value, separated by semicolons. Repeat
+Inline `KEY=VALUE; ...` text is not accepted (a value may contain `;`): give `$JSON:<json>` (an object, or an array of `{key, value, notes}`), or use `property-file set` for single variables. Repeat
 `--key-value-file` to load additional files. `-k` supplies pairs to the unnamed group;
 `f.keyValuePairs.NAME=...` adds or replaces the named standard group `NAME` while
 preserving other groups. `keyValuePairs.LABEL=...` addresses a custom key/value-pairs field
 labeled `LABEL`. Files support `.env`, `.properties`, `.json`, `.yaml`, `.yml`, and `.toml`;
 the file name is used as the group name unless `[NAME=]FILE` is specified. Every variable
 stays in its group; use `--auto-mask` to move password-like keys (for example `API_KEY`,
-`password`, and `token`) into masked password fields (`--no-auto-mask` is deprecated and has no effect). `add-record --syntax-help`
+`password`, and `token`) into masked password fields. `add-record --syntax-help`
 
 ### Property file variables (`property-file`, alias `pf`)
 
@@ -245,15 +245,15 @@ Values are never masked or moved because of their name; `get` masks every value 
 |---|---|
 | `property-file list RECORD [--format json]` | Groups with id, name and variable count |
 | `property-file get RECORD [-g GROUP] [--format table\|json\|env\|properties] [--unmask] [--output FILE]` | Show or export variables (json/env/properties hold real values) |
-| `property-file create TITLE [KEY=VALUE ...] [--folder F] [--group-name N] [--file PATH] [--note KEY=NOTE]` | New record with one group |
+| `property-file create TITLE [KEY=VALUE ...] [--folder F] [--group-name N] [--file PATH [--format F]] [--note KEY=NOTE]` | New record with one group; `KEY=VALUE` arguments are set over the file's values, and a note may name a file variable |
 | `property-file set RECORD [KEY=VALUE ...] [-g GROUP] [--note KEY=NOTE]` | Add variables or change values and notes; new ones go last |
 | `property-file unset RECORD KEY ... [-g GROUP]` | Delete variables |
 | `property-file rename-key RECORD OLD NEW [-g GROUP]` | Rename a variable keeping value, note and position |
-| `property-file group-add RECORD [KEY=VALUE ...] [--name N] [--file PATH]` | Add a group |
+| `property-file group-add RECORD [KEY=VALUE ...] [--name N] [--file PATH [--format F]] [--note KEY=NOTE]` | Add a group at the end |
 | `property-file group-rename RECORD -g GROUP --name N` | Rename a group (id unchanged) |
 | `property-file group-remove RECORD (-g GROUP \| --all)` | Delete groups (one empty group remains) |
-| `property-file import RECORD --file PATH [-g GROUP \| --new-group N] [--mode replace\|merge\|append] [--remove-key K] [--on-conflict P]` | Import local files |
-| `property-file resolve-duplicates RECORD [-g GROUP] --keep first\|last` | Keep one value per name that repeats with different values |
+| `property-file import RECORD --file PATH [-g GROUP \| --new-group N \| --unnamed-group] [--mode replace\|merge\|append] [--remove-key K] [--on-conflict P]` | Import local files |
+| `property-file resolve-duplicates RECORD [-g GROUP] --keep first\|last` | Keep one value per name that repeats with different values (an error when none repeats) |
 
 Put `KEY=VALUE` arguments before options such as `--file`, `--note` and `--remove-key`, which take every following value (give several files as `--file a.env b.env`). Use `$BASE64:<base64>` for values with awkward characters.
 `--expected-revision N` makes an edit fail without changes when the record revision differs.

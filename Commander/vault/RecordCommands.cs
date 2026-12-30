@@ -206,14 +206,8 @@ namespace Commander
                     }
                     else if (string.Equals(field.FieldName, "keyValuePairs", StringComparison.InvariantCultureIgnoreCase))
                     {
-                        try
-                        {
-                            AssignKeyValuePairs(typed, field, autoMaskPairs);
-                        }
-                        catch (ArgumentException e)
-                        {
-                            Console.WriteLine($"Error: {e.Message}");
-                        }
+                        // If the value is invalid, return an error and do not save the record by silently removing that field.
+                        AssignKeyValuePairs(typed, field, autoMaskPairs);
                     }
                     else
                     {
@@ -1160,14 +1154,15 @@ namespace Commander
         {
             Console.WriteLine(@"keyValuePairs syntax (add-record and update-record):
 
-  -k, --key-value-pairs ""KEY=VALUE; KEY2=VALUE2""
-      Add key/value pairs to the default unnamed group. Separate multiple pairs with ';'.
-      A JSON object can also be supplied with the $JSON:<json> prefix.
+  -k, --key-value-pairs '$JSON:{""KEY"": ""VALUE"", ""KEY2"": ""VALUE2""}'
+      Add key/value pairs to the default unnamed group. Values may contain ';' and '='.
+      A JSON array of {key, value, notes} objects or of groups is accepted too.
+      To edit single variables, use the property-file command.
 
-  f.keyValuePairs.NAME=""KEY=VALUE; KEY2=VALUE2""
+  f.keyValuePairs.NAME='$JSON:{""KEY"": ""VALUE""}'
       Add or replace the named standard-field group NAME. Other named groups are preserved.
 
-  keyValuePairs.LABEL=""KEY=VALUE; KEY2=VALUE2""
+  keyValuePairs.LABEL='$JSON:{""KEY"": ""VALUE""}'
       Set a custom key/value-pairs field labeled LABEL.
 
   --key-value-file [NAME=]FILE
@@ -2613,7 +2608,7 @@ namespace Commander
     /// </summary>
     abstract class KeyValuePairsOptions
     {
-        [Option('k', "key-value-pairs", Required = false, HelpText = "propertyFile key/value pairs: \"KEY=VALUE; KEY2=VALUE2\" or $JSON:<json>. Repeatable.")]
+        [Option('k', "key-value-pairs", Required = false, HelpText = "propertyFile key/value pairs as $JSON:<json> (an object of names to values, or an array of {key, value, notes}). Repeatable.")]
         public IEnumerable<string> KeyValuePairs { get; set; }
 
         [Option("key-value-file", Required = false, HelpText = "load a .env, .properties, .json, .yaml, .yml or .toml file as a group named NAME (default: file name): [NAME=]FILE. Repeatable.")]
@@ -2621,9 +2616,6 @@ namespace Commander
 
         [Option("auto-mask", Required = false, Default = false, HelpText = "move password-like keys (PASSWORD, TOKEN, API_KEY ...) out of the group into masked password fields. Off by default: every variable stays in its group.")]
         public bool AutoMask { get; set; }
-
-        [Option("no-auto-mask", Required = false, Default = false, HelpText = "deprecated, has no effect: keeping password-like keys in the group is the default.")]
-        public bool NoAutoMask { get; set; }
     }
 
     class AddRecordOptions : KeyValuePairsOptions

@@ -54,6 +54,31 @@ namespace KeeperSecurity.Vault
             return record.EnsureKeyValuePairsField().Values;
         }
 
+        /// <summary>
+        /// Saves the current groups so they can be restored if an edit fails.
+        /// Prevents failed changes from being included in the next successful save.
+        /// </summary>
+        /// <returns>An action that restores the original groups.</returns>
+        /// <exception cref="ArgumentException">The record is not a property file.</exception>
+        public static Action Snapshot(TypedRecord record)
+        {
+            var groups = RequireGroups(record);
+            var saved = groups.Select(g => new FieldTypeKeyValuePairs
+            {
+                Id = g.Id,
+                Name = g.Name,
+                Pairs = g.Pairs.Select(Copy).ToList(),
+            }).ToList();
+            return () =>
+            {
+                groups.Clear();
+                foreach (var g in saved)
+                {
+                    groups.Add(new FieldTypeKeyValuePairs { Id = g.Id, Name = g.Name, Pairs = g.Pairs.Select(Copy).ToList() });
+                }
+            };
+        }
+
         /// <summary>The group named by an id or a unique name; the first group when <paramref name="selector"/> is empty.</summary>
         /// <exception cref="ArgumentException">Not found, or the name is ambiguous (the message lists the ids).</exception>
         public static FieldTypeKeyValuePairs FindGroup(IList<FieldTypeKeyValuePairs> groups, string selector)
@@ -131,7 +156,8 @@ namespace KeeperSecurity.Vault
             var present = new HashSet<string>(group.Pairs.Select(p => KeyValuePairsUtils.JsTrim(p.Key)), StringComparer.Ordinal);
             var missing = wanted.Where(k => !present.Contains(k)).ToList();
             var remove = new HashSet<string>(wanted, StringComparer.Ordinal);
-            group.Pairs = group.Pairs.Where(p => !remove.Contains(KeyValuePairsUtils.JsTrim(p.Key))).Select(Copy).ToList();
+            group.Pairs = KeyValuePairsUtils.PersistPairs(
+                group.Pairs.Where(p => !remove.Contains(KeyValuePairsUtils.JsTrim(p.Key))).Select(Copy).ToList(), Context(group));
             return missing;
         }
 
@@ -143,28 +169,20 @@ namespace KeeperSecurity.Vault
             var present = new HashSet<string>(group.Pairs.Select(p => KeyValuePairsUtils.JsTrim(p.Key)), StringComparer.Ordinal);
             if (!present.Contains(oldKey)) throw Error($"Variable \"{oldKey}\" was not found.");
             if (oldKey != newKey && present.Contains(newKey)) throw Error($"Variable \"{newKey}\" already exists in the group.");
-            group.Pairs = group.Pairs.Select(p =>
+            group.Pairs = KeyValuePairsUtils.PersistPairs(group.Pairs.Select(p =>
             {
                 var copy = Copy(p);
                 if (KeyValuePairsUtils.JsTrim(copy.Key) == oldKey) copy.Key = newKey;
                 return copy;
-            }).ToList();
+            }).ToList(), Context(group));
         }
 
-        /// <summary>Adds a group with a new id.</summary>
+        /// <summary>Adds a group with a new id at the end of the record (an empty default group stays).</summary>
         public static FieldTypeKeyValuePairs AddGroup(TypedRecord record, string name, IEnumerable<KeyValuePairEntry> pairs)
         {
             var groups = RequireGroups(record);
             var group = KeyValuePairsUtils.NewGroup(new List<KeyValuePairEntry>(), name);
             group.Pairs = KeyValuePairsUtils.PersistPairs(pairs ?? Enumerable.Empty<KeyValuePairEntry>(), Context(group));
-            // the empty default group of a new property file takes the first group that is added
-            if (groups.Count == 1 && groups[0].Pairs.Count == 0 && string.IsNullOrEmpty(groups[0].Name))
-            {
-                groups[0].Name = group.Name;
-                groups[0].Pairs = group.Pairs;
-                return groups[0];
-            }
-
             groups.Add(group);
             return group;
         }
@@ -181,7 +199,6 @@ namespace KeeperSecurity.Vault
         {
             if (all == !string.IsNullOrEmpty(selector)) throw Error("Give either a group or all groups.");
             var groups = RequireGroups(record);
-            var firstId = groups.Count > 0 ? groups[0].Id : null;
             int removed;
             if (all)
             {
@@ -194,7 +211,8 @@ namespace KeeperSecurity.Vault
                 removed = 1;
             }
 
-            if (groups.Count == 0) groups.Add(KeyValuePairsUtils.NewGroup(null, "", firstId));
+            // A property file always keeps one group. If removed, an empty group with a new ID is created.
+            if (groups.Count == 0) groups.Add(KeyValuePairsUtils.NewGroup(null));
             return removed;
         }
 
@@ -340,6 +358,20 @@ namespace KeeperSecurity.Vault
         }
 
         /// <summary>
+        /// Resolves duplicate names in the specified group or across all groups in the record.
+        /// </summary>
+        /// <returns>The names that were resolved.</returns>
+        /// <exception cref="ArgumentException">No conflicting duplicate names exist or the specified group is not found.</exception>
+        public static List<string> ResolveDuplicates(TypedRecord record, string group, bool keepFirst)
+        {
+            var groups = RequireGroups(record);
+            var selected = string.IsNullOrEmpty(group) ? groups.ToList() : new List<FieldTypeKeyValuePairs> { FindGroup(groups, group) };
+            var resolved = selected.SelectMany(g => ResolveDuplicates(g, keepFirst)).ToList();
+            if (resolved.Count == 0) throw Error("No variable name repeats with different values. Nothing to resolve.");
+            return resolved;
+        }
+
+        /// <summary>
         /// Imports variables into a group. <see cref="PropertyFileImportMode.Replace"/> and <see cref="PropertyFileImportMode.Merge"/>
         /// are the Vault's programmatic import; <see cref="PropertyFileImportMode.Append"/> is its import dialog: variables are added
         /// after the existing ones, a name that already holds the same value is added once, and a name with a different value is a
@@ -412,7 +444,11 @@ namespace KeeperSecurity.Vault
             return format;
         }
 
-        private static string ExpandPath(string path)
+        // <summary>
+        /// Expands ~, ~/ or ~\ to the user's home folder.
+        /// Other forms, such as ~name are treated as relative paths.
+        /// </summary>
+        public static string ExpandPath(string path)
         {
             if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal))
             {
@@ -431,12 +467,22 @@ namespace KeeperSecurity.Vault
             path = ExpandPath(path);
             format = FormatOrThrow(path, format);
             if (!File.Exists(path)) throw Error($"File \"{path}\" does not exist or is not a regular file.");
-            if (new FileInfo(path).Length > PropertyFileParsers.MaxImportContentBytes)
-            {
-                throw Error($"\"{Path.GetFileName(path)}\": the file is larger than {PropertyFileParsers.MaxImportContentBytes} bytes.");
-            }
+            var content = ReadContent(path, PropertyFileParsers.MaxImportContentBytes,
+                $"\"{Path.GetFileName(path)}\": the file is larger than {PropertyFileParsers.MaxImportContentBytes} bytes.");
+            return PropertyFileParsers.ParseStrict(format, content);
+        }
 
-            return PropertyFileParsers.ParseStrict(format, PropertyFileParsers.DecodeContent(File.ReadAllBytes(path)));
+        private static string ReadContent(string path, int maxBytes, string tooLarge)
+        {
+            try
+            {
+                if (new FileInfo(path).Length > maxBytes) throw Error(tooLarge);
+                return PropertyFileParsers.DecodeContent(File.ReadAllBytes(path));
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                throw Error($"Cannot read \"{Path.GetFileName(path)}\": {e.Message}");
+            }
         }
 
         /// <summary>Largest file the lenient (import dialog style) read accepts.</summary>
@@ -453,8 +499,7 @@ namespace KeeperSecurity.Vault
             format = FormatOrThrow(path, format);
             if (!File.Exists(path)) throw Error($"File \"{path}\" does not exist or is not a regular file.");
             var name = Path.GetFileName(path);
-            if (new FileInfo(path).Length > MaxLenientImportBytes) throw Error($"File \"{name}\" is larger than {MaxLenientImportBytes} bytes.");
-            var content = PropertyFileParsers.DecodeContent(File.ReadAllBytes(path));
+            var content = ReadContent(path, MaxLenientImportBytes, $"File \"{name}\" is larger than {MaxLenientImportBytes} bytes.");
             if (KeyValuePairsUtils.JsTrim(content).Length == 0) throw Error($"\"{name}\": the file is empty.");
             if (PropertyFileParsers.LooksLikeMarkup(content)) throw Error($"\"{name}\": the file appears to be HTML or XML, not a key-value config file.");
             var result = PropertyFileParsers.Parse(format, content);
@@ -619,7 +664,8 @@ namespace KeeperSecurity.Vault
             foreach (var note in (notes ?? Enumerable.Empty<string>()).Where(x => !string.IsNullOrEmpty(x)))
             {
                 var (key, text) = SplitAssignment(note, "a note as KEY=NOTE");
-                noteFor[KeyValuePairsUtils.JsTrim(key)] = text;
+                // the Vault trims a note when it is edited
+                noteFor[KeyValuePairsUtils.JsTrim(key)] = KeyValuePairsUtils.JsTrim(text);
             }
 
             var result = new List<(string, string, string)>();
@@ -646,21 +692,37 @@ namespace KeeperSecurity.Vault
             return result;
         }
 
-        /// <summary>Pairs for a new group: the variables of the files (strict read), then the <c>KEY=VALUE</c> arguments.</summary>
-        public static List<KeyValuePairEntry> NewVariables(IEnumerable<string> files, IEnumerable<string> variables, IEnumerable<string> notes)
+        /// <summary>
+        /// Creates a new group's pairs from file values and KEY=VALUE arguments.
+        /// Arguments override file values, and notes can refer to variables loaded from files.
+        /// </summary>
+        /// <param name="files">Files to read.</param>
+        /// <param name="variables">KEY=VALUE arguments.</param>
+        /// <param name="notes">KEY=NOTE arguments.</param>
+        /// <param name="format">File format, or null to detect it from the file name.</param>
+        /// <exception cref="ArgumentException">A file or argument is invalid, or a note refers to a missing variable.</exception>
+        public static List<KeyValuePairEntry> NewVariables(IEnumerable<string> files, IEnumerable<string> variables,
+            IEnumerable<string> notes, string format = null)
         {
             var pairs = new List<KeyValuePairEntry>();
-            foreach (var file in (files ?? Enumerable.Empty<string>()).Where(x => !string.IsNullOrEmpty(x)))
+            var fileList = (files ?? Enumerable.Empty<string>()).Where(x => !string.IsNullOrEmpty(x)).ToList();
+            foreach (var file in fileList)
             {
-                pairs.AddRange(ReadFileStrict(file));
+                pairs.AddRange(ReadFileStrict(file, string.IsNullOrEmpty(format) ? null : format));
             }
 
-            foreach (var (key, value, note) in ParseAssignments(variables, notes, false))
+            var updates = ParseAssignments(variables, notes, fileList.Count > 0);
+            foreach (var update in updates.Where(u => u.Value == null))
             {
-                pairs.Add(KeyValuePairsUtils.NewPair(key, value, note ?? ""));
+                if (!pairs.Any(p => KeyValuePairsUtils.JsTrim(p.Key) == update.Key))
+                {
+                    throw Error($"Note for \"{update.Key}\": the variable is not in the file or the arguments.");
+                }
             }
 
-            return pairs;
+            var group = KeyValuePairsUtils.NewGroup(pairs);
+            SetVariables(group, updates);
+            return group.Pairs;
         }
 
         /// <summary>Refuses to go on when the record was changed since the caller looked at it.</summary>
@@ -760,19 +822,41 @@ namespace KeeperSecurity.Vault
             if (remove.Intersect(incoming.Select(p => p.Key)).Any()) throw Error("A name cannot be both imported and removed.");
 
             var groups = RequireGroups(record);
-            FieldTypeKeyValuePairs target;
             if (newGroup != null)
             {
-                target = KeyValuePairsUtils.NewGroup(new List<KeyValuePairEntry>(), newGroup);
-                groups.Add(target);
-            }
-            else
-            {
-                target = FindGroup(groups, group);
+                // the new group joins the record only after the import succeeded
+                var created = KeyValuePairsUtils.NewGroup(new List<KeyValuePairEntry>(), newGroup);
+                ImportVariables(created, incoming, mode, remove, policy);
+                groups.Add(created);
+                return (created, incoming.Count);
             }
 
+            var target = FindGroup(groups, group);
             ImportVariables(target, incoming, mode, remove, policy);
             return (target, incoming.Count);
+        }
+
+        /// <summary>
+        /// Creates a new property file record with one group containing the specified variables.
+        /// The record is not yet saved in the vault.
+        /// </summary>
+        /// <param name="vault">The vault used to get the record fields.</param>
+        /// <param name="title">The record title (trimmed).</param>
+        /// <param name="groupName">The group name (trimmed); may be empty.</param>
+        /// <param name="pairs">The variables, saved using the Vault's rules.</param>
+        /// <exception cref="ArgumentException">The title is empty or the variables are invalid.</exception>
+        public static TypedRecord NewRecord(VaultData vault, string title, string groupName, IEnumerable<KeyValuePairEntry> pairs)
+        {
+            title = KeyValuePairsUtils.JsTrim(title);
+            if (title.Length == 0) throw Error("A title is required.");
+            var record = new TypedRecord(KeyValuePairsUtils.PropertyFileRecordType) { Title = title };
+            KeeperSecurity.Utils.RecordTypesUtils.AdjustTypedRecord(vault, record);
+            var groups = RequireGroups(record);
+            var group = KeyValuePairsUtils.NewGroup(new List<KeyValuePairEntry>(), groupName);
+            group.Pairs = KeyValuePairsUtils.PersistPairs(pairs ?? Enumerable.Empty<KeyValuePairEntry>(), Context(group));
+            groups.Clear();
+            groups.Add(group);
+            return record;
         }
 
         /// <summary>The value to display: masked unless <paramref name="unmask"/> (an empty value stays empty).</summary>

@@ -1012,7 +1012,7 @@ namespace Commander
                 return parsed is IDictionary
                        || parsed is IList items && items.Cast<object>().All(x => x is IDictionary);
             }
-            catch
+            catch (JsonException)
             {
                 return false;
             }
