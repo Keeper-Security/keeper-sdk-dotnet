@@ -202,23 +202,27 @@ namespace Commander
                     return;
                 }
             }
+            var fieldSpecs = VaultContext.GetFieldSpecs(options.Fields, options.KeyValuePairs, options.KeyValueFiles).ToArray();
             Dictionary<string, object> fieldDict = null;
             if (options.GeneratePassword && options.GeneratePassphrase)
             {
                 Console.WriteLine("Error: --generate and --generate-passphrase cannot be used together.");
                 return;
             }
-            if ((options.Fields != null && options.Fields.Any()) || options.GeneratePassword || options.GeneratePassphrase)
+            if (fieldSpecs.Length > 0 || options.GeneratePassword || options.GeneratePassphrase)
             {
                 try
                 {
-                    fieldDict = NsfHelpers.ParseFieldSpecs(options.Fields, options.GeneratePassword, out _);
+                    fieldDict = NsfHelpers.ParseFieldSpecs(fieldSpecs, options.GeneratePassword, out _,
+                        options.AutoMask);
                 }
                 catch (ArgumentException ex)
                 {
                     Console.WriteLine($"Error: {ex.Message}");
                     return;
                 }
+
+                NsfHelpers.RemoveEmptyNsfKeyValuePairGroups(fieldDict);
             }
             if (context.IsRecordTypeRestricted(options.RecordType ?? "login"))
             {
@@ -229,6 +233,8 @@ namespace Commander
                 fieldDict = new Dictionary<string, object>();
             if (fieldDict != null)
                 ResolveNsfPasswordFields(context, fieldDict, null, options.GeneratePassword, options.GeneratePassphrase);
+
+            fieldDict = NsfHelpers.EnsurePropertyFileGroup(fieldDict, options.RecordType);
 
             try
             {
@@ -256,7 +262,8 @@ namespace Commander
             var hasTitle = options.Title != null;
             var hasType = options.RecordType != null;
             var hasNotes = options.Notes != null;
-            var hasFields = options.Fields != null && options.Fields.Any();
+            var fieldSpecs = VaultContext.GetFieldSpecs(options.Fields, options.KeyValuePairs, options.KeyValueFiles).ToArray();
+            var hasFields = fieldSpecs.Length > 0;
 
             if (!hasTitle && !hasType && !hasNotes && !hasFields && !options.GeneratePassword && !options.GeneratePassphrase)
             {
@@ -284,7 +291,8 @@ namespace Commander
                 int parsedCount;
                 try
                 {
-                    fieldDict = NsfHelpers.ParseFieldSpecs(options.Fields, options.GeneratePassword, out parsedCount);
+                    fieldDict = NsfHelpers.ParseFieldSpecs(fieldSpecs, options.GeneratePassword, out parsedCount,
+                        options.AutoMask);
                 }
                 catch (ArgumentException ex)
                 {
@@ -295,6 +303,11 @@ namespace Commander
                 {
                     Console.WriteLine("Error: No valid field values were parsed. Use key=value (e.g. login=a12).");
                     return;
+                }
+
+                if (fieldDict != null && context.Vault.TryGetKeeperNSFRecord(options.RecordUid, out var existingRecord))
+                {
+                    NsfHelpers.MergeNsfKeyValuePairs(existingRecord, fieldDict, options.AutoMask);
                 }
             }
             if ((options.GeneratePassword || options.GeneratePassphrase) && fieldDict == null)
@@ -1231,7 +1244,7 @@ namespace Commander
         }
     }
 
-    class NsfRecordAddOptions
+    class NsfRecordAddOptions : KeyValuePairsOptions
     {
         [Option("folder", Required = false, HelpText = "folder name or UID to store record")]
         public string FolderUid { get; set; }
@@ -1255,7 +1268,7 @@ namespace Commander
         public IEnumerable<string> Fields { get; set; }
     }
 
-    class NsfRecordUpdateOptions
+    class NsfRecordUpdateOptions : KeyValuePairsOptions
     {
         [Value(0, Required = true, HelpText = "Record UID")]
         public string RecordUid { get; set; }

@@ -56,6 +56,9 @@ namespace KeeperSecurity
             /// <summary>Object-style value (host, address, etc.).</summary>
             public ImportCustomFieldElement[] Elements { get; set; }
 
+            /// <summary>Structured JSON value for fields whose payload is an array or nested object.</summary>
+            public ImportJsonValue JsonValue { get; set; }
+
             /// <summary>
             /// True if this field has something to write.
             /// Text that is not null counts (use "" to clear a field on update).
@@ -66,6 +69,11 @@ namespace KeeperSecurity
                 get
                 {
                     if (TextValue != null)
+                    {
+                        return true;
+                    }
+
+                    if (JsonValue != null && JsonValue.Kind != ImportJsonValue.JsonKind.Null)
                     {
                         return true;
                     }
@@ -293,12 +301,38 @@ namespace KeeperSecurity
                 return Tuple.Create(fieldType, fieldLabel);
             }
 
-            /// <summary>Sets a typed field from a string, array, or dictionary value.</summary>
-            static void AssignValueToField(this ITypedField field, object value)
+            /// <summary>An invalid field value prevents the record from being imported.</summary>
+            internal sealed class ImportFieldException : ArgumentException
             {
+                public ImportFieldException(string message, Exception inner) : base(message, inner)
+                {
+                }
+            }
+
+            /// <summary>Sets a typed field from a string, array, or dictionary value.</summary>
+            /// <exception cref="ImportFieldException">Inline key/value pairs that cannot be saved.</exception>
+            internal static void AssignValueToField(this ITypedField field, object value)
+            {
+                if (field is TypedField<FieldTypeKeyValuePairs> keyValuePairsField
+                    && (value is IDictionary || value is IList || value is Array))
+                {
+                    keyValuePairsField.Values.Clear();
+                    keyValuePairsField.Values.AddRange(ParseImportedKeyValueGroups(value));
+                    return;
+                }
+
                 if (value is string str && field is ISerializeTypedField sf)
                 {
-                    sf.ImportTypedField(str);
+                    try
+                    {
+                        sf.ImportTypedField(str);
+                    }
+                    catch (ArgumentException e) when (field is TypedField<FieldTypeKeyValuePairs>)
+                    {
+                        // not cleared and not only traced: the caller reports the record as failed
+                        throw new ImportFieldException(
+                            $"Field \"{field.FieldName}.{field.FieldLabel}\": invalid inline key/value pairs: {e.Message}", e);
+                    }
                 }
                 else
                 {
@@ -367,7 +401,7 @@ namespace KeeperSecurity
                                             if (!string.IsNullOrEmpty(elementValue) && !fts.SetElementValue(element, elementValue))
                                             {
                                                 Trace.TraceWarning(
-                                                    $"Field \"${field.FieldName}.{field.FieldLabel}\": Unsupported element \"{element}\"");
+                                                    $"Field \"{field.FieldName}.{field.FieldLabel}\": Unsupported element \"{element}\"");
                                             }
                                         }
                                     }
@@ -375,18 +409,36 @@ namespace KeeperSecurity
                                 else
                                 {
                                     Trace.TraceWarning(
-                                        $"Field \"${field.FieldName}.{field.FieldLabel}\": IFieldTypeSerialize interface is not supported");
+                                        $"Field \"{field.FieldName}.{field.FieldLabel}\": IFieldTypeSerialize interface is not supported");
                                 }
 
                                 break;
                             }
                         default:
                             Trace.TraceWarning(
-                                $"Field \"${field.FieldName}.{field.FieldLabel}\": Provided value is not supported");
+                                $"Field \"{field.FieldName}.{field.FieldLabel}\": Provided value is not supported");
                             break;
                         }
                     }
                 }
+            }
+
+            // Use the same formats and rules as the command line: groups with IDs, arrays of key-value pairs or name-value maps.
+            // Save them using Vault rules: trim names, remove identical duplicates and reject conflicting duplicates.
+            private static List<FieldTypeKeyValuePairs> ParseImportedKeyValueGroups(object value)
+            {
+                if (value is IList list && list.Count == 0)
+                {
+                    return new List<FieldTypeKeyValuePairs>();
+                }
+
+                var groups = KeyValuePairsLoader.ToGroups(value, "");
+                for (var i = 0; i < groups.Count; i++)
+                {
+                    groups[i].Pairs = KeyValuePairsUtils.PersistPairs(groups[i].Pairs, groups.Count > 1 ? $"variable group {i + 1}" : "the group");
+                }
+
+                return groups;
             }
 
             /// <summary>
@@ -531,7 +583,7 @@ namespace KeeperSecurity
                             field.AssignValueToField(ToAssignValue(customField));
                             typed.Custom.Add(field);
                         }
-                        catch (Exception e)
+                        catch (Exception e) when (!(e is ImportFieldException))
                         {
                             Trace.TraceError($"Create field \"{fk}\" error: {e.Message}");
                         }
@@ -924,6 +976,7 @@ namespace KeeperSecurity
                     }
                 }
 
+                var invalidRecords = new Dictionary<string, string>();
                 if (import.Records?.Length > 0)
                 {
                     foreach (var record in import.Records)
@@ -948,7 +1001,16 @@ namespace KeeperSecurity
                                 .ToArray();
 
                             var typedRecord = new TypedRecord(record.RecordType);
-                            record.PopulateTypedRecord(typedRecord, recordType.Fields);
+                            try
+                            {
+                                record.PopulateTypedRecord(typedRecord, recordType.Fields);
+                            }
+                            catch (ImportFieldException e)
+                            {
+                                // the record is not imported, and the failure is reported in the result.
+                                invalidRecords[string.IsNullOrEmpty(record.Uid) ? record.Title ?? "" : record.Uid] = e.Message;
+                                continue;
+                            }
 
                             ApplyImportCustomFieldDictionaries(typedRecord, customSnapshot);
 
@@ -983,7 +1045,13 @@ namespace KeeperSecurity
                     }
                 }
 
-                return await bo.ApplyChanges();
+                var batchResult = await bo.ApplyChanges();
+                foreach (var failure in invalidRecords)
+                {
+                    batchResult.RecordFailure[failure.Key] = failure.Value;
+                }
+
+                return batchResult;
             }
 
             /// <summary>
@@ -1455,6 +1523,17 @@ namespace KeeperSecurity
                         continue;
                     }
 
+                    if ((pair.Value.Kind == ImportJsonValue.JsonKind.Object || pair.Value.Kind == ImportJsonValue.JsonKind.Array)
+                        && string.Equals(SplitFieldKey(pair.Key).Item1, "keyValuePairs", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fields.Add(new ImportCustomField
+                        {
+                            Name = pair.Key,
+                            JsonValue = pair.Value,
+                        });
+                        continue;
+                    }
+
                     if (pair.Value.Kind == ImportJsonValue.JsonKind.Object)
                     {
                         var elements = new List<ImportCustomFieldElement>();
@@ -1524,6 +1603,17 @@ namespace KeeperSecurity
                         name += ":" + label;
                     }
 
+                    if ((valueNode.Kind == ImportJsonValue.JsonKind.Object || valueNode.Kind == ImportJsonValue.JsonKind.Array)
+                        && string.Equals(type.TrimStart('$'), "keyValuePairs", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fields.Add(new ImportCustomField
+                        {
+                            Name = name,
+                            JsonValue = valueNode,
+                        });
+                        continue;
+                    }
+
                     if (valueNode.Kind == ImportJsonValue.JsonKind.Object && valueNode.ObjectValue != null)
                     {
                         fields.Add(new ImportCustomField
@@ -1564,6 +1654,11 @@ namespace KeeperSecurity
                     return null;
                 }
 
+                if (field.JsonValue != null && field.JsonValue.Kind != ImportJsonValue.JsonKind.Null)
+                {
+                    return field.JsonValue.ToLegacyObject();
+                }
+
                 if (field.Elements != null)
                 {
                     var dict = new Dictionary<string, object>();
@@ -1587,7 +1682,7 @@ namespace KeeperSecurity
             }
 
             /// <summary>Builds the Fields map for an NSF create/update, skipping empty fields.</summary>
-            private static IDictionary<string, object> ToNsfRequestFields(IEnumerable<ImportCustomField> fields)
+            internal static IDictionary<string, object> ToNsfRequestFields(IEnumerable<ImportCustomField> fields)
             {
                 var result = new Dictionary<string, object>();
                 if (fields == null)
@@ -1606,6 +1701,16 @@ namespace KeeperSecurity
                     if (value == null)
                     {
                         continue;
+                    }
+
+                    var fieldKey = SplitFieldKey(field.Name);
+                    if (string.Equals(fieldKey.Item1, "keyValuePairs", StringComparison.OrdinalIgnoreCase)
+                        && (value is IDictionary || value is IList || value is Array))
+                    {
+                        var typedField = (TypedField<FieldTypeKeyValuePairs>)new RecordTypeField(
+                            fieldKey.Item1, fieldKey.Item2).CreateTypedField();
+                        typedField.AssignValueToField(value);
+                        value = typedField.Values.Cast<object>().ToArray();
                     }
 
                     result[field.Name] = value;

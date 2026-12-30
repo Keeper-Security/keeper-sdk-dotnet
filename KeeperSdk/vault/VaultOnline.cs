@@ -227,6 +227,19 @@ namespace KeeperSecurity.Vault
             return UpdateRecordAsync(record, skipExtra);
         }
 
+        /// <summary>
+        /// Updates a classic or Keeper Drive record.
+        /// If retryOnOutOfSync is false and the record has changed on the server the update fails without overwriting it.
+        /// Use this when the caller has pinned the record's revision.
+        /// </summary>
+        public Task<KeeperRecord> UpdateRecord(KeeperRecord record, bool skipExtra, bool retryOnOutOfSync)
+        {
+            return UpdateRecordAsync(record, skipExtra, false, retryOnOutOfSync);
+        }
+
+        /// <summary>True when an update failed because the record changed on the server.</summary>
+        public static bool IsOutOfSyncError(Exception e) => e is KeeperApiException kae && IsRecordOutOfSync(kae);
+
         /// <summary>Updates a classic or NSF typed record.</summary>
         private async Task<KeeperRecord> UpdateRecordAsync(KeeperRecord record, bool skipExtra,
             bool preserveTypedFields = false, bool retryNsfOutOfSync = true)
@@ -263,7 +276,7 @@ namespace KeeperSecurity.Vault
             {
                 return await this.PutRecord(record, skipExtra).ConfigureAwait(false);
             }
-            catch (KeeperApiException e) when (IsRecordOutOfSync(e))
+            catch (KeeperApiException e) when (retryNsfOutOfSync && IsRecordOutOfSync(e))
             {
                 if (string.IsNullOrEmpty(record?.Uid))
                 {

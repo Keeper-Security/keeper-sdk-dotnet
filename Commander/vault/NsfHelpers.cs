@@ -269,7 +269,8 @@ namespace Commander
                 : CultureInfo.CurrentCulture.TextInfo.ToTitleCase(fieldType.ToLower());
         }
 
-        internal static Dictionary<string, object> ParseFieldSpecs(IEnumerable<string> fieldSpecs, bool generatePassword, out int parsedCount)
+        internal static Dictionary<string, object> ParseFieldSpecs(IEnumerable<string> fieldSpecs, bool generatePassword,
+            out int parsedCount, bool autoMaskPairs = false)
         {
             var fieldDict = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
             parsedCount = 0;
@@ -297,9 +298,18 @@ namespace Commander
                         continue;
                     }
 
+                    if (!KeeperNSFFieldKey.IsCustom(key) && !KeeperNSFFieldKey.IsStandard(key)
+                        && key.StartsWith("keyValuePairs.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        key = "c." + key;
+                    }
+
                     var fieldType = GetNsfFieldType(key);
+                    // An empty value removes a custom password field (c.password.<label>=); the standard password stays required.
+                    KeeperNSFFieldKey.Split(key, out _, out var passwordFieldLabel, out var passwordIsCustom, out _);
                     if (string.Equals(fieldType, "password", StringComparison.OrdinalIgnoreCase)
-                        && string.IsNullOrEmpty(val))
+                        && string.IsNullOrEmpty(val)
+                        && !(passwordIsCustom && !string.IsNullOrEmpty(passwordFieldLabel)))
                     {
                         throw new ArgumentException($"Password value cannot be empty. Use --generate or password={GenerateFieldValueToken}.");
                     }
@@ -308,12 +318,259 @@ namespace Commander
                     {
                         throw new ArgumentException($"Do not combine --generate with password={GenerateFieldValueToken}.");
                     }
-                    fieldDict[key] = ResolveFieldValue(key, val);
+                    if (string.Equals(fieldType, "keyValuePairs", StringComparison.OrdinalIgnoreCase))
+                    {
+                        KeeperNSFFieldKey.Split(key, out _, out var fieldLabel, out var isCustom, out var isStandard);
+                        if (string.IsNullOrEmpty(val))
+                        {
+                            var emptyKey = isCustom || isStandard ? key : "f.keyValuePairs";
+                            fieldDict[emptyKey] = "";
+                        }
+                        else
+                        {
+                            var groupName = isStandard && !string.IsNullOrEmpty(fieldLabel) ? fieldLabel : null;
+                            var groups = KeyValuePairsLoader.ParseValue(val, groupName);
+                            var hadPairs = groups.Any(x => x.Pairs.Count > 0);
+                            var outputGroups = new List<object>();
+                            foreach (var group in groups)
+                            {
+                                var groupHadPairs = group.Pairs.Count > 0;
+                                if (autoMaskPairs)
+                                {
+                                    KeyValuePairsUtils.SplitPasswordPairs(group.Pairs, out var plain, out var passwords);
+                                    foreach (var pair in passwords)
+                                    {
+                                        if (string.IsNullOrEmpty(pair.Value)) continue;
+                                        var passwordLabel = string.IsNullOrEmpty(group.Name)
+                                            ? pair.Key
+                                            : $"{group.Name}.{pair.Key}";
+                                        fieldDict[$"c.password.{passwordLabel}"] = pair.Value;
+                                    }
+
+                                    group.Pairs = plain;
+                                }
+
+                                if (group.Pairs.Count > 0 || autoMaskPairs && groupHadPairs)
+                                {
+                                    outputGroups.Add(group);
+                                }
+                            }
+
+                            if (!hadPairs)
+                            {
+                                Console.WriteLine($"Warning: Field \"keyValuePairs\": no key/value pairs found in \"{val}\"");
+                            }
+
+                            if (outputGroups.Count > 0)
+                            {
+                                var outputKey = isCustom ? key : "f.keyValuePairs";
+                                if (fieldDict.TryGetValue(outputKey, out var previous) && previous is object[] previousGroups)
+                                {
+                                    fieldDict[outputKey] = previousGroups.Concat(outputGroups).ToArray();
+                                }
+                                else
+                                {
+                                    fieldDict[outputKey] = outputGroups.ToArray();
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        fieldDict[key] = ResolveFieldValue(key, val);
+                    }
+
                     parsedCount++;
                 }
             }
 
             return fieldDict.Count > 0 ? fieldDict : null;
+        }
+
+        internal static void MergeNsfKeyValuePairs(KeeperNSFRecord record, IDictionary<string, object> fields, bool autoMask = false)
+        {
+            if (record?.Fields == null || fields == null) return;
+
+            var keyValueFields = fields.Keys.ToArray()
+                .Select(key =>
+                {
+                    KeeperNSFFieldKey.Split(key, out var fieldType, out var label, out var isCustom, out var isStandard);
+                    return (Key: key, FieldType: fieldType, Label: label, IsCustom: isCustom, IsStandard: isStandard);
+                })
+                .Where(x => string.Equals(x.FieldType, "keyValuePairs", StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+
+            var standardFields = keyValueFields.Where(x => x.IsStandard).ToArray();
+            if (standardFields.Length > 0)
+            {
+                // NSF stores named groups inside the standard keyValuePairs field's group values;
+                // the field itself normally has no label.
+                var existingField = record.Fields.FirstOrDefault(x =>
+                    string.Equals(x.Type, "keyValuePairs", StringComparison.OrdinalIgnoreCase)
+                    && !x.IsCustom
+                    && string.IsNullOrEmpty(x.Label));
+                existingField ??= record.Fields.FirstOrDefault(x =>
+                    string.Equals(x.Type, "keyValuePairs", StringComparison.OrdinalIgnoreCase) && !x.IsCustom);
+
+                var currentGroups = existingField?.Value?
+                    .Where(x => !string.IsNullOrEmpty(x))
+                    .Select(x => JsonUtils.ParseJson<FieldTypeKeyValuePairs>(Encoding.UTF8.GetBytes(x)))
+                    .Where(x => x != null)
+                    .ToList() ?? new List<FieldTypeKeyValuePairs>();
+
+                var affectedGroupNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string firstGroupId = currentGroups.FirstOrDefault()?.Id;
+                foreach (var entry in standardFields.Where(x => fields[x.Key] is object[]))
+                {
+                    var updates = ((object[])fields[entry.Key]).OfType<FieldTypeKeyValuePairs>().ToArray();
+                    foreach (var update in updates)
+                    {
+                        var existingIndex = KeyValuePairsUtils.FindExistingGroup(currentGroups, update, updates.Length == 1);
+                        affectedGroupNames.Add(existingIndex >= 0 ? currentGroups[existingIndex].Name ?? "" : update.Name ?? "");
+                        if (existingIndex >= 0)
+                        {
+                            KeyValuePairsUtils.AdoptExistingGroup(currentGroups[existingIndex], update);
+                            if (update.Pairs?.Count > 0)
+                            {
+                                currentGroups[existingIndex] = update;
+                            }
+                            else
+                            {
+                                currentGroups.RemoveAt(existingIndex);
+                            }
+                        }
+                        else if (update.Pairs?.Count > 0)
+                        {
+                            currentGroups.Add(update);
+                        }
+                    }
+                }
+
+                var clearAll = standardFields.Any(x =>
+                    string.IsNullOrEmpty(x.Label) && fields[x.Key] is string value && value.Length == 0);
+                if (clearAll)
+                {
+                    firstGroupId = currentGroups.FirstOrDefault()?.Id;
+                    foreach (var group in currentGroups)
+                    {
+                        affectedGroupNames.Add(group.Name ?? "");
+                    }
+
+                    currentGroups.Clear();
+                }
+                else
+                {
+                    foreach (var entry in standardFields.Where(x =>
+                                 !string.IsNullOrEmpty(x.Label)
+                                 && fields[x.Key] is string value
+                                 && value.Length == 0))
+                    {
+                        var removeIndex = KeyValuePairsUtils.FindGroupIndex(currentGroups, entry.Label);
+                        if (removeIndex < 0) continue;
+                        affectedGroupNames.Add(currentGroups[removeIndex].Name ?? "");
+                        currentGroups.RemoveAt(removeIndex);
+                    }
+                }
+
+                // Only replace password fields that were created and managed by auto-mask.
+                foreach (var groupName in affectedGroupNames.Where(x => autoMask && !string.IsNullOrEmpty(x)))
+                {
+                    var prefix = groupName + ".";
+                    var replacementPasswordLabels = new HashSet<string>(fields.Keys
+                        .Where(x => x.StartsWith("c.password.", StringComparison.OrdinalIgnoreCase))
+                        .Select(x => x.Substring("c.password.".Length)), StringComparer.OrdinalIgnoreCase);
+                    foreach (var oldPasswordField in record.Fields.Where(x =>
+                                 x.IsCustom
+                                 && string.Equals(x.Type, "password", StringComparison.OrdinalIgnoreCase)
+                                 && x.Label?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true))
+                    {
+                        if (!replacementPasswordLabels.Contains(oldPasswordField.Label))
+                        {
+                            fields[$"c.password.{oldPasswordField.Label}"] = "";
+                        }
+                    }
+                }
+
+                foreach (var entry in standardFields)
+                {
+                    fields.Remove(entry.Key);
+                }
+
+                if (currentGroups.Count == 0 && KeyValuePairsUtils.IsPropertyFileType(record.Type))
+                {
+                    // a property file always holds at least one group
+                    currentGroups.Add(KeyValuePairsUtils.NewGroup(null, "", firstGroupId));
+                }
+
+                fields["f.keyValuePairs"] = currentGroups.Cast<object>().ToArray();
+            }
+
+            foreach (var entry in keyValueFields.Where(x => x.IsCustom))
+            {
+                if (fields[entry.Key] is not object[] updates) continue;
+
+                var existingField = record.Fields.FirstOrDefault(x =>
+                    string.Equals(x.Type, "keyValuePairs", StringComparison.OrdinalIgnoreCase)
+                    && x.IsCustom
+                    && string.Equals(x.Label ?? "", entry.Label ?? "", StringComparison.OrdinalIgnoreCase));
+                var currentGroups = existingField?.Value?
+                    .Where(x => !string.IsNullOrEmpty(x))
+                    .Select(x => JsonUtils.ParseJson<FieldTypeKeyValuePairs>(Encoding.UTF8.GetBytes(x)))
+                    .Where(x => x != null)
+                    .ToList() ?? new List<FieldTypeKeyValuePairs>();
+
+                var customUpdates = updates.OfType<FieldTypeKeyValuePairs>().ToArray();
+                foreach (var update in customUpdates)
+                {
+                    var existingIndex = KeyValuePairsUtils.FindExistingGroup(currentGroups, update, false);
+                    if (existingIndex >= 0)
+                    {
+                        KeyValuePairsUtils.AdoptExistingGroup(currentGroups[existingIndex], update);
+                        currentGroups[existingIndex] = update;
+                    }
+                    else
+                    {
+                        currentGroups.Add(update);
+                    }
+                }
+
+                fields[entry.Key] = currentGroups.Cast<object>().ToArray();
+            }
+        }
+
+        /// <summary>A new property file record holds one (empty) group, as the Keeper Vault creates it.</summary>
+        internal static Dictionary<string, object> EnsurePropertyFileGroup(Dictionary<string, object> fields, string recordType)
+        {
+            if (!KeyValuePairsUtils.IsPropertyFileType(recordType)) return fields;
+            fields ??= new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            if (!fields.ContainsKey("f.keyValuePairs"))
+            {
+                fields["f.keyValuePairs"] = new object[] { KeyValuePairsUtils.NewGroup(null) };
+            }
+
+            return fields;
+        }
+
+        internal static void RemoveEmptyNsfKeyValuePairGroups(IDictionary<string, object> fields)
+        {
+            if (fields == null || !fields.TryGetValue("f.keyValuePairs", out var value)
+                || value is not object[] groups)
+            {
+                return;
+            }
+
+            var nonEmpty = groups.OfType<FieldTypeKeyValuePairs>()
+                .Where(x => x.Pairs?.Count > 0)
+                .Cast<object>()
+                .ToArray();
+            if (nonEmpty.Length == 0)
+            {
+                fields.Remove("f.keyValuePairs");
+            }
+            else
+            {
+                fields["f.keyValuePairs"] = nonEmpty;
+            }
         }
 
         private static object ResolveFieldValue(string fieldKey, string rawValue)

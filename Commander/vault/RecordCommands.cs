@@ -26,7 +26,8 @@ namespace Commander
     internal partial class VaultContext
     {
 
-        private const string FieldPattern = @"^([^\[\.]+)(\.[^\[]+)?(\[.*\])?\s*=\s*(.*)$";
+        private const string FieldPattern = @"^([^\[\.=]+)(\.[^\[=]+)?(\[.*\])?\s*=\s*(.*)$";
+        private const string LabeledFieldPattern = @"^([^\[\.]+)(\.[^\[]+)?(\[.*\])?\s*=\s*(.*)$";
 
         internal static bool IsPasswordFieldName(string name)
         {
@@ -38,6 +39,7 @@ namespace Commander
         public static IEnumerable<CmdLineRecordField> ParseRecordFields(IEnumerable<string> inputs)
         {
             var rx = new Regex(FieldPattern);
+            var labeledFieldRx = new Regex(LabeledFieldPattern);
             foreach (var f in inputs)
             {
                 var field = f;
@@ -52,7 +54,14 @@ namespace Commander
                         throw new ArgumentException("Missing field type or label.");
                     }
                 }
-                var match = rx.Match(field);
+                var isKeyValuePairsField = field.StartsWith("keyValuePairs=", StringComparison.OrdinalIgnoreCase)
+                    || field.StartsWith("keyValuePairs.", StringComparison.OrdinalIgnoreCase)
+                    || field.StartsWith("f.keyValuePairs=", StringComparison.OrdinalIgnoreCase)
+                    || field.StartsWith("f.keyValuePairs.", StringComparison.OrdinalIgnoreCase)
+                    || field.StartsWith("c.keyValuePairs=", StringComparison.OrdinalIgnoreCase)
+                    || field.StartsWith("c.keyValuePairs.", StringComparison.OrdinalIgnoreCase);
+                var hasLabeledField = equals >= 0 && field.Substring(0, equals).IndexOf('.') >= 0;
+                var match = (hasLabeledField && !isKeyValuePairsField ? labeledFieldRx : rx).Match(field);
                 if (!match.Success || match.Groups.Count < 5)
                 {
                     throw new ArgumentException("Invalid field parameter. Expected key=value.");
@@ -100,12 +109,35 @@ namespace Commander
                         crf.FieldLabel = crf.CustomSection == true ? string.Empty : null;
                     }
                 }
+                else if (equals >= 0
+                         && string.Equals(crf.FieldName, "keyValuePairs", StringComparison.OrdinalIgnoreCase)
+                         && !string.IsNullOrEmpty(crf.FieldLabel))
+                {
+                    crf.CustomSection = true;
+                }
 
                 yield return crf;
             }
         }
 
-        public void AssignRecordFields(KeeperRecord record, CmdLineRecordField[] fields)
+        /// <summary>
+        /// Positional field specs plus the --key-value-pairs / --key-value-file options as "keyValuePairs" specs.
+        /// </summary>
+        public static IEnumerable<string> GetFieldSpecs(IEnumerable<string> fields, IEnumerable<string> keyValuePairs,
+            IEnumerable<string> keyValueFiles)
+        {
+            var specs = new List<string>(fields ?? Enumerable.Empty<string>());
+            specs.AddRange((keyValuePairs ?? Enumerable.Empty<string>()).Select(x => $"keyValuePairs={x}"));
+            foreach (var file in (keyValueFiles ?? Enumerable.Empty<string>()).Where(x => !string.IsNullOrEmpty(x)))
+            {
+                KeyValuePairsUtils.GetFileFieldSpec(file, out var fieldKey, out var fieldValue);
+                specs.Add($"{fieldKey}={fieldValue}");
+            }
+
+            return specs;
+        }
+
+        public void AssignRecordFields(KeeperRecord record, CmdLineRecordField[] fields, bool autoMaskPairs = false)
         {
             if (record is PasswordRecord password)
             {
@@ -142,6 +174,9 @@ namespace Commander
                     VerifyTypedFields(fields, recordType);
                 }
 
+                // a property file always holds its keyValuePairs field with at least one group
+                typed.EnsureKeyValuePairsField();
+
                 var indexes = new Dictionary<string, int>(StringComparer.InvariantCultureIgnoreCase);
                 foreach (var f in typed.Fields.Concat(typed.Custom))
                 {
@@ -168,6 +203,11 @@ namespace Commander
                             typed.Notes += "\n";
                         }
                         typed.Notes += field.Value;
+                    }
+                    else if (string.Equals(field.FieldName, "keyValuePairs", StringComparison.InvariantCultureIgnoreCase))
+                    {
+                        // If the value is invalid, return an error and do not save the record by silently removing that field.
+                        AssignKeyValuePairs(typed, field, autoMaskPairs);
                     }
                     else
                     {
@@ -264,6 +304,21 @@ namespace Commander
                         }
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// Adds, replaces or removes "keyValuePairs" groups.
+        /// <c>keyValuePairs=...</c> adds an unnamed standard group;
+        /// <c>f.keyValuePairs.NAME=...</c> adds or replaces standard group NAME.
+        /// <c>keyValuePairs.LABEL=...</c> and <c>c.keyValuePairs.LABEL=...</c> address a labeled custom field.
+        /// An empty standard-field value clears the groups (or removes the named group).
+        /// </summary>
+        private static void AssignKeyValuePairs(TypedRecord typed, CmdLineRecordField field, bool autoMaskPairs)
+        {
+            if (!typed.AssignKeyValuePairs(field.FieldLabel, field.CustomSection == true, field.Value, autoMaskPairs))
+            {
+                Console.WriteLine($"Warning: Field \"keyValuePairs\": no key/value pairs found in \"{field.Value}\"");
             }
         }
 
@@ -950,6 +1005,12 @@ namespace Commander
 
         public static async Task AddRecordCommand(this VaultContext context, AddRecordOptions options)
         {
+            if (options.SyntaxHelp)
+            {
+                DisplayKeyValuePairsSyntaxHelp();
+                return;
+            }
+
             if (!string.IsNullOrEmpty(options.Format)
                 && !string.Equals(options.Format, "table", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(options.Format, "json", StringComparison.OrdinalIgnoreCase))
@@ -974,7 +1035,8 @@ namespace Commander
             }
             if (options.Generate && options.GeneratePassphrase)
                 throw new ArgumentException("--generate and --generate-passphrase cannot be used together.");
-            var fields = VaultContext.ParseRecordFields(options.Fields ?? Array.Empty<string>()).ToArray();
+            var fields = VaultContext.ParseRecordFields(
+                VaultContext.GetFieldSpecs(options.Fields, options.KeyValuePairs, options.KeyValueFiles)).ToArray();
             if (options.Generate || options.GeneratePassphrase)
                 fields = fields.Where(x => !VaultContext.IsPasswordFieldName(x.FieldName)).ToArray();
 
@@ -1026,7 +1088,7 @@ namespace Commander
             var fieldPolicyUrl = VaultContext.GetPolicyUrl(record, fields);
             foreach (var field in fields.Where(f => VaultContext.IsPasswordFieldName(f.FieldName)))
                 field.Value = context.GenerateFieldPassword(field.Value, fieldPolicyUrl) ?? field.Value;
-            context.AssignRecordFields(record, fields);
+            context.AssignRecordFields(record, fields, options.AutoMask);
             var createdRecord = await context.Vault.CreateRecord(record, node.FolderUid);
 
             if (!string.IsNullOrEmpty(options.SelfDestruct))
@@ -1088,14 +1150,45 @@ namespace Commander
 
         }
 
-
-        public static async Task UpdateRecordCommand(this VaultContext context, UpdateRecordOptions options)
+        private static void DisplayKeyValuePairsSyntaxHelp()
         {
+            Console.WriteLine(@"keyValuePairs syntax (add-record and update-record):
+
+  -k, --key-value-pairs '$JSON:{""KEY"": ""VALUE"", ""KEY2"": ""VALUE2""}'
+      Add key/value pairs to the default unnamed group. Values may contain ';' and '='.
+      A JSON array of {key, value, notes} objects or of groups is accepted too.
+      To edit single variables, use the property-file command.
+
+  f.keyValuePairs.NAME='$JSON:{""KEY"": ""VALUE""}'
+      Add or replace the named standard-field group NAME. Other named groups are preserved.
+
+  keyValuePairs.LABEL='$JSON:{""KEY"": ""VALUE""}'
+      Set a custom key/value-pairs field labeled LABEL.
+
+  --key-value-file [NAME=]FILE
+      Load a .env, .properties, .json, .yaml, .yml, or .toml file. The file name
+      is used as the group name unless NAME is provided. Repeatable.
+
+  --auto-mask
+      Move password-like keys (password, secret, token ...) out of the group into masked
+      password fields. Off by default: every variable stays in its group. To set a
+      password field explicitly, use c.password.LABEL=VALUE.");
+        }
+
+
+        /// <summary>
+        /// Resolves a classic or Keeper Drive (NSF) record by UID, path or title for editing. A Keeper Drive record is
+        /// converted to a typed record. Prints why a record cannot be used.
+        /// </summary>
+        /// <param name="revision">The revision the record was loaded at.</param>
+        internal static bool TryResolveRecordForEdit(this VaultContext context, string recordId, out KeeperRecord record, out long revision)
+        {
+            revision = 0;
             KeeperNSFRecord nsfRecord = null;
-            if (context.Vault.TryGetKeeperRecord(options.RecordId, out var record))
+            if (context.Vault.TryGetKeeperRecord(recordId, out record))
             {
             }
-            else if (context.ResolvePath(options.RecordId, out var node, out var title))
+            else if (context.ResolvePath(recordId, out var node, out var title))
             {
                 foreach (var uid in node.Records)
                 {
@@ -1117,17 +1210,17 @@ namespace Commander
 
             if (record == null && nsfRecord == null)
             {
-                context.Vault.TryGetKeeperNSFRecord(options.RecordId, out nsfRecord);
+                context.Vault.TryGetKeeperNSFRecord(recordId, out nsfRecord);
             }
 
             if (record == null && nsfRecord == null)
             {
-                var separator = options.RecordId.LastIndexOfAny(new[] { '/', '\\' });
+                var separator = recordId.LastIndexOfAny(new[] { '/', '\\' });
                 if (separator > 0
                     && context.Vault.TryResolveKeeperNSFFolderReference(
-                        options.RecordId.Substring(0, separator), out var nsfFolder))
+                        recordId.Substring(0, separator), out var nsfFolder))
                 {
-                    var title = options.RecordId.Substring(separator + 1);
+                    var title = recordId.Substring(separator + 1);
                     var matches = nsfFolder.Records
                         .Select(uid => context.Vault.TryGetKeeperNSFRecord(uid, out var candidate) ? candidate : null)
                         .Where(candidate => candidate != null && string.Equals(candidate.Title, title, StringComparison.OrdinalIgnoreCase))
@@ -1144,7 +1237,7 @@ namespace Commander
                 if (!VaultExtensions.TryConvertKeeperNSFRecordToTypedRecord(nsfRecord, out var typed))
                 {
                     Console.WriteLine($"Record {nsfRecord.RecordUid} could not be loaded for edit.");
-                    return;
+                    return false;
                 }
 
                 record = typed;
@@ -1152,12 +1245,24 @@ namespace Commander
 
             if (record == null)
             {
-                Console.WriteLine($"Cannot resolve record {options.RecordId}");
+                Console.WriteLine($"Cannot resolve record {recordId}");
+                return false;
+            }
+
+            revision = nsfRecord != null ? nsfRecord.Revision : record.Revision;
+            return true;
+        }
+
+        public static async Task UpdateRecordCommand(this VaultContext context, UpdateRecordOptions options)
+        {
+            if (!context.TryResolveRecordForEdit(options.RecordId, out var record, out _))
+            {
                 return;
             }
             if (options.Generate && options.GeneratePassphrase)
                 throw new ArgumentException("--generate and --generate-passphrase cannot be used together.");
-            var fields = VaultContext.ParseRecordFields(options.Fields ?? Array.Empty<string>()).ToArray();
+            var fields = VaultContext.ParseRecordFields(
+                VaultContext.GetFieldSpecs(options.Fields, options.KeyValuePairs, options.KeyValueFiles)).ToArray();
             if (options.Generate || options.GeneratePassphrase)
                 fields = fields.Where(x => !VaultContext.IsPasswordFieldName(x.FieldName)).ToArray();
             if (!string.IsNullOrEmpty(options.RecordType))
@@ -1209,7 +1314,7 @@ namespace Commander
             var fieldPolicyUrl = VaultContext.GetPolicyUrl(record, fields);
             foreach (var field in fields.Where(f => VaultContext.IsPasswordFieldName(f.FieldName)))
                 field.Value = context.GenerateFieldPassword(field.Value, fieldPolicyUrl) ?? field.Value;
-            context.AssignRecordFields(record, fields);
+            context.AssignRecordFields(record, fields, options.AutoMask);
             await context.Vault.UpdateRecord(record);
         }
 
@@ -2498,15 +2603,33 @@ namespace Commander
         public string Name { get; set; }
     }
 
-    class AddRecordOptions
+    /// <summary>
+    /// Common key/value-pair input options for classic and NSF record add/update commands.
+    /// </summary>
+    abstract class KeyValuePairsOptions
     {
+        [Option('k', "key-value-pairs", Required = false, HelpText = "propertyFile key/value pairs as $JSON:<json> (an object of names to values, or an array of {key, value, notes}). Repeatable.")]
+        public IEnumerable<string> KeyValuePairs { get; set; }
+
+        [Option("key-value-file", Required = false, HelpText = "load a .env, .properties, .json, .yaml, .yml or .toml file as a group named NAME (default: file name): [NAME=]FILE. Repeatable.")]
+        public IEnumerable<string> KeyValueFiles { get; set; }
+
+        [Option("auto-mask", Required = false, Default = false, HelpText = "move password-like keys (PASSWORD, TOKEN, API_KEY ...) out of the group into masked password fields. Off by default: every variable stays in its group.")]
+        public bool AutoMask { get; set; }
+    }
+
+    class AddRecordOptions : KeyValuePairsOptions
+    {
+        [Option("syntax-help", Required = false, Default = false, HelpText = "Show keyValuePairs field syntax")]
+        public bool SyntaxHelp { get; set; }
+
         [Option("folder", Required = false, HelpText = "folder")]
         public string Folder { get; set; }
 
-        [Option('t', "type", Required = true, HelpText = "record type.")]
+        [Option('t', "type", Required = false, Default = "login", HelpText = "record type (default: login).")]
         public string RecordType { get; set; }
 
-        [Option("title", Required = true, HelpText = "record title.")]
+        [Option("title", Required = false, HelpText = "record title.")]
         public string Title { get; set; }
 
         [Option('g', "generate", Required = false, Default = false, HelpText = "generate random password")]
@@ -2525,7 +2648,7 @@ namespace Commander
         public IEnumerable<string> Fields { get; set; }
     }
 
-    class UpdateRecordOptions
+    class UpdateRecordOptions : KeyValuePairsOptions
     {
         [Option("title", Required = false, HelpText = "title")]
         public string Title { get; set; }

@@ -587,7 +587,9 @@ namespace KeeperSecurity.Vault
                 {
                     using var ms = new MemoryStream(xb);
                     var f = (RecordTypeDataFieldBase) serializer.ReadObject(ms);
-                    return f?.CreateTypedField();
+                    var typedField = f?.CreateTypedField();
+                    DropMalformedKeyValuePairGroups(typedField);
+                    return typedField;
                 }
 
                 Debug.WriteLine($"Unsupported field type: {field.Type}");
@@ -598,6 +600,22 @@ namespace KeeperSecurity.Vault
             }
 
             return new UnsupportedField(field);
+        }
+
+        /// <summary>
+        /// Keeps only valid variable groups in a keyValuePairs field.
+        /// Groups without an ID or with a duplicate ID are removed.
+        /// The old flat {key, value, notes} format is not converted because it has no stable ID.
+        /// </summary>
+        private static void DropMalformedKeyValuePairGroups(ITypedField field)
+        {
+            if (field is not TypedField<FieldTypeKeyValuePairs> keyValuePairs || keyValuePairs.Values == null)
+            {
+                return;
+            }
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            keyValuePairs.Values.RemoveAll(group => group == null || string.IsNullOrEmpty(group.Id) || !seen.Add(group.Id));
         }
 
         public static TypedRecord LoadV3(this IStorageRecord r, byte[] key)
