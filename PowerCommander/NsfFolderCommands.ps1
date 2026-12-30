@@ -11,16 +11,16 @@ function New-KeeperNSFFolder {
 	Creates a new folder in Keeper NSF using the v3 API.
 
 	.Parameter Name
-	Name of the folder to create.
+	Name or path of the folder to create ("Parent/Child"). Missing folders along the path are created and existing ones are reused, as in Python Commander. Use "//" for a literal "/" inside a name.
 
 	.Parameter ParentFolderUid
-	UID of the parent folder. If omitted, the folder is created at root level.
+	UID, name, or path of an existing folder to create under. If omitted, the path starts at the root.
 
 	.Parameter Color
-	Optional color for the folder.
+	Optional color for the folder. Applied to the last folder of the path only.
 
 	.Parameter NoInheritPermissions
-	If specified, the folder will not inherit permissions from its parent.
+	If specified, the last folder of the path will not inherit permissions from its parent. Folders created along the way inherit.
 #>
     [CmdletBinding()]
     Param (
@@ -46,10 +46,21 @@ function New-KeeperNSFFolder {
 
     $inheritPermissions = -not $NoInheritPermissions.IsPresent
 
+    if ([string]::IsNullOrWhiteSpace($Name)) {
+        Write-Host "Error: Folder name is required." -ForegroundColor Red
+        return
+    }
+
     try {
-        $folderUid = $vault.CreateKeeperNSFFolder($Name, $ParentFolderUid, $Color, $inheritPermissions).GetAwaiter().GetResult()
-        Write-Host "Folder '$Name' created successfully (UID: $folderUid)." -ForegroundColor Green
-        return $folderUid
+        # "/" separates folders and "//" is a literal "/". Existing folders are reused, missing ones are created.
+        $result = $vault.CreateKeeperNSFFolderPath($Name, $ParentFolderUid, $Color, $inheritPermissions).GetAwaiter().GetResult()
+        foreach ($created in $result.CreatedFolders) {
+            Write-Host "Folder '$($created.Name)' created successfully (UID: $($created.FolderUid))." -ForegroundColor Green
+        }
+        if (-not $result.Created) {
+            Write-Host "Folder '$Name' already exists (UID: $($result.FolderUid))."
+        }
+        return $result.FolderUid
     }
     catch {
         $message = getKeeperInnerExceptionMessage -ErrorRecord $_

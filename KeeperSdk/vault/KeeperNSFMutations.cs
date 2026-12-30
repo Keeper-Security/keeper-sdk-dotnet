@@ -1378,41 +1378,230 @@ namespace KeeperSecurity.Vault
                 return folder != null;
             }
 
-            var nodes = KeeperNSFFolderNodes
-                .Where(node => node != null && !string.IsNullOrEmpty(node.FolderUid))
-                .ToDictionary(node => node.FolderUid, StringComparer.Ordinal);
-            // A path must match its full ancestry; a plain name can match only one folder.
             // Accept both separator styles because PowerCommander also runs on Windows.
             var isPath = identifier.IndexOfAny(new[] { '/', '\\' }) >= 0;
-            var path = string.Join("/", identifier.Replace('\\', '/').Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries));
-            var matches = nodes.Values.Where(node =>
+            if (!isPath)
             {
-                if (!isPath && string.Equals(node.Name, path, StringComparison.OrdinalIgnoreCase))
+                // A plain name goes through the strict resolver (owned folders preferred, ambiguity fails closed).
+                return TryResolveKeeperNSFFolder(identifier, out folder);
+            }
+
+            try
+            {
+                folder = ResolveKeeperNSFFolderPath(identifier.Replace('\\', '/'));
+            }
+            catch (AmbiguousFolderException)
+            {
+                folder = null;
+            }
+
+            return folder != null;
+        }
+
+        /// <summary>
+        /// Splits a folder path on '/'. A doubled "//" is an escaped literal '/' inside a folder name,
+        /// so a folder literally named "Clients/Acme" is the single component "Clients//Acme".
+        /// </summary>
+        internal static List<string> SplitKeeperNSFFolderPath(string path)
+        {
+            var components = new List<string>();
+            var current = new System.Text.StringBuilder();
+            for (var i = 0; i < path.Length; i++)
+            {
+                if (path[i] != '/')
                 {
-                    return true;
+                    current.Append(path[i]);
+                }
+                else if (i + 1 < path.Length && path[i + 1] == '/')
+                {
+                    current.Append('/');
+                    i++;
+                }
+                else if (current.Length > 0)
+                {
+                    components.Add(current.ToString());
+                    current.Clear();
+                }
+            }
+
+            if (current.Length > 0)
+            {
+                components.Add(current.ToString());
+            }
+
+            return components;
+        }
+
+        /// <summary>
+        /// Resolves a path by walking the folder tree one level at a time, so a '/' inside a folder name
+        /// can never be mistaken for a separator. Returns <c>null</c> when nothing matches and throws
+        /// <see cref="AmbiguousFolderException"/> when a level matches more than one folder.
+        /// </summary>
+        private FolderNode ResolveKeeperNSFFolderPath(string path)
+        {
+            var components = SplitKeeperNSFFolderPath(path);
+            if (components.Count == 0)
+            {
+                return null;
+            }
+
+            var nodes = KeeperNSFFolderNodes
+                .Where(node => node != null && !string.IsNullOrEmpty(node.FolderUid))
+                .GroupBy(node => node.FolderUid, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+
+            var candidates = nodes.Values
+                .Where(node => string.IsNullOrEmpty(node.ParentUid) || !nodes.ContainsKey(node.ParentUid))
+                .ToList();
+
+            FolderNode selected = null;
+            foreach (var component in components)
+            {
+                // An ambiguous level throws AmbiguousFolderException so the caller can report it.
+                selected = SelectKeeperNSFFolderByName(candidates, component, component);
+                if (selected == null)
+                {
+                    return null;
                 }
 
-                var components = new List<string>();
-                var current = node;
-                var visited = new HashSet<string>(StringComparer.Ordinal);
-                while (current != null && visited.Add(current.FolderUid))
+                var parentUid = selected.FolderUid;
+                candidates = nodes.Values
+                    .Where(node => string.Equals(node.ParentUid, parentUid, StringComparison.Ordinal))
+                    .ToList();
+            }
+
+            return selected;
+        }
+
+        /// <summary>
+        /// Picks the folder named <paramref name="name"/> from <paramref name="candidates"/>.
+        /// Exact-case matches win over case-insensitive ones. Among the matches, a folder owned by the
+        /// current account wins over folders shared in by others. Anything still ambiguous throws.
+        /// </summary>
+        private FolderNode SelectKeeperNSFFolderByName(IEnumerable<FolderNode> candidates, string name, string displayName)
+        {
+            var named = candidates.Where(node => node?.Name != null).ToList();
+            var matches = named.Where(node => string.Equals(node.Name, name, StringComparison.Ordinal)).ToList();
+            if (matches.Count == 0)
+            {
+                matches = named.Where(node => string.Equals(node.Name, name, StringComparison.OrdinalIgnoreCase)).ToList();
+            }
+
+            if (matches.Count == 0)
+            {
+                return null;
+            }
+
+            if (matches.Count > 1)
+            {
+                var owned = matches.Where(node => KeeperNSFAccessHelpers.IsKeeperNSFFolderOwnerUser(this, node.FolderUid)).ToList();
+                if (owned.Count == 1)
                 {
-                    if (!string.IsNullOrEmpty(current.Name))
+                    return owned[0];
+                }
+
+                if (owned.Count > 1)
+                {
+                    matches = owned;
+                }
+            }
+
+            if (matches.Count > 1)
+            {
+                throw new AmbiguousFolderException(displayName, matches, "Nested Shared Folders");
+            }
+
+            return matches[0];
+        }
+
+        /// <summary>
+        /// Creates a Keeper NSF folder from a path <c>nsf-mkdir</c>.
+        /// A single "/" separates folders and "//" is a literal "/" inside a name. Folders that already exist
+        /// are reused and missing ones are created, each under the previous one. Only the last folder gets
+        /// <paramref name="color"/> and <paramref name="inheritPermissions"/>; intermediate folders inherit
+        /// permissions and have no color.
+        /// </summary>
+        /// <param name="path">Folder path to create, for example <c>Clients/Acme</c>.</param>
+        /// <param name="baseFolderUidOrName">Existing folder (UID, name or path) to start from. Empty means the root.</param>
+        /// <param name="color">Color for the last folder.</param>
+        /// <param name="inheritPermissions">Inherit permissions for the last folder.</param>
+        /// <returns>The last folder's UID, whether it was created, and the folders created along the way.</returns>
+        /// <exception cref="AmbiguousFolderException">A name matches more than one existing folder.</exception>
+        public async Task<KeeperNSFFolderPathResult> CreateKeeperNSFFolderPath(
+            string path, string baseFolderUidOrName = null, string color = null, bool inheritPermissions = true)
+        {
+            var segments = SplitKeeperNSFFolderPath(path ?? string.Empty)
+                .Select(s => s.Trim())
+                .Where(s => s.Length > 0)
+                .ToList();
+            if (segments.Count == 0)
+            {
+                throw new KeeperInvalidParameter(nameof(CreateKeeperNSFFolderPath), "path", path ?? "", "folder name is required");
+            }
+
+            string parentUid = null;
+            if (!string.IsNullOrWhiteSpace(baseFolderUidOrName))
+            {
+                var baseFolder = ResolveKeeperNSFFolderStrict(baseFolderUidOrName);
+                if (baseFolder == null)
+                {
+                    throw new VaultException($"Parent Keeper NSF folder '{baseFolderUidOrName}' not found");
+                }
+
+                // "/" or "root" resolves to a node with no UID: the vault root.
+                parentUid = string.IsNullOrEmpty(baseFolder.FolderUid) ? null : baseFolder.FolderUid;
+            }
+
+            var result = new KeeperNSFFolderPathResult();
+            for (var i = 0; i < segments.Count; i++)
+            {
+                var name = segments[i];
+                var isLeaf = i == segments.Count - 1;
+
+                var nodes = KeeperNSFFolderNodes
+                    .Where(node => node != null && !string.IsNullOrEmpty(node.FolderUid))
+                    .ToList();
+                IEnumerable<FolderNode> children;
+                if (parentUid == null)
+                {
+                    var known = new HashSet<string>(nodes.Select(node => node.FolderUid), StringComparer.Ordinal);
+                    children = nodes.Where(node => string.IsNullOrEmpty(node.ParentUid) || !known.Contains(node.ParentUid));
+                }
+                else
+                {
+                    var currentParent = parentUid;
+                    children = nodes.Where(node => string.Equals(node.ParentUid, currentParent, StringComparison.Ordinal));
+                }
+
+                // Reuse an existing folder; several matches throw AmbiguousFolderException.
+                var existing = SelectKeeperNSFFolderByName(children, name, name);
+                if (existing != null)
+                {
+                    parentUid = existing.FolderUid;
+                    if (isLeaf)
                     {
-                        components.Add(current.Name);
+                        result.FolderUid = existing.FolderUid;
+                        result.Created = false;
                     }
 
-                    current = !string.IsNullOrEmpty(current.ParentUid) && nodes.TryGetValue(current.ParentUid, out var parent)
-                        ? parent
-                        : null;
+                    continue;
                 }
 
-                components.Reverse();
-                return string.Equals(string.Join("/", components), path, StringComparison.OrdinalIgnoreCase);
-            }).Take(2).ToList();
+                var uid = await CreateKeeperNSFFolder(
+                    name,
+                    parentUid,
+                    isLeaf ? color : null,
+                    isLeaf ? inheritPermissions : true).ConfigureAwait(false);
+                result.CreatedFolders.Add(new KeeperNSFCreatedFolder { FolderUid = uid, Name = name });
+                parentUid = uid;
+                if (isLeaf)
+                {
+                    result.FolderUid = uid;
+                    result.Created = true;
+                }
+            }
 
-            folder = matches.Count == 1 ? matches[0] : null;
-            return folder != null;
+            return result;
         }
 
         /// <summary>Finds the actual drive-root UID for the current account to use in folder move requests.</summary>
@@ -1501,16 +1690,14 @@ namespace KeeperSecurity.Vault
                 return uidMatch;
             }
 
-            var matches = KeeperNSFFolderNodes
-                .Where(node => node?.Name != null && string.Equals(node.Name, trimmed, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-
-            if (matches.Count > 1)
+            if (trimmed.IndexOfAny(new[] { '/', '\\' }) >= 0)
             {
-                throw new AmbiguousFolderException(trimmed, matches, "Nested Shared Folders");
+                return ResolveKeeperNSFFolderPath(trimmed.Replace('\\', '/'));
             }
 
-            return matches.Count == 1 ? matches[0] : null;
+            // Flat name: prefer exact case, then folders owned by this account over shared-in ones;
+            // anything still ambiguous throws.
+            return SelectKeeperNSFFolderByName(KeeperNSFFolderNodes, trimmed, trimmed);
         }
 
         /// <summary>
@@ -2003,6 +2190,11 @@ namespace KeeperSecurity.Vault
                 throw new KeeperInvalidParameter(nameof(RemoveKeeperNSFRecords), "removals", "", "at least one record required");
             }
 
+            // Stop before calling the server if the user does not own the record or have can_delete access.
+            var deniedRecords = await KeeperNSFAccessHelpers.EvaluateKeeperNSFDeletePermissionsAsync(
+                this, null, validRemovals.Select(r => r.RecordUid)).ConfigureAwait(false);
+            ThrowIfKeeperNSFDeleteDenied(deniedRecords, "record");
+
             var mergedPreview = new RemoveResponse();
             var confirmedChunkCount = 0;
             var failedChunkCount = 0;
@@ -2058,6 +2250,19 @@ namespace KeeperSecurity.Vault
             };
         }
 
+        // Return one error for the whole batch. If any item is denied, nothing is deleted.
+        private static void ThrowIfKeeperNSFDeleteDenied(IReadOnlyDictionary<string, string> denied, string kind)
+        {
+            if (denied == null || denied.Count == 0)
+            {
+                return;
+            }
+
+            var lines = denied.Select(pair => $"{kind} {pair.Key}: {pair.Value}");
+            throw new VaultException(
+                $"Cannot remove {denied.Count} {kind}(s); nothing was removed. {string.Join(" ", lines)}");
+        }
+
         // Single-chunk preview; auto-confirms when dryRun is false and the server returns a token.
         private async Task<KeeperNSFRemoveResult> ExecuteKeeperNSFRecordRemovalChunkAsync(
             IReadOnlyList<KeeperNSFRecordRemoval> removals, bool dryRun)
@@ -2107,6 +2312,11 @@ namespace KeeperSecurity.Vault
             var validated = ValidateKeeperNSFFolderRemovals(removals);
             var fingerprint = BuildFolderRemovalPreviewFingerprint(
                 validated, MaxKeeperNSFFolderRemovalBatchSize);
+
+            // Stop before calling the server if the user does not own the folder or have can_delete access.
+            var deniedFolders = await KeeperNSFAccessHelpers.EvaluateKeeperNSFDeletePermissionsAsync(
+                this, validated.Select(r => r.FolderUid), null).ConfigureAwait(false);
+            ThrowIfKeeperNSFDeleteDenied(deniedFolders, "folder");
 
             var mergedPreview = new RemoveResponse();
             var confirmedChunkCount = 0;
@@ -3218,5 +3428,28 @@ namespace KeeperSecurity.Vault
 
         /// <summary>Maximum number of folder levels below the Nested Share Folder root.</summary>
         public const int MaxNestedShareFolderDepth = 5;
+    }
+
+    /// <summary>A folder created by <see cref="VaultOnline.CreateKeeperNSFFolderPath"/>.</summary>
+    public sealed class KeeperNSFCreatedFolder
+    {
+        /// <summary>Folder UID.</summary>
+        public string FolderUid { get; set; }
+
+        /// <summary>Folder name.</summary>
+        public string Name { get; set; }
+    }
+
+    /// <summary>Result of <see cref="VaultOnline.CreateKeeperNSFFolderPath"/>.</summary>
+    public sealed class KeeperNSFFolderPathResult
+    {
+        /// <summary>UID of the last folder in the path.</summary>
+        public string FolderUid { get; set; }
+
+        /// <summary><c>true</c> when the last folder was created; <c>false</c> when it already existed.</summary>
+        public bool Created { get; set; }
+
+        /// <summary>Folders created by the call, in order (intermediate folders first).</summary>
+        public List<KeeperNSFCreatedFolder> CreatedFolders { get; } = new List<KeeperNSFCreatedFolder>();
     }
 }

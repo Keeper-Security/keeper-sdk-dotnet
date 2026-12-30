@@ -22,6 +22,7 @@ namespace KeeperSecurity.Vault
         public Dictionary<string, bool> Permissions { get; set; }
         public bool CanUpdateAccess { get; set; }
         public bool CanChangeOwnership { get; set; }
+        public bool CanDelete { get; set; }
     }
 
     /// <summary>
@@ -342,6 +343,65 @@ namespace KeeperSecurity.Vault
                 "You do not have permission to add content to this folder.").ConfigureAwait(false);
         }
 
+        /// <summary> 
+        /// Checks if the current user can delete the given folders and records (the owner or someone with 
+        /// <c>can_delete</c> access). Uses saved access data and checks with the server if that data is missing,
+        /// If no access data is available, the server decides.
+        /// </summary>
+        /// <returns>UID → error message for items that cannot be deleted. UIDs not listed are allowed.</returns>
+        internal static async Task<IReadOnlyDictionary<string, string>> EvaluateKeeperNSFDeletePermissionsAsync(
+            VaultOnline vault,
+            IEnumerable<string> folderUids,
+            IEnumerable<string> recordUids)
+        {
+            if (vault == null) throw new ArgumentNullException(nameof(vault));
+
+            var denied = new Dictionary<string, string>(StringComparer.Ordinal);
+            var accountUidB64 = GetCurrentUserAccountUidB64(vault);
+
+            foreach (var folderUid in (folderUids ?? Enumerable.Empty<string>())
+                         .Where(uid => !string.IsNullOrWhiteSpace(uid) && !IsKeeperNSFVaultRootFolderUid(uid))
+                         .Distinct(StringComparer.Ordinal))
+            {
+                var accessors = await CollectKeeperNSFFolderAccessorsAsync(vault, folderUid).ConfigureAwait(false);
+                if (accessors.Count == 0)
+                {
+                    continue;
+                }
+
+                var allowed = accessors.Any(a =>
+                    IsCurrentUserNsfAccessor(a, vault, accountUidB64)
+                    && !a.DeniedAccess
+                    && (a.Owner || IsAccessTypeOwner(a.AccessType) || GetPermissionValue(a.Permissions, "can_delete")));
+                if (!allowed)
+                {
+                    denied[folderUid] = "You do not have permission to delete this folder.";
+                }
+            }
+
+            foreach (var recordUid in (recordUids ?? Enumerable.Empty<string>())
+                         .Where(uid => !string.IsNullOrWhiteSpace(uid))
+                         .Distinct(StringComparer.Ordinal))
+            {
+                var accessors = await CollectKeeperNSFRecordAccessorsAsync(vault, recordUid).ConfigureAwait(false);
+                if (accessors.Count == 0)
+                {
+                    continue;
+                }
+
+                var allowed = accessors.Any(a =>
+                    IsCurrentUserNsfAccessor(a, vault, accountUidB64)
+                    && !a.DeniedAccess
+                    && (a.Owner || GetRecordPermissionValue(a, "can_delete")));
+                if (!allowed)
+                {
+                    denied[recordUid] = "You do not have permission to delete this record.";
+                }
+            }
+
+            return denied;
+        }
+
         // Throws when the current user lacks can_remove (unlink records from the folder).
         internal static async Task RequireKeeperNSFFolderRemovePermissionAsync(VaultOnline vault, string folderUid)
         {
@@ -513,6 +573,7 @@ namespace KeeperSecurity.Vault
                         Username = row.AccessorInfo?.Name,
                         CanUpdateAccess = data.CanUpdateAccess,
                         CanChangeOwnership = data.CanChangeOwnership,
+                        CanDelete = data.CanDelete,
                     });
                 }
             }
@@ -836,6 +897,7 @@ namespace KeeperSecurity.Vault
                 DeniedAccess = access.DeniedAccess,
                 CanUpdateAccess = access.CanUpdateAccess,
                 CanChangeOwnership = access.CanChangeOwnership,
+                CanDelete = access.CanDelete,
             };
         }
 
@@ -894,6 +956,7 @@ namespace KeeperSecurity.Vault
                         Username = row.AccessorInfo?.Name,
                         CanUpdateAccess = data.CanUpdateAccess,
                         CanChangeOwnership = data.CanChangeOwnership,
+                        CanDelete = data.CanDelete,
                     });
                 }
             }
@@ -996,6 +1059,7 @@ namespace KeeperSecurity.Vault
             {
                 "can_update_access" => accessor.CanUpdateAccess,
                 "can_change_ownership" => accessor.CanChangeOwnership,
+                "can_delete" => accessor.CanDelete || GetPermissionValue(accessor.Permissions, key),
                 _ => GetPermissionValue(accessor.Permissions, key),
             };
         }

@@ -10,16 +10,38 @@ namespace Commander
 {
     internal static class NsfFolderCommandExtensions
     {
+        // nsf-mkdir takes a path, as Python Commander does: "/" separates folders and "//" is a literal "/".
+        // Existing folders are reused and missing ones are created. Only the last folder gets --color and --no-inherit.
         public static async Task NsfMkdirCommand(this VaultContext context, NsfMkdirOptions options)
         {
+            if (string.IsNullOrWhiteSpace(options.Name))
+            {
+                Console.WriteLine("Error: Folder name is required.");
+                return;
+            }
+
             try
             {
-                var folderUid = await context.Vault.CreateKeeperNSFFolder(
+                // Start from --parent (UID, name or path); without it, from the current NSF folder, else the root.
+                var baseFolder = !string.IsNullOrWhiteSpace(options.ParentFolderUid)
+                    ? options.ParentFolderUid
+                    : context.CurrentNsfFolder;
+
+                var result = await context.Vault.CreateKeeperNSFFolderPath(
                     options.Name,
-                    options.ParentFolderUid,
+                    baseFolder,
                     options.Color,
                     !options.NoInheritPermissions);
-                Console.WriteLine($"Folder '{options.Name}' created successfully (UID: {folderUid}).");
+
+                foreach (var created in result.CreatedFolders)
+                {
+                    Console.WriteLine($"Folder '{created.Name}' created successfully (UID: {created.FolderUid}).");
+                }
+
+                if (!result.Created)
+                {
+                    Console.WriteLine($"Folder '{options.Name}' already exists (UID: {result.FolderUid}).");
+                }
             }
             catch (Exception ex)
             {
@@ -439,10 +461,10 @@ namespace Commander
 
     class NsfMkdirOptions
     {
-        [Value(0, Required = true, HelpText = "Folder name")]
+        [Value(0, Required = true, HelpText = "Folder name or path (\"Parent/Child\"). Missing folders are created; use \"//\" for a literal \"/\"")]
         public string Name { get; set; }
 
-        [Option("parent", Required = false, HelpText = "Parent folder UID")]
+        [Option("parent", Required = false, HelpText = "Existing folder (UID, name or path) to create under. Default: the current Keeper NSF folder, else the root")]
         public string ParentFolderUid { get; set; }
 
         [Option("color", Required = false, HelpText = "Folder color")]
